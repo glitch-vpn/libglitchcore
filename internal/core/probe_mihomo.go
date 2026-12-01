@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 	"github.com/metacubex/mihomo/dns"
@@ -34,35 +35,76 @@ func (x *CoreController) mihomoProbeDial(links []string, inbound mihomoconfig.In
 // the device, and `system://` and `dhcp://` resolvers ask from the device
 // (resolveInsideTunnel in mihomoconfig).
 func mihomoProbeResolver(target string, servers []string) func(ctx context.Context, host string) (netip.Addr, error) {
-	var mu sync.Mutex
-	var resolver *dns.Resolver
-	return func(ctx context.Context, host string) (netip.Addr, error) {
-		mu.Lock()
-		if resolver == nil {
-			pinned, ok := mihomoTunnel.Proxies()[target]
-			if !ok {
-				mu.Unlock()
-				return netip.Addr{}, fmt.Errorf("proxy %s not found", target)
-			}
-			nameServers, err := dns.ParseNameServer(servers)
-			if err != nil {
-				mu.Unlock()
-				return netip.Addr{}, err
-			}
-			for i := range nameServers {
-				nameServers[i].ProxyAdapter = pinned
-			}
-			resolver = dns.NewResolver(dns.Config{Main: nameServers}).Resolver
+	newResolver := func() (probeResolver, error) {
+		pinned, ok := mihomoTunnel.Proxies()[target]
+		if !ok {
+			return nil, fmt.Errorf("proxy %s not found", target)
 		}
-		r := resolver
-		mu.Unlock()
-		addrs, err := r.LookupIPv4(ctx, host)
+		nameServers, err := dns.ParseNameServer(servers)
 		if err != nil {
-			return netip.Addr{}, err
+			return nil, err
 		}
-		if len(addrs) == 0 {
-			return netip.Addr{}, fmt.Errorf("no IPv4 address for %s", host)
+		for i := range nameServers {
+			nameServers[i].ProxyAdapter = pinned
 		}
-		return addrs[0], nil
+		return dns.NewResolver(dns.Config{Main: nameServers}).Resolver, nil
 	}
+	var mu sync.Mutex
+	var shared probeResolver
+	sharedResolver := func() (probeResolver, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if shared == nil {
+			resolver, err := newResolver()
+			if err != nil {
+				return nil, err
+			}
+			shared = resolver
+		}
+		return shared, nil
+	}
+	return func(ctx context.Context, host string) (netip.Addr, error) {
+		return lookupIPv4Retransmitting(ctx, probeLookupFirstWait, sharedResolver, newResolver, host)
+	}
+}
+
+// probeResolver is the part of mihomo's *dns.Resolver the probe's lookup uses.
+type probeResolver interface {
+	LookupIPv4(ctx context.Context, host string) ([]netip.Addr, error)
+	ResetConnection()
+}
+
+// lookupIPv4Retransmitting finds host's IPv4 address. The first attempt asks
+// the shared resolver, which keeps its cache across probes. A resolver joins a
+// repeated question to the one still in flight and waits out that query's own
+// five seconds, so each retransmit asks a resolver of its own, to the same
+// servers through the same target, and resets its connections when its attempt
+// ends, since a DNS-over-HTTPS resolver would otherwise keep one open for
+// minutes. A retransmit leaves only after the first query is lost, at most about
+// five times in a probe's eight seconds.
+func lookupIPv4Retransmitting(ctx context.Context, firstWait time.Duration, shared, fresh func() (probeResolver, error), host string) (netip.Addr, error) {
+	attempts := 0
+	addrs, err := lookupRetransmitting(ctx, firstWait, func(ctx context.Context) ([]netip.Addr, error) {
+		attempts++
+		if attempts == 1 {
+			resolver, err := shared()
+			if err != nil {
+				return nil, err
+			}
+			return resolver.LookupIPv4(ctx, host)
+		}
+		resolver, err := fresh()
+		if err != nil {
+			return nil, err
+		}
+		defer resolver.ResetConnection()
+		return resolver.LookupIPv4(ctx, host)
+	})
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	if len(addrs) == 0 {
+		return netip.Addr{}, fmt.Errorf("no IPv4 address for %s", host)
+	}
+	return addrs[0], nil
 }

@@ -165,6 +165,28 @@ func probeOnce(ctx context.Context, probeURL string, dial func(ctx context.Conte
 	return elapsed, nil
 }
 
+// probeLookupFirstWait is how long the probe's first name lookup waits before
+// it asks again.
+const probeLookupFirstWait = 500 * time.Millisecond
+
+// lookupRetransmitting runs lookup again when an attempt gets no answer: a
+// lookup sent through a WireGuard or AmneziaWG exit before its handshake is
+// done is lost. Each attempt is cut off after its wait, which doubles, and ends
+// with the deadline or cancellation of ctx. lookup must send a new query on
+// every call; one that joins a query still in flight gains nothing.
+func lookupRetransmitting(ctx context.Context, firstWait time.Duration, lookup func(ctx context.Context) ([]netip.Addr, error)) ([]netip.Addr, error) {
+	wait := firstWait
+	for {
+		attempt, cancel := context.WithTimeout(ctx, wait)
+		addrs, err := lookup(attempt)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return addrs, err
+		}
+		wait *= 2
+	}
+}
+
 // ipv4UntilExitCarriesIPv6 is the dial for a probe whose engine resolves names
 // itself and may pick an IPv6 address: until the exit's IPv6 is known to carry,
 // a name is dialled at an IPv4 address from resolveIPv4, so a path the IPv6
