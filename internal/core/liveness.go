@@ -23,14 +23,16 @@ type livenessTimings struct {
 	// for an answer.
 	probeTimeout time.Duration
 	// quick ("livenessQuickIntervalSec", 1-30) is the wait before a probe that
-	// follows a failed one, and between probes while the link reads down.
+	// follows a failed one, and the first wait between probes while the link
+	// reads down, which doubles from there up to idle.
 	quick time.Duration
 	// idle ("livenessIntervalSec", 10-300) is the longest an idle tunnel goes
 	// without proof of life before it is probed.
 	idle time.Duration
 	// silence ("livenessSilenceSec", 1-30) is how long the tunnel may send and
 	// get nothing back before it is probed. It is also how often the traffic
-	// counters are read.
+	// counters are read. A tunnel that goes on sending and hearing nothing is
+	// asked about after twice that, and so on up to idle.
 	silence time.Duration
 	// stall ("livenessStallSec", 1-30) is how long a probe may go unanswered
 	// before a second one starts beside it.
@@ -116,17 +118,31 @@ func probeRound(ctx context.Context, timings livenessTimings, probe func(ctx con
 	}
 }
 
+// maxProbesInFlight is the most probes the loop has outstanding at once, so a
+// long probe timeout cannot pile them up.
+const maxProbesInFlight = 2
+
+// silenceProbeFloor is the least time between the end of one probe round and
+// the start of a probe the tunnel's silence asks for.
+const silenceProbeFloor = 5 * time.Second
+
 // probeUntilAnswered is the probe of a link already read as down: a new probe
-// starts every quick interval, each with its own timeout, until one answers or
-// the tunnel's own data arrives, so a link coming back is met by a probe that
-// started after it did. answered is false only when ctx ended first.
+// starts after the quick interval, then after twice that, and so on up to the
+// idle interval, each with its own timeout and never more than
+// maxProbesInFlight at once, until one answers or the tunnel's own data
+// arrives, so a link coming back is met by a probe that started after it did
+// while one that stays down is asked about no more than once an idle interval.
+// answered is false only when ctx ended first.
 func probeUntilAnswered(ctx context.Context, timings livenessTimings, probe func(ctx context.Context) (time.Duration, error), dataArrived func() bool) (elapsed time.Duration, answered bool) {
 	round, cancelRound := context.WithCancel(ctx)
 	var running sync.WaitGroup
 	defer running.Wait()
 	defer cancelRound()
-	answers := make(chan time.Duration, 1)
+	answers := make(chan time.Duration, maxProbesInFlight)
+	ended := make(chan struct{}, maxProbesInFlight)
+	inFlight := 0
 	launch := func() {
+		inFlight++
 		running.Add(1)
 		go func() {
 			defer running.Done()
@@ -138,20 +154,42 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, probe func
 				default:
 				}
 			}
+			ended <- struct{}{}
 		}()
 	}
-	tick := time.NewTicker(timings.quick)
-	defer tick.Stop()
-	launch()
+
+	longest := max(timings.idle, timings.quick)
+	gap := timings.quick
+	launchAt := time.NewTimer(0)
+	defer launchAt.Stop()
+	launchDue := false
+	launchAndSchedule := func() {
+		launch()
+		launchDue = false
+		launchAt.Reset(gap)
+		gap = min(2*gap, longest)
+	}
+	dataCheck := time.NewTicker(timings.quick)
+	defer dataCheck.Stop()
 	for {
 		select {
 		case took := <-answers:
 			return took, true
-		case <-tick.C:
+		case <-ended:
+			inFlight--
+			if launchDue {
+				launchAndSchedule()
+			}
+		case <-launchAt.C:
+			if inFlight < maxProbesInFlight {
+				launchAndSchedule()
+			} else {
+				launchDue = true
+			}
+		case <-dataCheck.C:
 			if dataArrived() {
 				return -1, true
 			}
-			launch()
 		case <-ctx.Done():
 			return 0, false
 		}
@@ -159,7 +197,10 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, probe func
 }
 
 // livenessParams: probe actively fetches through the tunnel; traffic reads the
-// tunnel's own byte counters, with ok false when it cannot.
+// byte counters of what the user's own flows send and get back through the
+// main exit, with ok false when it cannot. The probe's own bytes are never in
+// them, so a probe's failure cannot be undone by its own traffic and its
+// teardown cannot read as the tunnel sending.
 type livenessParams struct {
 	engine  string
 	timings livenessTimings
@@ -167,11 +208,13 @@ type livenessParams struct {
 	traffic func() (rx, tx uint64, ok bool)
 }
 
-// startLiveness decides the link's state from the tunnel's own traffic first:
+// startLiveness decides the link's state from the user's own traffic first:
 // bytes arriving are proof of life and send no probe. A probe goes out when the
 // tunnel has sent and got nothing back for a silence window, when an idle tunnel
 // has had no proof for the idle interval, and, until the link reads up and
-// settled, after each quick interval.
+// settled, after each quick interval. A tunnel that keeps sending with nothing
+// coming back is asked about at doubling distances up to the idle interval, and
+// a link that reads down at doubling distances from the quick interval to it.
 func (x *CoreController) startLiveness(p livenessParams) {
 	x.stopLiveness()
 	if p.probe == nil {
@@ -209,7 +252,10 @@ func (x *CoreController) startLiveness(p livenessParams) {
 		var tr liveness.Tracker
 		rx, tx, _ := p.traffic()
 		lastProof := time.Now()
+		lastProbeEnd := time.Time{}
 		sentSinceProof := false
+		silenceGap := p.timings.silence
+		silenceGapLongest := max(p.timings.idle, p.timings.silence)
 		timer := time.NewTimer(0)
 		defer timer.Stop()
 		for {
@@ -225,13 +271,13 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			sentSinceProof = sentSinceProof || (trafficKnown && currentTx != tx)
 			rx, tx = currentRx, currentTx
 
-			probeNow := false
+			probeNow, askedBySilence := false, false
 			switch {
 			case received:
 			case tr.State() != liveness.StateUp || tr.Pending():
 				probeNow = true
-			case sentSinceProof && now.Sub(lastProof) >= p.timings.silence:
-				probeNow = true
+			case sentSinceProof && now.Sub(lastProof) >= silenceGap && now.Sub(lastProbeEnd) >= silenceProbeFloor:
+				probeNow, askedBySilence = true, true
 			case now.Sub(lastProof) >= p.timings.idle:
 				probeNow = true
 			}
@@ -239,6 +285,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			linkRecovered := false
 			if received {
 				lastProof, sentSinceProof = now, false
+				silenceGap = p.timings.silence
 				if _, changed := tr.ObserveSuccess(); changed {
 					log.Printf("[liveness] %s: internet through tunnel is up (data arriving)", p.engine)
 					linkRecovered = true
@@ -256,7 +303,12 @@ func (x *CoreController) startLiveness(p livenessParams) {
 						} else {
 							log.Printf("[liveness] %s: internet through tunnel is up (data arriving)", p.engine)
 						}
+						silenceGap = p.timings.silence
 						linkRecovered = true
+					} else if askedBySilence && elapsed >= 0 {
+						// The tunnel sent and heard nothing back, and the probe
+						// found the link alive: ask again later each time.
+						silenceGap = min(2*silenceGap, silenceGapLongest)
 					}
 				}
 				dataArrived := func() bool {
@@ -290,10 +342,10 @@ func (x *CoreController) startLiveness(p livenessParams) {
 								logfmt.Warnf("[liveness] %s: internet through tunnel is DOWN: %v", p.engine, err)
 							}
 						}
+						silenceGap = p.timings.silence
 					}
 				}
-				// The probe's own bytes are not evidence of anything.
-				rx, tx, _ = p.traffic()
+				lastProbeEnd = time.Now()
 			}
 			if s := tr.State(); s != liveness.StateUnknown {
 				x.linkState.Store(int32(s))
