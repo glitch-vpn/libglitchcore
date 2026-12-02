@@ -79,8 +79,8 @@ type externalIPState struct {
 	IPv6      string `json:"ipv6,omitempty"`
 	IPv4Error string `json:"ipv4Error,omitempty"`
 	IPv6Error string `json:"ipv6Error,omitempty"`
-	// Two upper-case letters, as the trace gives them; absent when the host that
-	// answered names none.
+	// Two upper-case letters (the trace's loc, upper-cased); absent when the host
+	// that answered names none.
 	IPv4Country string `json:"ipv4Country,omitempty"`
 	IPv6Country string `json:"ipv6Country,omitempty"`
 }
@@ -282,12 +282,14 @@ func isResolutionFailure(err error) bool {
 // fetchIPEchoRetrying asks a family's echo hosts in order, within one round's
 // echoRoundBudget, and stops at the first that answers with an address. A host
 // but the last gets half the budget, so a trace that hangs leaves the fallback
-// its time. The error of a round that gave no address is the last host's, and
-// it counts as an answer (reachedHost) when any host answered.
+// its time. The error of a round that gave no address is the last host's; it
+// counts as an answer (reachedHost) when any host answered, and when the last
+// host's name did not resolve it is the failure on the way of an earlier host
+// whose request left.
 func fetchIPEchoRetrying(session context.Context, echoURLs []string, dial tunnelDialFunc, wantV6 bool) (string, string, error) {
 	ctx, cancel := context.WithTimeout(session, echoRoundBudget)
 	defer cancel()
-	var lastErr error
+	var lastErr, failedOnTheWay error
 	answered := false
 	for i, echoURL := range echoURLs {
 		hostCtx := ctx
@@ -302,12 +304,19 @@ func fetchIPEchoRetrying(session context.Context, echoURLs []string, dial tunnel
 		}
 		lastErr = err
 		answered = answered || reachedHost(err)
+		if failedOnTheWay == nil && !reachedHost(err) && !isResolutionFailure(err) {
+			failedOnTheWay = err
+		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
 	if answered && !reachedHost(lastErr) {
 		lastErr = &echoAnsweredError{lastErr}
+	} else if failedOnTheWay != nil && isResolutionFailure(lastErr) {
+		// A request that left and failed on the way is evidence a later host's
+		// failed lookup does not erase.
+		lastErr = failedOnTheWay
 	}
 	return "", "", lastErr
 }

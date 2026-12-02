@@ -52,8 +52,8 @@ const (
 	// echoV6Inconclusive: both echoes failed on the way, which says nothing about
 	// a family.
 	echoV6Inconclusive
-	// echoV6Unresolved: the IPv6 echo's host did not resolve within the round, so
-	// no request reached it.
+	// echoV6Unresolved: the IPv6 echo had no host to dial in the round: every
+	// host's name failed to resolve, and no request left.
 	echoV6Unresolved
 )
 
