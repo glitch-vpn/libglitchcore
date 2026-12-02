@@ -116,6 +116,48 @@ func probeRound(ctx context.Context, timings livenessTimings, probe func(ctx con
 	}
 }
 
+// probeUntilAnswered is the probe of a link already read as down: a new probe
+// starts every quick interval, each with its own timeout, until one answers or
+// the tunnel's own data arrives, so a link coming back is met by a probe that
+// started after it did. answered is false only when ctx ended first.
+func probeUntilAnswered(ctx context.Context, timings livenessTimings, probe func(ctx context.Context) (time.Duration, error), dataArrived func() bool) (elapsed time.Duration, answered bool) {
+	round, cancelRound := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer cancelRound()
+	answers := make(chan time.Duration, 1)
+	launch := func() {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			attempt, cancel := context.WithTimeout(round, timings.probeTimeout)
+			defer cancel()
+			if took, err := probe(attempt); err == nil {
+				select {
+				case answers <- took:
+				default:
+				}
+			}
+		}()
+	}
+	tick := time.NewTicker(timings.quick)
+	defer tick.Stop()
+	launch()
+	for {
+		select {
+		case took := <-answers:
+			return took, true
+		case <-tick.C:
+			if dataArrived() {
+				return -1, true
+			}
+			launch()
+		case <-ctx.Done():
+			return 0, false
+		}
+	}
+}
+
 // livenessParams: probe actively fetches through the tunnel; traffic reads the
 // tunnel's own byte counters, with ok false when it cannot.
 type livenessParams struct {
@@ -203,35 +245,51 @@ func (x *CoreController) startLiveness(p livenessParams) {
 				}
 			}
 			if probeNow {
-				elapsed, failures, err := probeRound(probes, p.timings, p.probe)
-				if failures > 0 {
-					// Cancelled by the stop, not a link verdict.
-					select {
-					case <-quit:
-						return
-					default:
+				proven := func(elapsed time.Duration) {
+					if elapsed >= 0 {
+						x.linkProbeMs.Store(elapsed.Milliseconds())
 					}
-					// Data that arrived while the probe waited says the link carries,
-					// whatever the probe's own path did.
-					if arrived, _, known := p.traffic(); known && arrived != rx {
-						lastProof, sentSinceProof = time.Now(), false
-						if _, changed := tr.ObserveSuccess(); changed {
+					lastProof, sentSinceProof = time.Now(), false
+					if _, changed := tr.ObserveSuccess(); changed {
+						if elapsed >= 0 {
+							log.Printf("[liveness] %s: internet through tunnel is up (%dms)", p.engine, elapsed.Milliseconds())
+						} else {
 							log.Printf("[liveness] %s: internet through tunnel is up (data arriving)", p.engine)
-							linkRecovered = true
 						}
-					} else {
+						linkRecovered = true
+					}
+				}
+				dataArrived := func() bool {
+					current, _, known := p.traffic()
+					return known && current != rx
+				}
+				if tr.State() == liveness.StateDown {
+					elapsed, answered := probeUntilAnswered(probes, p.timings, p.probe, dataArrived)
+					if !answered {
+						return
+					}
+					proven(elapsed)
+				} else {
+					elapsed, failures, err := probeRound(probes, p.timings, p.probe)
+					switch {
+					case failures == 0:
+						proven(elapsed)
+					case dataArrived():
+						// Data that arrived while the probe waited says the link
+						// carries, whatever the probe's own path did.
+						proven(-1)
+					default:
+						// Cancelled by the stop, not a link verdict.
+						select {
+						case <-quit:
+							return
+						default:
+						}
 						for range failures {
 							if _, changed := tr.ObserveFailure(); changed {
 								logfmt.Warnf("[liveness] %s: internet through tunnel is DOWN: %v", p.engine, err)
 							}
 						}
-					}
-				} else {
-					x.linkProbeMs.Store(elapsed.Milliseconds())
-					lastProof, sentSinceProof = time.Now(), false
-					if _, changed := tr.ObserveSuccess(); changed {
-						log.Printf("[liveness] %s: internet through tunnel is up (%dms)", p.engine, elapsed.Milliseconds())
-						linkRecovered = true
 					}
 				}
 				// The probe's own bytes are not evidence of anything.

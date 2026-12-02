@@ -266,23 +266,23 @@ func TestLiveness_RestoredLinkReadsAsUpQuickly(t *testing.T) {
 			x.stopLiveness()
 		})
 	})
-	t.Run("idle", func(t *testing.T) {
+	for offset := time.Duration(0); offset < 14*time.Second; offset += time.Second {
 		synctest.Test(t, func(t *testing.T) {
 			link := &fakeTunnel{latency: 300 * time.Millisecond}
 			link.cut.Store(true)
 			x := &CoreController{}
 			startOn(x, link, timings)
-			time.Sleep(time.Minute)
+			time.Sleep(time.Minute + offset)
 			if !linkIs(x, liveness.StateDown) {
 				t.Fatal("dead link not down")
 			}
 			link.cut.Store(false)
-			if took, limit := waitState(t, x, liveness.StateUp, time.Minute), timings.probeTimeout+timings.quick+time.Second; took > limit {
+			if took, limit := waitState(t, x, liveness.StateUp, time.Minute), timings.stall+timings.quick+link.latency+time.Second; took > limit {
 				t.Fatalf("restored idle link read as up after %v, want within %v", took, limit)
 			}
 			x.stopLiveness()
 		})
-	})
+	}
 }
 
 // Requests an hour through the tunnel, at rest and under traffic.
