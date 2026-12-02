@@ -129,15 +129,34 @@ func (x *CoreController) stopIPResolve() {
 	x.ipFetchMu.Unlock()
 }
 
+func (x *CoreController) currentIPv6Verdict() string {
+	if x.exitIPv6.Load() == exitIPv6Absent {
+		return ipv6VerdictAbsent
+	}
+	return ipv6VerdictUnknown
+}
+
+// withCurrentIPv6Verdict is a stored event with its verdict read now: the exit
+// may have changed since the event was built, and its new judgement is not in.
+func (x *CoreController) withCurrentIPv6Verdict(stored string) string {
+	var st externalIPState
+	if json.Unmarshal([]byte(stored), &st) != nil {
+		return stored
+	}
+	st.IPv6Verdict = x.currentIPv6Verdict()
+	b, err := json.Marshal(st)
+	if err != nil {
+		return stored
+	}
+	return string(b)
+}
+
 // The generation is re-checked under the lock that stops bump it with, so a
 // fetch that finished after a stop cannot store or emit a stale address.
 func (x *CoreController) setExternalIPState(gen int64, st externalIPState) {
 	x.ipFetchMu.Lock()
 	stale := x.ipGen.Load() != gen
-	st.IPv6Verdict = ipv6VerdictUnknown
-	if x.exitIPv6.Load() == exitIPv6Absent {
-		st.IPv6Verdict = ipv6VerdictAbsent
-	}
+	st.IPv6Verdict = x.currentIPv6Verdict()
 	b, err := json.Marshal(st)
 	if err != nil {
 		x.ipFetchMu.Unlock()

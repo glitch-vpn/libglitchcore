@@ -66,7 +66,7 @@ func (x *CoreController) reemitSessionState() {
 		x.emitStatus(ServerEvent, s)
 	}
 	if s, _ := x.ipStateJSON.Load().(string); s != "" {
-		x.emitStatus(IPEvent, s)
+		x.emitStatus(IPEvent, x.withCurrentIPv6Verdict(s))
 	}
 }
 
