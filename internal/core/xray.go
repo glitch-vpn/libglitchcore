@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -216,7 +217,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		if berr != nil {
 			return fmt.Errorf("[Xray] Config build failed: %w", berr)
 		}
-		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg); err != nil {
+		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
 		stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
@@ -243,7 +244,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		x.startLiveness(livenessParams{
 			engine:  "xray",
 			timings: o.liveness,
-			traffic: x.readEngineTraffic,
+			traffic: x.xrayLivenessTraffic,
 			probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
 		})
 		log.Printf("[Xray] Proxy mode: SOCKS5 at %s (no TUN)", endpoint)
@@ -254,7 +255,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	if err != nil {
 		return fmt.Errorf("[Xray] Config build failed: %w", err)
 	}
-	x.xrayCoreInstance, err = x.newXrayInstance(builtCfg)
+	x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags)
 	if err != nil {
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
@@ -310,7 +311,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	x.startLiveness(livenessParams{
 		engine:  "xray",
 		timings: o.liveness,
-		traffic: x.readEngineTraffic,
+		traffic: x.xrayLivenessTraffic,
 		probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
 	})
 
@@ -333,13 +334,21 @@ func waitSocksReady(endpoint string) bool {
 	return false
 }
 
-func (x *CoreController) newXrayInstance(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
-	life, cancel := context.WithCancel(context.Background())
+// newXrayInstance builds the session's instance. The user's flows are counted at
+// its dispatcher against exitTags, the main exit's outbounds, for the liveness
+// loop.
+func (x *CoreController) newXrayInstance(cfg *xrayCore.Config, exitTags []string) (*xrayCore.Instance, error) {
+	counter := newXrayUserTraffic(exitTags)
+	if !countUserTraffic(cfg) {
+		return nil, errors.New("config has no dispatcher to count the user's traffic at")
+	}
+	life, cancel := context.WithCancel(context.WithValue(context.Background(), xrayUserTrafficKey{}, counter))
 	inst, err := xraydialer.NewSession(life, cfg)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	x.xrayUserTraffic.Store(counter)
 	x.xrayLife, x.xrayLifeCancel = life, cancel
 	// The instance registered its own log app as xray's handler, which holds
 	// the config's level for good; the core's follows the verbosity live.
@@ -358,6 +367,7 @@ func (x *CoreController) endXrayLife() {
 func (x *CoreController) xrayRollback() {
 	x.xraySession.running.Store(false)
 	x.xrayTraffic.Store(nil)
+	x.xrayUserTraffic.Store(nil)
 	x.endXrayLife()
 	if x.xrayCoreInstance != nil {
 		xraydialer.EndSession(x.xrayCoreInstance)
@@ -396,6 +406,7 @@ func (x *CoreController) xrayStopLocked() {
 		x.xrayCoreInstance = nil
 		x.xraySession.running.Store(false)
 		x.xrayTraffic.Store(nil)
+		x.xrayUserTraffic.Store(nil)
 		registerCoreLogHandler()
 	}
 
@@ -449,6 +460,17 @@ type xrayDialConn struct {
 func (c *xrayDialConn) Close() error {
 	c.once.Do(c.release)
 	return c.Conn.Close()
+}
+
+// xrayLivenessTraffic is what the liveness loop reads: the user's own flows
+// through the main exit, never the core's probes.
+func (x *CoreController) xrayLivenessTraffic() (rx, tx uint64, ok bool) {
+	counter := x.xrayUserTraffic.Load()
+	if counter == nil {
+		return 0, 0, false
+	}
+	rx, tx = counter.read()
+	return rx, tx, true
 }
 
 func (x *CoreController) getXrayTraffic() (uint64, uint64) {
