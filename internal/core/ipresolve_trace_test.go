@@ -195,3 +195,28 @@ func TestFetchIPEchoRetrying_ReachedHostWithTwoHosts(t *testing.T) {
 		}
 	}
 }
+
+// A trace that failed on the way is not erased by a fallback host whose name
+// does not resolve: the round reads as it would have without the fallback.
+func TestFetchExternalIPs_TraceFailureOnTheWayIsKeptWhenTheFallbackDoesNotResolve(t *testing.T) {
+	ok4, _ := countingServer(t, http.StatusOK, "203.0.113.7")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		switch addr {
+		case "[2606:4700:4700::1111]:443":
+			return nil, errors.New("dial tcp: connect: network is unreachable")
+		case "api6.ipify.org:443":
+			return nil, &net.DNSError{Err: "no such host", Name: "api6.ipify.org", IsNotFound: true}
+		}
+		return directTestDial(ctx, network, addr)
+	}
+	prev := echoResolveRetryDelay
+	prevBudget := echoRoundBudget
+	echoResolveRetryDelay, echoRoundBudget = time.Millisecond, time.Second
+	t.Cleanup(func() { echoResolveRetryDelay, echoRoundBudget = prev, prevBudget })
+	got := make(chan echoV6Outcome, 1)
+	fetchExternalIPs(ipResolveConfig{enabled: true, urlV4: ok4.URL, dial: dial}, nil,
+		func(outcome echoV6Outcome) { got <- outcome })
+	if outcome := <-got; outcome != echoV6Unreachable {
+		t.Fatalf("outcome = %d, want %d (unreachable)", outcome, echoV6Unreachable)
+	}
+}
