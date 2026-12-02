@@ -314,10 +314,20 @@ const probeLookupFirstWait = 500 * time.Millisecond
 func lookupRetransmitting(ctx context.Context, firstWait time.Duration, lookup func(ctx context.Context) ([]netip.Addr, error)) ([]netip.Addr, error) {
 	wait := firstWait
 	for {
+		started := time.Now()
 		attempt, cancel := context.WithTimeout(ctx, wait)
 		addrs, err := lookup(attempt)
 		cancel()
 		if err == nil || ctx.Err() != nil {
+			return addrs, err
+		}
+		// A lookup that failed at once still holds its place for the attempt's
+		// wait, so a resolver that refuses is not asked in a tight loop.
+		pause := time.NewTimer(wait - time.Since(started))
+		select {
+		case <-pause.C:
+		case <-ctx.Done():
+			pause.Stop()
 			return addrs, err
 		}
 		wait *= 2
