@@ -881,11 +881,11 @@ func TestReemitSessionState_ServerChangeClearsTheIPv6Verdict(t *testing.T) {
 	x := &CoreController{}
 	events := collectEvents(t, IPEvent)
 	x.configureIPResolve(ipResolveConfig{enabled: true})
-	x.noteExitSelection("", &serverinfo.Selection{Total: 2, Selected: &serverinfo.Server{Index: 0, Host: "a.example"}})
+	x.noteExitSelection("", &serverinfo.Selection{Strategy: "url-test", Total: 2, Selected: &serverinfo.Server{Index: 0, Host: "a.example"}})
 	x.exitIPv6.Store(exitIPv6Absent)
 	x.setExternalIPState(x.ipGen.Load(), externalIPState{IPv4: "203.0.113.7", IPv6Error: "unreachable"})
-	prev := `{"total":2,"selected":{"index":0,"host":"a.example"}}`
-	x.noteExitSelection(prev, &serverinfo.Selection{Total: 2, Selected: &serverinfo.Server{Index: 1, Host: "b.example"}})
+	prev := `{"strategy":"url-test","total":2,"selected":{"index":0,"host":"a.example"}}`
+	x.noteExitSelection(prev, &serverinfo.Selection{Strategy: "url-test", Total: 2, Selected: &serverinfo.Server{Index: 1, Host: "b.example"}})
 
 	x.reemitSessionState()
 	got := events()
