@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/liveness"
@@ -15,13 +16,72 @@ import (
 
 const (
 	defaultLivenessProbeURL = "https://www.gstatic.com/generate_204"
-	defaultLivenessInterval = 20 * time.Second
-	livenessProbeTimeout    = 8 * time.Second
+	defaultLivenessInterval = 10 * time.Second
+	livenessProbeTimeout    = 5 * time.Second
 )
 
-// quickLivenessInterval polls faster while not up, to confirm an outage or
-// recovery without waiting the full interval.
-var quickLivenessInterval = 5 * time.Second
+// quickLivenessInterval polls faster while the link is not up or a failure
+// awaits its confirmation, so an outage or a recovery is not sat out for a full
+// interval. An outage reads as down after the interval, two probe timeouts and
+// this wait at most.
+var quickLivenessInterval = 2 * time.Second
+
+// livenessStallAfter is how long a probe may go unanswered before a second one
+// starts beside it: the pair's two failures confirm an outage one stall after
+// the first probe's start, not a probe timeout and a wait after its end.
+const livenessStallAfter = 2 * time.Second
+
+// probeRound runs one probe, and a second beside it if the first has not
+// answered within livenessStallAfter. Any answer ends the round as a success.
+// Otherwise failures counts the probes that failed and err is the first one's
+// error; a probe that failed before the stall counts alone, and the caller
+// retries it at the quick interval.
+func probeRound(ctx context.Context, probe func(ctx context.Context) (time.Duration, error)) (elapsed time.Duration, failures int, err error) {
+	type outcome struct {
+		elapsed time.Duration
+		err     error
+	}
+	round, cancelRound := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer cancelRound()
+	outcomes := make(chan outcome, 2)
+	launch := func() {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			attempt, cancel := context.WithTimeout(round, livenessProbeTimeout)
+			defer cancel()
+			took, err := probe(attempt)
+			outcomes <- outcome{took, err}
+		}()
+	}
+
+	launch()
+	launched := 1
+	stall := time.NewTimer(livenessStallAfter)
+	defer stall.Stop()
+	for {
+		select {
+		case <-stall.C:
+			if launched == 1 {
+				launch()
+				launched = 2
+			}
+		case o := <-outcomes:
+			if o.err == nil {
+				return o.elapsed, 0, nil
+			}
+			if failures == 0 {
+				err = o.err
+			}
+			failures++
+			if failures == launched {
+				return 0, failures, err
+			}
+		}
+	}
+}
 
 // livenessParams: probe actively fetches through the tunnel.
 type livenessParams struct {
@@ -79,18 +139,18 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			}
 
 			linkRecovered := false
-			ctx, cancel := context.WithTimeout(probes, livenessProbeTimeout)
-			elapsed, err := p.probe(ctx)
-			cancel()
-			if err != nil {
+			elapsed, failures, err := probeRound(probes, p.probe)
+			if failures > 0 {
 				// Cancelled by the stop, not a link verdict.
 				select {
 				case <-quit:
 					return
 				default:
 				}
-				if _, changed := tr.ObserveFailure(); changed {
-					logfmt.Warnf("[liveness] %s: internet through tunnel is DOWN: %v", p.engine, err)
+				for range failures {
+					if _, changed := tr.ObserveFailure(); changed {
+						logfmt.Warnf("[liveness] %s: internet through tunnel is DOWN: %v", p.engine, err)
+					}
 				}
 			} else {
 				x.linkProbeMs.Store(elapsed.Milliseconds())
@@ -109,7 +169,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			}
 
 			next := p.interval
-			if tr.State() != liveness.StateUp {
+			if tr.State() != liveness.StateUp || tr.Pending() {
 				next = quickLivenessInterval
 			}
 			timer.Reset(next)

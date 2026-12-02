@@ -34,6 +34,9 @@ type Tracker struct {
 
 func (t *Tracker) State() State { return t.state }
 
+// Pending reports a failure seen but not yet enough to change the state.
+func (t *Tracker) Pending() bool { return t.fails > 0 && t.fails < t.downAfter() }
+
 func (t *Tracker) downAfter() int {
 	if t.DownAfter > 0 {
 		return t.DownAfter
