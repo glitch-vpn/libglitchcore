@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -335,4 +336,24 @@ func TestLivenessTimingsFromOpts(t *testing.T) {
 	if got := livenessTimingsFromOpts(outside); got != d {
 		t.Fatalf("out-of-range options = %+v, want the defaults", got)
 	}
+}
+
+// A lookup that fails at once is not asked again until its attempt's wait has
+// gone by.
+func TestLookupRetransmitting_PausesBetweenLookupsThatFailAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		calls := 0
+		_, err := lookupRetransmitting(ctx, 500*time.Millisecond, func(context.Context) ([]netip.Addr, error) {
+			calls++
+			return nil, errors.New("refused")
+		})
+		if err == nil {
+			t.Fatal("want the refusal")
+		}
+		if calls > 6 {
+			t.Fatalf("lookup asked %d times in 8 s, want about five", calls)
+		}
+	})
 }
