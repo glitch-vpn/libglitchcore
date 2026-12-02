@@ -16,13 +16,32 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
 
-// Family-specific echo hosts: api.ipify.org has only an A record and
-// api6.ipify.org only AAAA, so each fetch pins its address family end-to-end
-// even when the exit resolves the name.
+// The echo asks Cloudflare's trace by address first: it names the exit's
+// country with its address, and an IP-literal URL needs no lookup through the
+// exit (Cloudflare's certificate carries both addresses as IP SANs). Only when
+// the trace fails in a round does it ask ipify, a plain-IP answer without a
+// country: api.ipify.org has only an A record and api6.ipify.org only AAAA, so
+// each fetch pins its address family end-to-end even when the exit resolves the
+// name.
 const (
-	defaultIPv4EchoURL = "https://api.ipify.org"
-	defaultIPv6EchoURL = "https://api6.ipify.org"
+	traceIPv4EchoURL    = "https://1.1.1.1/cdn-cgi/trace"
+	traceIPv6EchoURL    = "https://[2606:4700:4700::1111]/cdn-cgi/trace"
+	fallbackIPv4EchoURL = "https://api.ipify.org"
+	fallbackIPv6EchoURL = "https://api6.ipify.org"
 )
+
+// echoBodyLimit bounds what is read of an echo's answer; the trace is a few
+// hundred bytes.
+const echoBodyLimit = 2048
+
+// echoSources is the hosts one family's echo asks, in order. An address set in
+// the session's options (tests only) is the only host asked.
+func echoSources(override, trace, fallback string) []string {
+	if override != "" {
+		return []string{override}
+	}
+	return []string{trace, fallback}
+}
 
 // echoRoundBudget is how long one echo round may take, a failed lookup's
 // retries included.
@@ -33,9 +52,10 @@ type tunnelDialFunc func(ctx context.Context, network, addr string) (net.Conn, e
 // Fixed for one engine session. dial must route through the tunnel.
 type ipResolveConfig struct {
 	enabled bool
-	urlV4   string
-	urlV6   string
-	skipV6  bool // disableIPv6 requested - don't even try
+	// urlV4 and urlV6 replace the hosts the echo asks; tests only.
+	urlV4  string
+	urlV6  string
+	skipV6 bool // disableIPv6 requested - don't even try
 	// ctx ends with the session; an echo in flight ends with it. Nil is a
 	// context that never ends.
 	ctx context.Context
@@ -59,6 +79,10 @@ type externalIPState struct {
 	IPv6      string `json:"ipv6,omitempty"`
 	IPv4Error string `json:"ipv4Error,omitempty"`
 	IPv6Error string `json:"ipv6Error,omitempty"`
+	// Two upper-case letters, as the trace gives them; absent when the host that
+	// answered names none.
+	IPv4Country string `json:"ipv4Country,omitempty"`
+	IPv6Country string `json:"ipv6Country,omitempty"`
 }
 
 // Arms only - fetches are kicked by triggerIPResolve on link-up. An engine arms
@@ -66,12 +90,6 @@ type externalIPState struct {
 // is dropped, and the session never gets an IPEvent.
 func (x *CoreController) configureIPResolve(cfg ipResolveConfig) {
 	setSingTunAdmission(x.admitTCPFlow)
-	if cfg.urlV4 == "" {
-		cfg.urlV4 = defaultIPv4EchoURL
-	}
-	if cfg.urlV6 == "" {
-		cfg.urlV6 = defaultIPv6EchoURL
-	}
 	x.ipFetchMu.Lock()
 	x.ipGen.Add(1)
 	x.ipStateJSON.Store("")
@@ -183,27 +201,27 @@ func fetchExternalIPs(cfg ipResolveConfig, answeredV6 *externalIPState, v6Finish
 	go func() {
 		defer wg.Done()
 		defer close(v4Ended)
-		ip, err := fetchIPEchoRetrying(cfg.context(), cfg.urlV4, cfg.dial, false)
+		ip, country, err := fetchIPEchoRetrying(cfg.context(), echoSources(cfg.urlV4, traceIPv4EchoURL, fallbackIPv4EchoURL), cfg.dial, false)
 		if err != nil {
 			st.IPv4Error = logfmt.Scrub(err.Error())
 		} else {
-			st.IPv4 = ip
+			st.IPv4, st.IPv4Country = ip, country
 		}
 		v4ReachedHost = reachedHost(err)
 	}()
 	if cfg.skipV6 {
 		st.IPv6Error = "disabled"
 	} else if answeredV6 != nil {
-		st.IPv6, st.IPv6Error = answeredV6.IPv6, answeredV6.IPv6Error
+		st.IPv6, st.IPv6Error, st.IPv6Country = answeredV6.IPv6, answeredV6.IPv6Error, answeredV6.IPv6Country
 	} else {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ip, err := fetchIPEchoRetrying(cfg.context(), cfg.urlV6, cfg.dial, true)
+			ip, country, err := fetchIPEchoRetrying(cfg.context(), echoSources(cfg.urlV6, traceIPv6EchoURL, fallbackIPv6EchoURL), cfg.dial, true)
 			if err != nil {
 				st.IPv6Error = logfmt.Scrub(err.Error())
 			} else {
-				st.IPv6 = ip
+				st.IPv6, st.IPv6Country = ip, country
 			}
 			if v6Finished == nil {
 				return
@@ -261,36 +279,67 @@ func isResolutionFailure(err error) bool {
 	return false
 }
 
-// fetchIPEchoRetrying asks one echo host. An exit without IPv6 answers with a
+// fetchIPEchoRetrying asks a family's echo hosts in order, within one round's
+// echoRoundBudget, and stops at the first that answers with an address. A host
+// but the last gets half the budget, so a trace that hangs leaves the fallback
+// its time. The error of a round that gave no address is the last host's, and
+// it counts as an answer (reachedHost) when any host answered.
+func fetchIPEchoRetrying(session context.Context, echoURLs []string, dial tunnelDialFunc, wantV6 bool) (string, string, error) {
+	ctx, cancel := context.WithTimeout(session, echoRoundBudget)
+	defer cancel()
+	var lastErr error
+	answered := false
+	for i, echoURL := range echoURLs {
+		hostCtx := ctx
+		if i < len(echoURLs)-1 {
+			var cancelHost context.CancelFunc
+			hostCtx, cancelHost = context.WithTimeout(ctx, echoRoundBudget/2)
+			defer cancelHost()
+		}
+		ip, country, err := fetchIPEchoHost(hostCtx, echoURL, dial, wantV6)
+		if err == nil {
+			return ip, country, nil
+		}
+		lastErr = err
+		answered = answered || reachedHost(err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if answered && !reachedHost(lastErr) {
+		lastErr = &echoAnsweredError{lastErr}
+	}
+	return "", "", lastErr
+}
+
+// fetchIPEchoHost asks one echo host. An exit without IPv6 answers with a
 // failure, and that failure is the answer: the engine's dial tries each address
 // the name resolves to, once. A name that gave no address, though, is no answer:
 // no request left. mihomo's resolver returns an empty list without an error when
 // the A lookup fails and the AAAA one is not in within 100 ms, which the dial
 // reports as "no ip address", so a slow or briefly failing lookup shows up this
 // way. The lookup is asked again after echoResolveRetryDelay, doubling, until
-// the round's echoRoundBudget is spent or the session ends.
-func fetchIPEchoRetrying(session context.Context, echoURL string, dial tunnelDialFunc, wantV6 bool) (string, error) {
-	ctx, cancel := context.WithTimeout(session, echoRoundBudget)
-	defer cancel()
+// ctx ends.
+func fetchIPEchoHost(ctx context.Context, echoURL string, dial tunnelDialFunc, wantV6 bool) (string, string, error) {
 	delay := echoResolveRetryDelay
 	var unresolved error
 	for {
-		ip, err := fetchIPEcho(ctx, echoURL, dial, wantV6)
+		ip, country, err := fetchIPEcho(ctx, echoURL, dial, wantV6)
 		if err == nil {
-			return ip, nil
+			return ip, country, nil
 		}
 		if !isResolutionFailure(err) {
 			// A lookup that outlasted the round, or the session, is still no answer
 			// from the exit.
 			if unresolved != nil && ctx.Err() != nil {
-				return "", unresolved
+				return "", "", unresolved
 			}
-			return ip, err
+			return "", "", err
 		}
 		unresolved = err
 		select {
 		case <-ctx.Done():
-			return "", err
+			return "", "", err
 		case <-time.After(delay):
 		}
 		delay *= 2
@@ -298,19 +347,20 @@ func fetchIPEchoRetrying(session context.Context, echoURL string, dial tunnelDia
 }
 
 // The answer's family is validated so a mis-set echo URL can't report an
-// address of the wrong family.
-func fetchIPEcho(ctx context.Context, echoURL string, dial tunnelDialFunc, wantV6 bool) (string, error) {
+// address of the wrong family. The answer is a trace (key=value lines) or a
+// bare address; the country is the trace's, and empty from a bare address.
+func fetchIPEcho(ctx context.Context, echoURL string, dial tunnelDialFunc, wantV6 bool) (string, string, error) {
 	tr := &http.Transport{DialContext: dial, DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, echoURL, nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// From here the host answered, whatever it says.
 	defer func() {
@@ -318,22 +368,64 @@ func fetchIPEcho(ctx context.Context, echoURL string, dial tunnelDialFunc, wantV
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode != http.StatusOK {
-		return "", &echoAnsweredError{fmt.Errorf("echo status %d", resp.StatusCode)}
+		return "", "", &echoAnsweredError{fmt.Errorf("echo status %d", resp.StatusCode)}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, echoBodyLimit))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	s := strings.TrimSpace(string(body))
+	s, country := parseEchoBody(string(body))
 	ip := net.ParseIP(s)
 	if ip == nil {
 		if len(s) > 64 {
 			s = s[:64]
 		}
-		return "", &echoAnsweredError{fmt.Errorf("echo returned %q", s)}
+		return "", "", &echoAnsweredError{fmt.Errorf("echo returned %q", s)}
 	}
 	if isV4 := ip.To4() != nil; isV4 == wantV6 {
-		return "", &echoAnsweredError{fmt.Errorf("echo returned wrong family: %s", ip)}
+		return "", "", &echoAnsweredError{fmt.Errorf("echo returned wrong family: %s", ip)}
 	}
-	return ip.String(), nil
+	return ip.String(), country, nil
+}
+
+// parseEchoBody reads the address and the country out of an echo's answer: the
+// `ip=` and `loc=` lines of Cloudflare's trace, or the whole trimmed body when
+// it has no `ip=` line.
+func parseEchoBody(body string) (addr, country string) {
+	var loc string
+	traced := false
+	for _, line := range strings.Split(body, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "ip":
+			addr, traced = value, true
+		case "loc":
+			loc = value
+		}
+	}
+	if !traced {
+		return strings.TrimSpace(body), ""
+	}
+	return addr, countryOfLoc(loc)
+}
+
+// countryOfLoc is a trace's `loc` when it is a country: two ASCII letters other
+// than `XX` (unknown). `T1` (Tor) is not letters, so it names none.
+func countryOfLoc(loc string) string {
+	if len(loc) != 2 {
+		return ""
+	}
+	loc = strings.ToUpper(loc)
+	for i := 0; i < 2; i++ {
+		if loc[i] < 'A' || loc[i] > 'Z' {
+			return ""
+		}
+	}
+	if loc == "XX" {
+		return ""
+	}
+	return loc
 }

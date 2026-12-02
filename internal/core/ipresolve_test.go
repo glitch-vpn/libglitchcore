@@ -28,7 +28,7 @@ func TestFetchIPEcho_IPv4(t *testing.T) {
 	srv := echoServer(t, "203.0.113.7\n")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ip, err := fetchIPEcho(ctx, srv.URL, directTestDial, false)
+	ip, _, err := fetchIPEcho(ctx, srv.URL, directTestDial, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,19 +41,19 @@ func TestFetchIPEcho_FamilyMismatch(t *testing.T) {
 	srv := echoServer(t, "203.0.113.7")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := fetchIPEcho(ctx, srv.URL, directTestDial, true); err == nil {
+	if _, _, err := fetchIPEcho(ctx, srv.URL, directTestDial, true); err == nil {
 		t.Fatal("v4 answer accepted as IPv6")
 	}
 
 	srv6 := echoServer(t, "2001:db8::1")
-	ip, err := fetchIPEcho(ctx, srv6.URL, directTestDial, true)
+	ip, _, err := fetchIPEcho(ctx, srv6.URL, directTestDial, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ip != "2001:db8::1" {
 		t.Fatalf("ip = %q", ip)
 	}
-	if _, err := fetchIPEcho(ctx, srv6.URL, directTestDial, false); err == nil {
+	if _, _, err := fetchIPEcho(ctx, srv6.URL, directTestDial, false); err == nil {
 		t.Fatal("v6 answer accepted as IPv4")
 	}
 }
@@ -62,7 +62,7 @@ func TestFetchIPEcho_Garbage(t *testing.T) {
 	srv := echoServer(t, "<html>definitely not an ip</html>")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := fetchIPEcho(ctx, srv.URL, directTestDial, false); err == nil {
+	if _, _, err := fetchIPEcho(ctx, srv.URL, directTestDial, false); err == nil {
 		t.Fatal("garbage body accepted")
 	}
 }
