@@ -19,6 +19,8 @@ type xrayState struct {
 	// Read without coreMutex, which a start or a stop holds for its whole run;
 	// the manager's counters are atomics.
 	xrayTraffic atomic.Pointer[xrayTrafficSource]
+	// The user's flows as the dispatcher counts them, for the liveness loop.
+	xrayUserTraffic atomic.Pointer[xrayUserTraffic]
 }
 
 // xrayTrafficSource is one session's counters: its proxy outbounds' tags, the
