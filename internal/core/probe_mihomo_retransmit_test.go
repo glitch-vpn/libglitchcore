@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	D "github.com/miekg/dns"
 	"github.com/metacubex/mihomo/dns"
+	D "github.com/miekg/dns"
 )
 
 // A lookup sent before an AmneziaWG handshake is lost. mihomo's resolver joins
