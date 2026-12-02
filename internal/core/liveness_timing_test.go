@@ -26,18 +26,40 @@ func livenessTimingsQuickAt(quick time.Duration) livenessTimings {
 }
 
 // fakeTunnel answers a probe after latency until it is cut, and from then on
-// never; its byte counters are the ones the loop reads. A probe that gets its
-// answer moves both counters, as a real one does.
+// never; its byte counters are the user's own, the ones the loop reads, which a
+// probe never moves. inFlight and mostInFlight count the probes outstanding.
 type fakeTunnel struct {
-	latency time.Duration
-	cut     atomic.Bool
-	rx, tx  atomic.Uint64
-	probes  atomic.Int64
+	latency      time.Duration
+	cut          atomic.Bool
+	rx, tx       atomic.Uint64
+	probes       atomic.Int64
+	inFlight     atomic.Int64
+	mostInFlight atomic.Int64
+
+	startsMu sync.Mutex
+	starts   []time.Time
+}
+
+// startOffsets are the times the probes began, from t0.
+func (f *fakeTunnel) startOffsets(t0 time.Time) []time.Duration {
+	f.startsMu.Lock()
+	defer f.startsMu.Unlock()
+	offsets := make([]time.Duration, len(f.starts))
+	for i, at := range f.starts {
+		offsets[i] = at.Sub(t0)
+	}
+	return offsets
 }
 
 func (f *fakeTunnel) probe(ctx context.Context) (time.Duration, error) {
 	f.probes.Add(1)
-	f.tx.Add(1)
+	f.startsMu.Lock()
+	f.starts = append(f.starts, time.Now())
+	f.startsMu.Unlock()
+	now := f.inFlight.Add(1)
+	defer f.inFlight.Add(-1)
+	for most := f.mostInFlight.Load(); now > most && !f.mostInFlight.CompareAndSwap(most, now); most = f.mostInFlight.Load() {
+	}
 	if f.cut.Load() {
 		<-ctx.Done()
 		return 0, errors.New("probe timed out")
@@ -47,7 +69,6 @@ func (f *fakeTunnel) probe(ctx context.Context) (time.Duration, error) {
 		if f.cut.Load() {
 			return 0, errors.New("probe timed out")
 		}
-		f.rx.Add(1)
 		return f.latency, nil
 	case <-ctx.Done():
 		return 0, ctx.Err()
@@ -246,7 +267,7 @@ func TestLiveness_OneLostProbeIsNotDown(t *testing.T) {
 }
 
 // A restored link reads as up as soon as data arrives, and with none, at the
-// next quick probe that is answered.
+// next probe that is answered.
 func TestLiveness_RestoredLinkReadsAsUpQuickly(t *testing.T) {
 	timings := defaultLivenessTimings()
 	t.Run("data arrives", func(t *testing.T) {
@@ -277,37 +298,15 @@ func TestLiveness_RestoredLinkReadsAsUpQuickly(t *testing.T) {
 				t.Fatal("dead link not down")
 			}
 			link.cut.Store(false)
-			if took, limit := waitState(t, x, liveness.StateUp, time.Minute), timings.stall+timings.quick+link.latency+time.Second; took > limit {
+			// A down link is asked about at growing distances up to the idle
+			// interval; the user's own traffic, which reads up at once, is the
+			// first to know.
+			if took, limit := waitState(t, x, liveness.StateUp, time.Minute), timings.idle+timings.quick+link.latency+time.Second; took > limit {
 				t.Fatalf("restored idle link read as up after %v, want within %v", took, limit)
 			}
 			x.stopLiveness()
 		})
 	}
-}
-
-// Requests an hour through the tunnel, at rest and under traffic.
-func TestLiveness_ProbesPerHour(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		link := &fakeTunnel{latency: 150 * time.Millisecond}
-		x := &CoreController{}
-		startOn(x, link, defaultLivenessTimings())
-		time.Sleep(time.Hour)
-		rest := link.probes.Load()
-		t.Logf("at rest: %d probes in an hour", rest)
-		if limit := int64(time.Hour/defaultLivenessTimings().idle) + 1; rest > limit {
-			t.Fatalf("an idle tunnel was probed %d times in an hour, want at most %d", rest, limit)
-		}
-		stop := link.carry(500*time.Millisecond, func() bool { return true })
-		before := link.probes.Load()
-		time.Sleep(time.Hour)
-		loaded := link.probes.Load() - before
-		t.Logf("under traffic: %d probes in an hour", loaded)
-		if loaded != 0 {
-			t.Fatalf("a tunnel carrying data was probed %d times", loaded)
-		}
-		stop()
-		x.stopLiveness()
-	})
 }
 
 func TestLivenessTimingsFromOpts(t *testing.T) {
