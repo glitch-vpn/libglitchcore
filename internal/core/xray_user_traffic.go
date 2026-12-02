@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -14,7 +15,11 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/dns"
+	"github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -24,12 +29,13 @@ import (
 // xrayUserTraffic counts the payload of the user's own flows at xray's
 // dispatcher, where a flow enters the instance and where the core's probes and
 // the exit echo, which enter as ExitEchoTag, are told apart by who started
-// them. rx is what the main exit's outbounds sent back to a flow, so a flow
-// routed direct, or to another named server, or to xray's own DNS, is not proof
-// that the main exit carries; tx is what the flows sent. The outbound counters
-// xray keeps are one layer further out: they take in the proxy protocol's own
-// replies and mux's end frames, which a probe against a server that answers but
-// reaches nothing moves.
+// them. Both directions count only for a flow the main exit carries: tx is what
+// such a flow sent, rx what the exit sent back to it. A flow routed direct, or
+// to a block rule, or to another named server, or to xray's own DNS, is neither
+// proof that the exit carries nor a send the exit is asked to answer. The
+// outbound counters xray keeps are one layer further out: they take in the
+// proxy protocol's own replies and mux's end frames, which a probe against a
+// server that answers but reaches nothing moves.
 type xrayUserTraffic struct {
 	exit   map[string]bool
 	rx, tx atomic.Uint64
@@ -48,9 +54,53 @@ func newXrayUserTraffic(exitTags []string) *xrayUserTraffic {
 
 func (t *xrayUserTraffic) read() (rx, tx uint64) { return t.rx.Load(), t.tx.Load() }
 
+// xrayUserFlow is one flow of the user's. The route is chosen after the flow's
+// first bytes may have moved (sniffing waits for them, and a client does not
+// wait for the route), so what the flow sends before the route reaches the exit
+// is held in unrouted and counted once it does. A flow that never reaches the
+// exit never counts.
+type xrayUserFlow struct {
+	traffic  *xrayUserTraffic
+	toExit   atomic.Bool
+	unrouted atomic.Uint64
+}
+
+func (f *xrayUserFlow) sent(n int) {
+	if f.toExit.Load() {
+		f.traffic.tx.Add(uint64(n))
+		return
+	}
+	f.unrouted.Add(uint64(n))
+	// The route may have reached the exit between the check and the add.
+	if f.toExit.Load() {
+		f.countUnrouted()
+	}
+}
+
+func (f *xrayUserFlow) received(n int) {
+	if f.toExit.Load() {
+		f.traffic.rx.Add(uint64(n))
+	}
+}
+
+func (f *xrayUserFlow) reachedExit() {
+	f.toExit.Store(true)
+	f.countUnrouted()
+}
+
+func (f *xrayUserFlow) countUnrouted() {
+	if n := f.unrouted.Swap(0); n > 0 {
+		f.traffic.tx.Add(n)
+	}
+}
+
 // xrayUserTrafficKey carries the session's counter in the instance's context to
 // the dispatcher's constructor.
 type xrayUserTrafficKey struct{}
+
+// xrayUserFlowKey carries a flow's counter in the context xray hands to the
+// outbound that carries it.
+type xrayUserFlowKey struct{}
 
 // xrayUserTrafficApp is the marker app the session's config holds in place of
 // xray's dispatcher; any message type no other app of xray uses would do.
@@ -68,7 +118,21 @@ func init() {
 		if !ok {
 			return inner, nil
 		}
-		return &xrayCountingDispatcher{Dispatcher: inner.(routing.Dispatcher), traffic: counted}, nil
+		defaultDispatcher, ok := inner.(*dispatcher.DefaultDispatcher)
+		if !ok {
+			return nil, errors.New("xray's dispatcher is not the default one")
+		}
+		// The dispatcher takes its features from the instance once all are there.
+		// This asks for the same ones, so it runs right after that does, and gives
+		// the dispatcher an outbound manager whose handlers of the main exit tell a
+		// flow when its route reaches them.
+		err = xrayCore.RequireFeatures(ctx, func(handlers outbound.Manager, router routing.Router, policies policy.Manager, statistics stats.Manager, _ dns.Client) error {
+			return defaultDispatcher.Init(&dispatcher.Config{}, &xrayExitManager{Manager: handlers, exit: counted.exit}, router, policies, statistics)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &xrayCountingDispatcher{Dispatcher: defaultDispatcher, traffic: counted}, nil
 	}))
 }
 
@@ -85,6 +149,42 @@ func countUserTraffic(cfg *xrayCore.Config) bool {
 	return false
 }
 
+// xrayExitManager is the outbound manager the dispatcher routes with: the
+// handlers of the main exit tell their flow when it reaches them, and every
+// other handler is the instance's own.
+type xrayExitManager struct {
+	outbound.Manager
+	exit map[string]bool
+}
+
+func (m *xrayExitManager) GetHandler(tag string) outbound.Handler {
+	return m.announcing(m.Manager.GetHandler(tag))
+}
+
+func (m *xrayExitManager) GetDefaultHandler() outbound.Handler {
+	return m.announcing(m.Manager.GetDefaultHandler())
+}
+
+func (m *xrayExitManager) announcing(handler outbound.Handler) outbound.Handler {
+	if handler == nil || !m.exit[handler.Tag()] {
+		return handler
+	}
+	return xrayExitHandler{Handler: handler}
+}
+
+// xrayExitHandler is an outbound of the main exit, taking the flow it is handed
+// as it is.
+type xrayExitHandler struct {
+	outbound.Handler
+}
+
+func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
+	if flow, ok := ctx.Value(xrayUserFlowKey{}).(*xrayUserFlow); ok {
+		flow.reachedExit()
+	}
+	h.Handler.Dispatch(ctx, link)
+}
+
 // xrayCountingDispatcher is xray's dispatcher, counting the flows that do not
 // come from the core itself.
 type xrayCountingDispatcher struct {
@@ -92,56 +192,50 @@ type xrayCountingDispatcher struct {
 	traffic *xrayUserTraffic
 }
 
-// flow is the outbound xray will record the flow's route in, and whether the
-// flow is the user's.
-func (d *xrayCountingDispatcher) flow(ctx context.Context) (context.Context, *session.Outbound, bool) {
+// flow is the counter of the flow entering with ctx and the context to dispatch
+// it in, or nil for a flow that is the core's own.
+func (d *xrayCountingDispatcher) flow(ctx context.Context) (context.Context, *xrayUserFlow) {
 	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Tag == xrayconfig.ExitEchoTag {
-		return ctx, nil, false
+		return ctx, nil
 	}
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		outbounds = []*session.Outbound{{}}
-		ctx = session.ContextWithOutbounds(ctx, outbounds)
-	}
-	return ctx, outbounds[len(outbounds)-1], true
+	flow := &xrayUserFlow{traffic: d.traffic}
+	return context.WithValue(ctx, xrayUserFlowKey{}, flow), flow
 }
 
 func (d *xrayCountingDispatcher) Dispatch(ctx context.Context, destination xrayNet.Destination) (*transport.Link, error) {
-	ctx, outbound, counted := d.flow(ctx)
+	ctx, flow := d.flow(ctx)
 	link, err := d.Dispatcher.Dispatch(ctx, destination)
-	if err != nil || !counted {
+	if err != nil || flow == nil {
 		return link, err
 	}
 	return &transport.Link{
-		Reader: &countingReader{Reader: link.Reader, outbound: outbound, exit: d.traffic.exit, into: &d.traffic.rx},
-		Writer: &countingWriter{Writer: link.Writer, into: &d.traffic.tx},
+		Reader: &countingReader{Reader: link.Reader, count: flow.received},
+		Writer: &countingWriter{Writer: link.Writer, count: flow.sent},
 	}, nil
 }
 
 func (d *xrayCountingDispatcher) DispatchLink(ctx context.Context, destination xrayNet.Destination, link *transport.Link) error {
-	ctx, outbound, counted := d.flow(ctx)
-	if counted {
+	ctx, flow := d.flow(ctx)
+	if flow != nil {
 		link = &transport.Link{
-			Reader: &countingReader{Reader: link.Reader, into: &d.traffic.tx},
-			Writer: &countingWriter{Writer: link.Writer, outbound: outbound, exit: d.traffic.exit, into: &d.traffic.rx},
+			Reader: &countingReader{Reader: link.Reader, count: flow.sent},
+			Writer: &countingWriter{Writer: link.Writer, count: flow.received},
 		}
 	}
 	return d.Dispatcher.DispatchLink(ctx, destination, link)
 }
 
-// countingReader adds the bytes it reads to into; with outbound set, only when
-// the flow's route has reached one of exit. The route is recorded before a byte
-// moves in either direction, so a flow's first read already finds it.
+// countingReader passes the size of what it reads to count.
 type countingReader struct {
 	buf.Reader
-	outbound *session.Outbound
-	exit     map[string]bool
-	into     *atomic.Uint64
+	count func(n int)
 }
 
 func (r *countingReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 	mb, err := r.Reader.ReadMultiBuffer()
-	r.count(mb)
+	if n := mb.Len(); n > 0 {
+		r.count(int(n))
+	}
 	return mb, err
 }
 
@@ -151,30 +245,25 @@ func (r *countingReader) ReadMultiBufferTimeout(timeout time.Duration) (buf.Mult
 		return r.ReadMultiBuffer()
 	}
 	mb, err := timed.ReadMultiBufferTimeout(timeout)
-	r.count(mb)
-	return mb, err
-}
-
-func (r *countingReader) count(mb buf.MultiBuffer) {
-	if n := mb.Len(); n > 0 && (r.outbound == nil || r.exit[r.outbound.Tag]) {
-		r.into.Add(uint64(n))
+	if n := mb.Len(); n > 0 {
+		r.count(int(n))
 	}
+	return mb, err
 }
 
 func (r *countingReader) Interrupt() { common.Interrupt(r.Reader) }
 
+// countingWriter passes the size of what it writes to count.
 type countingWriter struct {
 	buf.Writer
-	outbound *session.Outbound
-	exit     map[string]bool
-	into     *atomic.Uint64
+	count func(n int)
 }
 
 func (w *countingWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	n := mb.Len()
 	err := w.Writer.WriteMultiBuffer(mb)
-	if n > 0 && (w.outbound == nil || w.exit[w.outbound.Tag]) {
-		w.into.Add(uint64(n))
+	if n > 0 {
+		w.count(int(n))
 	}
 	return err
 }
