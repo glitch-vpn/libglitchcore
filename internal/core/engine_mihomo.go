@@ -403,7 +403,7 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	if bridge != nil {
 		bridge.adoptDirectBlocks(cfg, prof)
 	}
-	countMihomoDirect(cfg, &mihomoSessionTraffic)
+	countMihomoOffExit(cfg, &mihomoSessionTraffic, mihomoconfig.ProxyNames(links))
 	mihomoSessionTraffic.startSession()
 
 	log.Println("[mihomo] applying config")
@@ -443,7 +443,7 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	x.startLiveness(livenessParams{
 		engine:  "mihomo",
 		timings: o.liveness,
-		traffic: x.readEngineTraffic,
+		traffic: x.mihomoLivenessTraffic,
 		probe:   tunnelProber(x.mihomoProbeDial(links, inbound, mark), o.probeURL),
 	})
 	log.Println("[mihomo] started")
@@ -588,4 +588,15 @@ func (x *CoreController) HandleMihomoIsRunning() int32 {
 // (rx=down, tx=up), per the xray convention.
 func (x *CoreController) getMihomoTraffic() (uint64, uint64) {
 	return mihomoSessionTraffic.proxied()
+}
+
+// mihomoLivenessTraffic is what the liveness loop reads: what the main exit
+// carried for the user's flows, never the core's probes, which dial the proxy
+// as mihomo's own and are not counted.
+func (x *CoreController) mihomoLivenessTraffic() (rx, tx uint64, ok bool) {
+	if !x.mihomoSession.running.Load() {
+		return 0, 0, false
+	}
+	rx, tx = mihomoSessionTraffic.carriedByExit()
+	return rx, tx, true
 }
