@@ -174,13 +174,21 @@ the adapter (the kept adapter outlives its sessions and is not up between them).
 The link's up/down state (`linkUp` in the stats event) comes from the user's own traffic first, and a
 probe only where that is silent (`liveness.go`). The counters it reads never contain the core's own
 probes or the exit echo: on xray they are taken at the dispatcher (`xray_user_traffic.go`, a flow
-entering as `ExitEchoTag` is left out, and rx counts only bytes the main exit's outbounds sent back); on
-mihomo, `carriedByExit` leaves out DIRECT, REJECT and every other leaf outbound. Do not read xray's
-outbound counters for it: they include the proxy protocol's replies and mux end frames. A probe the
-silence asks for is at least 5 s after the last round and waits twice as long each time the link is found
-alive with nothing coming back, up to `livenessIntervalSec`; a link that reads down is probed at doubling
-distances from `livenessQuickIntervalSec` to the same interval, two probes in flight at most. Every state
-therefore settles at one probe an idle interval (120 an hour by default), and data arriving ends it.
+entering as `ExitEchoTag` is left out) and count a flow in both directions only once its route has
+reached the main exit's outbounds, holding what it sent until then, so a flow routed direct, blocked or to
+another server counts nothing; on mihomo, `carriedByExit` leaves out DIRECT, REJECT and every other
+leaf outbound. Do not read xray's outbound counters for it: they include the proxy protocol's replies
+and mux end frames. A probe the silence asks for is at least 5 s after the last round and waits twice as
+long each time the link is found alive with nothing coming back, up to `livenessIntervalSec`, starting
+over when bytes arrive after sends. After a round that failed, a round sends one probe, not two, and
+after two such rounds probes are spaced by a backoff from `livenessQuickIntervalSec` to the same
+interval, two in flight at most; it starts over only when a probe answers, not when the user's data
+reads the link up, so a probe URL the exit never reaches is asked about no oftener while data flows in
+bursts than while the link reads down. An idle tunnel, one
+that only sends, one that reads down and one whose probe never answers settle at one probe an idle
+interval (120 an hour by default), and an exit flow beside direct or blocked traffic at none after the
+first. A flow that sends continuously and is answered only every few seconds is asked about as the
+silence window comes round, at most every 5 s.
 
 ### Controller concurrency
 
