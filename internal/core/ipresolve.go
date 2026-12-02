@@ -83,7 +83,15 @@ type externalIPState struct {
 	// that answered names none.
 	IPv4Country string `json:"ipv4Country,omitempty"`
 	IPv6Country string `json:"ipv6Country,omitempty"`
+	// ipv6VerdictAbsent when the session's exit is judged to carry no IPv6
+	// (the decision admitTCPFlow resets on), ipv6VerdictUnknown otherwise.
+	IPv6Verdict string `json:"ipv6Verdict"`
 }
+
+const (
+	ipv6VerdictAbsent  = "absent"
+	ipv6VerdictUnknown = "unknown"
+)
 
 // Arms only - fetches are kicked by triggerIPResolve on link-up. An engine arms
 // before it starts liveness: a link-up that comes first finds nothing armed and
@@ -124,13 +132,18 @@ func (x *CoreController) stopIPResolve() {
 // The generation is re-checked under the lock that stops bump it with, so a
 // fetch that finished after a stop cannot store or emit a stale address.
 func (x *CoreController) setExternalIPState(gen int64, st externalIPState) {
+	x.ipFetchMu.Lock()
+	stale := x.ipGen.Load() != gen
+	st.IPv6Verdict = ipv6VerdictUnknown
+	if x.exitIPv6.Load() == exitIPv6Absent {
+		st.IPv6Verdict = ipv6VerdictAbsent
+	}
 	b, err := json.Marshal(st)
 	if err != nil {
+		x.ipFetchMu.Unlock()
 		return
 	}
 	msg := string(b)
-	x.ipFetchMu.Lock()
-	stale := x.ipGen.Load() != gen
 	prev, _ := x.ipStateJSON.Load().(string)
 	if !stale && prev != msg {
 		x.ipStateJSON.Store(msg)

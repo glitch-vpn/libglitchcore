@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"log"
 	"net"
@@ -844,5 +845,34 @@ func TestFetchIPEchoRetrying_EndsWithTheSession(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the echo outlived its session")
+	}
+}
+
+func TestExternalIPEvent_VerdictIsAbsentOnlyWhenTheExitIsJudgedAbsent(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		state int32
+		want  string
+	}{
+		{"no echo expected", exitIPv6Unknown, "unknown"},
+		{"echo pending", exitIPv6Pending, "unknown"},
+		{"exit carries IPv6", exitIPv6Carried, "unknown"},
+		{"exit has no IPv6", exitIPv6Absent, "absent"},
+	} {
+		x := &CoreController{}
+		events := collectEvents(t, IPEvent)
+		x.exitIPv6.Store(c.state)
+		x.setExternalIPState(x.ipGen.Load(), externalIPState{IPv4: "203.0.113.7", IPv6Error: "unreachable"})
+		got := events()
+		if len(got) != 1 {
+			t.Fatalf("%s: %d events, want 1", c.name, len(got))
+		}
+		var st externalIPState
+		if err := json.Unmarshal([]byte(got[0]), &st); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if st.IPv6Verdict != c.want {
+			t.Errorf("%s: verdict = %q, want %q", c.name, st.IPv6Verdict, c.want)
+		}
 	}
 }
