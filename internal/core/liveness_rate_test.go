@@ -116,8 +116,8 @@ func TestLiveness_DownLinkIsProbedAtGrowingDistances(t *testing.T) {
 		starts := link.startOffsets(t0)
 		t.Logf("starts: %v", starts)
 		link.cut.Store(false)
-		stop := link.carry(time.Second, link.linkIsUp())
-		if took := waitState(t, x, liveness.StateUp, time.Minute); took > timings.quick+2*time.Second {
+		stop := link.carry(200*time.Millisecond, link.linkIsUp())
+		if took := waitState(t, x, liveness.StateUp, time.Minute); took > 2*time.Second {
 			t.Fatalf("data arriving read as up after %v", took)
 		}
 		stop()

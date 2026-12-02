@@ -122,6 +122,10 @@ func probeRound(ctx context.Context, timings livenessTimings, probe func(ctx con
 // long probe timeout cannot pile them up.
 const maxProbesInFlight = 2
 
+// downDataCheck is how often a link that reads down looks for the user's own
+// data, which reads it up at once.
+const downDataCheck = time.Second
+
 // silenceProbeFloor is the least time between the end of one probe round and
 // the start of a probe the tunnel's silence asks for.
 const silenceProbeFloor = 5 * time.Second
@@ -169,7 +173,7 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, probe func
 		launchAt.Reset(gap)
 		gap = min(2*gap, longest)
 	}
-	dataCheck := time.NewTicker(timings.quick)
+	dataCheck := time.NewTicker(min(timings.quick, downDataCheck))
 	defer dataCheck.Stop()
 	for {
 		select {
@@ -356,7 +360,10 @@ func (x *CoreController) startLiveness(p livenessParams) {
 				x.triggerIPResolve("link-up")
 			}
 			next := p.timings.silence
-			if tr.State() != liveness.StateUp || tr.Pending() {
+			switch {
+			case tr.State() == liveness.StateDown:
+				next = min(p.timings.quick, downDataCheck)
+			case tr.State() != liveness.StateUp || tr.Pending():
 				next = p.timings.quick
 			}
 			timer.Reset(next)
