@@ -67,9 +67,9 @@ type engineOpts struct {
 	strategy  string // balancer strategy ("" = engine default)
 	proxyPort int    // >0 = loopback proxy mode, no TUN
 	// fake-IP->domain mapping is never disabled (fake-ip can't route without it).
-	sniffing    bool
-	probeURL    string
-	livenessSec int
+	sniffing bool
+	probeURL string
+	liveness livenessTimings
 	// xray Mux (mihomo ignores); muxConcurrency==0 = off.
 	muxConcurrency  int
 	xudpConcurrency int
@@ -111,7 +111,7 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		proxyPort:       proxyPortFromOpts(o),
 		sniffing:        sniffing,
 		probeURL:        probeURLOpt(o["probeUrl"]),
-		livenessSec:     intOpt(o["livenessIntervalSec"]),
+		liveness:        livenessTimingsFromOpts(o),
 		muxConcurrency:  intOpt(o["muxConcurrency"]),
 		xudpConcurrency: intOpt(o["xudpConcurrency"]),
 		fingerprint:     strings.TrimSpace(o["fingerprint"]),

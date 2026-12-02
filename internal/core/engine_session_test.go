@@ -304,7 +304,7 @@ func TestAbortStaleEngineSession_EndsTheLoopsUnlessALaterStartOwnsThem(t *testin
 		for _, c := range cases {
 			t.Run(engine+"/"+c.name, func(t *testing.T) {
 				x := &CoreController{}
-				x.startLiveness(livenessParams{engine: engine, interval: time.Hour, probe: func(context.Context) (time.Duration, error) { return 0, nil }})
+				x.startLiveness(livenessParams{engine: engine, timings: livenessTimingsQuickAt(time.Hour), probe: func(context.Context) (time.Duration, error) { return 0, nil }})
 				x.startSelectionWatch(serverinfo.Selection{}, func() int { return -1 })
 				t.Cleanup(x.endSessionLoops)
 				x.sessionGen.Store(1)

@@ -441,9 +441,10 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		localNetworksDirect: o.routing.LocalNetworks,
 	})
 	x.startLiveness(livenessParams{
-		engine:   "mihomo",
-		interval: livenessInterval(o.livenessSec),
-		probe:    tunnelProber(x.mihomoProbeDial(links, inbound, mark), o.probeURL),
+		engine:  "mihomo",
+		timings: o.liveness,
+		traffic: x.readEngineTraffic,
+		probe:   tunnelProber(x.mihomoProbeDial(links, inbound, mark), o.probeURL),
 	})
 	log.Println("[mihomo] started")
 	return nil
