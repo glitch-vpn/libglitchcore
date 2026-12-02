@@ -66,12 +66,12 @@ func livenessTimingsFromOpts(o map[string]string) livenessTimings {
 	return t
 }
 
-// probeRound runs one probe, and a second beside it if the first has not
-// answered within timings.stall. Any answer ends the round as a success.
-// Otherwise failures counts the probes that failed and err is the first one's
-// error; a probe that failed before the stall counts alone, and the caller
+// probeRound runs one probe, and, with second, another beside it if the first
+// has not answered within timings.stall. Any answer ends the round as a
+// success. Otherwise failures counts the probes that failed and err is the first
+// one's error; a probe that failed before the stall counts alone, and the caller
 // retries it after the quick interval.
-func probeRound(ctx context.Context, timings livenessTimings, probe func(ctx context.Context) (time.Duration, error)) (elapsed time.Duration, failures int, err error) {
+func probeRound(ctx context.Context, timings livenessTimings, second bool, probe func(ctx context.Context) (time.Duration, error)) (elapsed time.Duration, failures int, err error) {
 	type outcome struct {
 		elapsed time.Duration
 		err     error
@@ -99,7 +99,7 @@ func probeRound(ctx context.Context, timings livenessTimings, probe func(ctx con
 	for {
 		select {
 		case <-stall.C:
-			if launched == 1 {
+			if second && launched == 1 {
 				launch()
 				launched = 2
 			}
@@ -130,14 +130,54 @@ const downDataCheck = time.Second
 // the start of a probe the tunnel's silence asks for.
 const silenceProbeFloor = 5 * time.Second
 
-// probeUntilAnswered is the probe of a link already read as down: a new probe
-// starts after the quick interval, then after twice that, and so on up to the
-// idle interval, each with its own timeout and never more than
-// maxProbesInFlight at once, until one answers or the tunnel's own data
-// arrives, so a link coming back is met by a probe that started after it did
-// while one that stays down is asked about no more than once an idle interval.
-// answered is false only when ctx ended first.
-func probeUntilAnswered(ctx context.Context, timings livenessTimings, probe func(ctx context.Context) (time.Duration, error), dataArrived func() bool) (elapsed time.Duration, answered bool) {
+// probeBackoff is how far apart the probes of a link are while none has
+// answered. The distance grows from the quick interval to the idle one with each
+// probe that fails and starts over only when a probe answers: the tunnel's own
+// data reads the link up, but says nothing about what the probe's path does, so
+// a link that goes up and down again around a probe that never answers is asked
+// about no more often than one that stays down.
+type probeBackoff struct {
+	// wait is the distance after the next probe that starts.
+	wait time.Duration
+	// notBefore is when the next probe may start, or zero.
+	notBefore time.Time
+	// failedRounds counts the rounds that failed since a probe last answered.
+	failedRounds int
+}
+
+func newProbeBackoff(timings livenessTimings) probeBackoff {
+	return probeBackoff{wait: timings.quick}
+}
+
+// started takes a probe that starts now.
+func (b *probeBackoff) started(now time.Time, timings livenessTimings) {
+	b.notBefore = now.Add(b.wait)
+	b.wait = min(2*b.wait, max(timings.idle, timings.quick))
+}
+
+// roundFailed takes a round that ended now without an answer. The first one is
+// retried by the usual rules; each after it, with no answer between, waits.
+func (b *probeBackoff) roundFailed(now time.Time, timings livenessTimings) {
+	b.failedRounds++
+	if b.failedRounds >= 2 {
+		b.started(now, timings)
+	}
+}
+
+// answered starts the distances over.
+func (b *probeBackoff) answered(timings livenessTimings) {
+	*b = newProbeBackoff(timings)
+}
+
+// probeUntilAnswered is the probe of a link already read as down: a probe starts
+// when backoff allows, which is at once for a link that has not failed before,
+// then after the quick interval, then after twice that, and so on up to the idle
+// interval, each with its own timeout and never more than maxProbesInFlight at
+// once, until one answers or the tunnel's own data arrives, so a link coming
+// back is met by a probe that started after it did while one that stays down is
+// asked about no more than once an idle interval. answered is false only when
+// ctx ended first.
+func probeUntilAnswered(ctx context.Context, timings livenessTimings, backoff *probeBackoff, probe func(ctx context.Context) (time.Duration, error), dataArrived func() bool) (elapsed time.Duration, answered bool) {
 	round, cancelRound := context.WithCancel(ctx)
 	var running sync.WaitGroup
 	defer running.Wait()
@@ -162,16 +202,14 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, probe func
 		}()
 	}
 
-	longest := max(timings.idle, timings.quick)
-	gap := timings.quick
-	launchAt := time.NewTimer(0)
+	launchAt := time.NewTimer(max(0, time.Until(backoff.notBefore)))
 	defer launchAt.Stop()
 	launchDue := false
 	launchAndSchedule := func() {
 		launch()
 		launchDue = false
-		launchAt.Reset(gap)
-		gap = min(2*gap, longest)
+		backoff.started(time.Now(), timings)
+		launchAt.Reset(time.Until(backoff.notBefore))
 	}
 	dataCheck := time.NewTicker(min(timings.quick, downDataCheck))
 	defer dataCheck.Stop()
@@ -258,6 +296,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 		lastProof := time.Now()
 		lastProbeEnd := time.Time{}
 		sentSinceProof := false
+		backoff := newProbeBackoff(p.timings)
 		silenceGap := p.timings.silence
 		silenceGapLongest := max(p.timings.idle, p.timings.silence)
 		timer := time.NewTimer(0)
@@ -285,11 +324,17 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			case now.Sub(lastProof) >= p.timings.idle:
 				probeNow = true
 			}
+			if probeNow && tr.State() != liveness.StateDown && now.Before(backoff.notBefore) {
+				probeNow, askedBySilence = false, false
+			}
 
 			linkRecovered := false
 			if received {
+				if sentSinceProof {
+					// What came back answers what was sent since the last proof.
+					silenceGap = p.timings.silence
+				}
 				lastProof, sentSinceProof = now, false
-				silenceGap = p.timings.silence
 				if _, changed := tr.ObserveSuccess(); changed {
 					log.Printf("[liveness] %s: internet through tunnel is up (data arriving)", p.engine)
 					linkRecovered = true
@@ -299,6 +344,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 				proven := func(elapsed time.Duration) {
 					if elapsed >= 0 {
 						x.linkProbeMs.Store(elapsed.Milliseconds())
+						backoff.answered(p.timings)
 					}
 					lastProof, sentSinceProof = time.Now(), false
 					if _, changed := tr.ObserveSuccess(); changed {
@@ -320,19 +366,23 @@ func (x *CoreController) startLiveness(p livenessParams) {
 					return known && current != rx
 				}
 				if tr.State() == liveness.StateDown {
-					elapsed, answered := probeUntilAnswered(probes, p.timings, p.probe, dataArrived)
+					elapsed, answered := probeUntilAnswered(probes, p.timings, &backoff, p.probe, dataArrived)
 					if !answered {
 						return
 					}
 					proven(elapsed)
 				} else {
-					elapsed, failures, err := probeRound(probes, p.timings, p.probe)
+					// A link whose probes have not answered since they last failed
+					// is not asked twice at once: the second is to tell a lost
+					// probe from a dead path, and that is settled.
+					elapsed, failures, err := probeRound(probes, p.timings, backoff.failedRounds == 0, p.probe)
 					switch {
 					case failures == 0:
 						proven(elapsed)
 					case dataArrived():
 						// Data that arrived while the probe waited says the link
 						// carries, whatever the probe's own path did.
+						backoff.roundFailed(time.Now(), p.timings)
 						proven(-1)
 					default:
 						// Cancelled by the stop, not a link verdict.
@@ -341,7 +391,12 @@ func (x *CoreController) startLiveness(p livenessParams) {
 							return
 						default:
 						}
-						for range failures {
+						counted := failures
+						if backoff.failedRounds > 0 {
+							counted = max(failures, liveness.DefaultDownAfter)
+						}
+						backoff.roundFailed(time.Now(), p.timings)
+						for range counted {
 							if _, changed := tr.ObserveFailure(); changed {
 								logfmt.Warnf("[liveness] %s: internet through tunnel is DOWN: %v", p.engine, err)
 							}
