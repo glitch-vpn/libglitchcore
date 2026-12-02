@@ -6,18 +6,21 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/pipe"
 
@@ -25,34 +28,62 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
 
-// routingDispatcher is a dispatcher whose flows end at a tag a test names, and
-// that echoes what it is sent.
-type routingDispatcher struct {
+// routedHandler is an outbound handler that does nothing with its flow.
+type routedHandler struct {
+	outbound.Handler
 	tag string
+}
+
+func (h routedHandler) Tag() string                             { return h.tag }
+func (routedHandler) Dispatch(context.Context, *transport.Link) {}
+
+// routedHandlers is the instance's outbound manager of a test: every tag has a
+// handler.
+type routedHandlers struct {
+	outbound.Manager
+}
+
+func (routedHandlers) GetHandler(tag string) outbound.Handler { return routedHandler{tag: tag} }
+func (routedHandlers) GetDefaultHandler() outbound.Handler    { return routedHandler{tag: "proxy"} }
+
+// routingDispatcher is a dispatcher whose flows end at the handler of a tag a
+// test names, once routed is closed, and that echoes what it is sent. A nil
+// routed routes at once.
+type routingDispatcher struct {
+	handlers outbound.Manager
+	tag      string
+	routed   chan struct{}
 }
 
 func (routingDispatcher) Type() interface{} { return nil }
 func (routingDispatcher) Start() error      { return nil }
 func (routingDispatcher) Close() error      { return nil }
 
+func (d routingDispatcher) route(ctx context.Context, link *transport.Link) {
+	if d.routed != nil {
+		<-d.routed
+	}
+	d.handlers.GetHandler(d.tag).Dispatch(ctx, link)
+}
+
 func (d routingDispatcher) Dispatch(ctx context.Context, _ xrayNet.Destination) (*transport.Link, error) {
-	outbounds := session.OutboundsFromContext(ctx)
-	outbounds[len(outbounds)-1].Tag = d.tag
 	fromExit, toUser := pipe.New(pipe.WithoutSizeLimit())
-	answer := buf.New()
-	_, _ = answer.WriteString("answer")
-	_ = toUser.WriteMultiBuffer(buf.MultiBuffer{answer})
+	go func() {
+		d.route(ctx, &transport.Link{})
+		answer := buf.New()
+		_, _ = answer.WriteString("answer")
+		_ = toUser.WriteMultiBuffer(buf.MultiBuffer{answer})
+	}()
 	return &transport.Link{Reader: fromExit, Writer: discardWriter{}}, nil
 }
 
 func (d routingDispatcher) DispatchLink(ctx context.Context, _ xrayNet.Destination, link *transport.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	outbounds[len(outbounds)-1].Tag = d.tag
 	mb, err := link.Reader.ReadMultiBuffer()
 	buf.ReleaseMulti(mb)
 	if err != nil {
 		return err
 	}
+	d.route(ctx, link)
 	answer := buf.New()
 	_, _ = answer.WriteString("answer")
 	return link.Writer.WriteMultiBuffer(buf.MultiBuffer{answer})
@@ -66,8 +97,7 @@ func (discardWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 }
 
 func userFlowContext(tag string) context.Context {
-	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: tag})
-	return session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
+	return session.ContextWithInbound(context.Background(), &session.Inbound{Tag: tag})
 }
 
 func readAll(t *testing.T, r buf.Reader) {
@@ -79,9 +109,26 @@ func readAll(t *testing.T, r buf.Reader) {
 	buf.ReleaseMulti(mb)
 }
 
-// Only bytes that came back through an outbound of the main exit are proof that
-// it carries; what a flow sends is counted whichever way it is routed.
-func TestXrayCountingDispatcher_CountsWhatTheMainExitSentBack(t *testing.T) {
+func countingDispatcherOn(traffic *xrayUserTraffic, tag string, routed chan struct{}) *xrayCountingDispatcher {
+	handlers := &xrayExitManager{Manager: routedHandlers{}, exit: traffic.exit}
+	return &xrayCountingDispatcher{Dispatcher: routingDispatcher{handlers: handlers, tag: tag, routed: routed}, traffic: traffic}
+}
+
+func eventually(t *testing.T, ok func() bool, describe func() string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal(describe())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Only a flow the main exit carries counts, in both directions: what it sent and
+// what the exit sent back. A flow routed direct, to a block rule or to another
+// named server is not the main exit's, and a probe is the core's own.
+func TestXrayCountingDispatcher_CountsOnlyTheFlowsTheMainExitCarries(t *testing.T) {
 	destination := xrayNet.TCPDestination(xrayNet.ParseAddress("203.0.113.5"), 443)
 	cases := []struct {
 		name         string
@@ -90,14 +137,21 @@ func TestXrayCountingDispatcher_CountsWhatTheMainExitSentBack(t *testing.T) {
 		wantTx       uint64
 	}{
 		{"main exit", "app", "proxy", 6, 5},
-		{"another named server", "app", "server-b", 0, 5},
-		{"direct", "app", "direct", 0, 5},
+		{"another named server", "app", "server-b", 0, 0},
+		{"direct", "app", "direct", 0, 0},
+		{"block", "app", "block", 0, 0},
 		{"the core's own probe", xrayconfig.ExitEchoTag, "proxy", 0, 0},
 	}
 	for _, c := range cases {
+		describe := func(traffic *xrayUserTraffic) func() string {
+			return func() string {
+				rx, tx := traffic.read()
+				return fmt.Sprintf("rx, tx = %d, %d, want %d, %d", rx, tx, c.wantRx, c.wantTx)
+			}
+		}
 		t.Run(c.name+"/Dispatch", func(t *testing.T) {
 			traffic := newXrayUserTraffic([]string{"proxy"})
-			d := &xrayCountingDispatcher{Dispatcher: routingDispatcher{tag: c.tag}, traffic: traffic}
+			d := countingDispatcherOn(traffic, c.tag, nil)
 			link, err := d.Dispatch(userFlowContext(c.inbound), destination)
 			if err != nil {
 				t.Fatal(err)
@@ -106,13 +160,11 @@ func TestXrayCountingDispatcher_CountsWhatTheMainExitSentBack(t *testing.T) {
 			_, _ = sent.WriteString("hello")
 			_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{sent})
 			readAll(t, link.Reader)
-			if rx, tx := traffic.read(); rx != c.wantRx || tx != c.wantTx {
-				t.Fatalf("rx, tx = %d, %d, want %d, %d", rx, tx, c.wantRx, c.wantTx)
-			}
+			eventually(t, func() bool { rx, tx := traffic.read(); return rx == c.wantRx && tx == c.wantTx }, describe(traffic))
 		})
 		t.Run(c.name+"/DispatchLink", func(t *testing.T) {
 			traffic := newXrayUserTraffic([]string{"proxy"})
-			d := &xrayCountingDispatcher{Dispatcher: routingDispatcher{tag: c.tag}, traffic: traffic}
+			d := countingDispatcherOn(traffic, c.tag, nil)
 			fromUser, toDispatcher := pipe.New(pipe.WithoutSizeLimit())
 			fromDispatcher, toUser := pipe.New(pipe.WithoutSizeLimit())
 			sent := buf.New()
@@ -122,8 +174,44 @@ func TestXrayCountingDispatcher_CountsWhatTheMainExitSentBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			readAll(t, fromDispatcher)
-			if rx, tx := traffic.read(); rx != c.wantRx || tx != c.wantTx {
-				t.Fatalf("rx, tx = %d, %d, want %d, %d", rx, tx, c.wantRx, c.wantTx)
+			eventually(t, func() bool { rx, tx := traffic.read(); return rx == c.wantRx && tx == c.wantTx }, describe(traffic))
+		})
+	}
+}
+
+// What a flow sends before its route is chosen is the exit's send once the
+// route reaches the exit, and nobody's when it goes elsewhere.
+func TestXrayCountingDispatcher_CountsWhatWasSentBeforeTheRouteWasKnown(t *testing.T) {
+	destination := xrayNet.TCPDestination(xrayNet.ParseAddress("203.0.113.5"), 443)
+	for _, c := range []struct {
+		tag    string
+		wantTx uint64
+	}{{"proxy", 5}, {"direct", 0}} {
+		t.Run(c.tag, func(t *testing.T) {
+			traffic := newXrayUserTraffic([]string{"proxy"})
+			routed := make(chan struct{})
+			d := countingDispatcherOn(traffic, c.tag, routed)
+			link, err := d.Dispatch(userFlowContext("app"), destination)
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func() {
+				sent := buf.New()
+				_, _ = sent.WriteString("hello")
+				_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{sent})
+			}
+			send()
+			if _, tx := traffic.read(); tx != 0 {
+				t.Fatalf("tx = %d before the route is known, want 0", tx)
+			}
+			close(routed)
+			eventually(t, func() bool { _, tx := traffic.read(); return tx == c.wantTx }, func() string {
+				_, tx := traffic.read()
+				return fmt.Sprintf("tx = %d once routed, want %d", tx, c.wantTx)
+			})
+			send()
+			if _, tx := traffic.read(); tx != 2*c.wantTx {
+				t.Fatalf("tx = %d after a second send, want %d", tx, 2*c.wantTx)
 			}
 		})
 	}
@@ -131,12 +219,17 @@ func TestXrayCountingDispatcher_CountsWhatTheMainExitSentBack(t *testing.T) {
 
 // answeringExit is a SOCKS5 server on loopback standing for an exit. It answers
 // every CONNECT with success and, in blackhole mode, relays nothing, or relays
-// to the destination and refuses when that fails.
+// to the destination and refuses when that fails. With trickleEvery set it
+// relays only to relayedPort, counting the connections made, and sends a byte
+// every trickleEvery to a flow to anywhere else, as a user's flow is answered.
 type answeringExit struct {
-	blackhole bool
+	blackhole    bool
+	trickleEvery time.Duration
+	relayedPort  int
+	relayed      atomic.Int64
 }
 
-func (e answeringExit) start(t *testing.T) int {
+func (e *answeringExit) start(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -155,7 +248,7 @@ func (e answeringExit) start(t *testing.T) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-func (e answeringExit) serve(client net.Conn) {
+func (e *answeringExit) serve(client net.Conn) {
 	defer client.Close()
 	head := make([]byte, 262)
 	if _, err := io.ReadFull(client, head[:2]); err != nil {
@@ -185,6 +278,19 @@ func (e answeringExit) serve(client net.Conn) {
 		_, _ = client.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
 		_, _ = io.Copy(io.Discard, client)
 		return
+	}
+	if e.trickleEvery > 0 && int(port) != e.relayedPort {
+		_, _ = client.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		go func() { _, _ = io.Copy(io.Discard, client) }()
+		for {
+			time.Sleep(e.trickleEvery)
+			if _, err := client.Write([]byte{'.'}); err != nil {
+				return
+			}
+		}
+	}
+	if e.trickleEvery > 0 {
+		e.relayed.Add(1)
 	}
 	upstream, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))), 5*time.Second)
 	if err != nil {
@@ -235,11 +341,11 @@ var fastLivenessOpts = map[string]string{
 // the link reads down.
 func TestXrayLiveness_AnExitThatAnswersButReachesNothingReadsDown(t *testing.T) {
 	for name, exit := range map[string]struct {
-		answeringExit
+		*answeringExit
 		probeURL string
 	}{
-		"upstream refuses":     {answeringExit{}, "http://127.0.0.1:" + strconv.Itoa(closedLoopbackPort(t)) + "/generate_204"},
-		"upstream black holed": {answeringExit{blackhole: true}, "http://203.0.113.1/generate_204"},
+		"upstream refuses":     {&answeringExit{}, "http://127.0.0.1:" + strconv.Itoa(closedLoopbackPort(t)) + "/generate_204"},
+		"upstream black holed": {&answeringExit{blackhole: true}, "http://203.0.113.1/generate_204"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := map[string]string{"probeUrl": exit.probeURL}
@@ -265,7 +371,7 @@ func TestXrayLiveness_ProbeTrafficIsNeitherProofNorSilence(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer server.Close()
-	exitPort := answeringExit{}.start(t)
+	exitPort := (&answeringExit{}).start(t)
 	x, proxyAddr := startXrayOnExit(t, exitPort, map[string]string{"livenessIntervalSec": "300"})
 	address := server.Listener.Addr().String()
 
