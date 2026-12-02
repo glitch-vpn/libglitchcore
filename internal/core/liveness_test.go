@@ -36,15 +36,11 @@ func TestProbeOnce(t *testing.T) {
 }
 
 func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
-	prev := quickLivenessInterval
-	quickLivenessInterval = 10 * time.Millisecond
-	t.Cleanup(func() { quickLivenessInterval = prev })
-
 	probing := make(chan struct{})
 	x := &CoreController{}
 	x.startLiveness(livenessParams{
-		engine:   "test",
-		interval: time.Hour,
+		engine:  "test",
+		timings: livenessTimingsQuickAt(10 * time.Millisecond),
 		probe: func(ctx context.Context) (time.Duration, error) {
 			close(probing)
 			<-ctx.Done()
@@ -60,7 +56,7 @@ func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
 	}()
 	select {
 	case <-stopped:
-	case <-time.After(livenessProbeTimeout / 2):
+	case <-time.After(defaultLivenessTimings().probeTimeout / 2):
 		t.Fatal("stopLiveness waited out the probe's timeout")
 	}
 }
@@ -68,15 +64,11 @@ func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
 // The echo that tells the session whether its exit has IPv6 waits for the link
 // to come up, so the first probe does not sit out the polling interval.
 func TestStartLiveness_ProbesAtOnce(t *testing.T) {
-	prev := quickLivenessInterval
-	quickLivenessInterval = time.Hour
-	t.Cleanup(func() { quickLivenessInterval = prev })
-
 	probed := make(chan struct{}, 1)
 	x := &CoreController{}
 	x.startLiveness(livenessParams{
-		engine:   "test",
-		interval: time.Hour,
+		engine:  "test",
+		timings: livenessTimingsQuickAt(time.Hour),
 		probe: func(context.Context) (time.Duration, error) {
 			select {
 			case probed <- struct{}{}:

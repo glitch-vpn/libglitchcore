@@ -423,14 +423,10 @@ func TestExitIPv6_TheDeadlineOfAnEarlierWaitLeavesALaterStateAlone(t *testing.T)
 // A link that is down has no echo to come through it, and IPv4 does not work
 // either, so IPv6 stays unadmitted: only the wait's own bound ends it.
 func TestExitIPv6_PendingSurvivesTheLinkBeingLost(t *testing.T) {
-	prev := quickLivenessInterval
-	quickLivenessInterval = 10 * time.Millisecond
-	t.Cleanup(func() { quickLivenessInterval = prev })
-
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
 	s.x.startLiveness(livenessParams{
-		engine:   "test",
-		interval: time.Hour,
+		engine:  "test",
+		timings: livenessTimingsQuickAt(10 * time.Millisecond),
 		probe: func(context.Context) (time.Duration, error) {
 			return 0, errors.New("probe address unreachable")
 		},
@@ -784,7 +780,7 @@ func TestStartLiveness_TheLinkIsUpWhenTheLinkUpRoundIsStarted(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev) })
 	x.ipResolve.Store(ipResolveConfig{enabled: true, skipV6: true, urlV4: echoServer(t, "203.0.113.7").URL, dial: directTestDial})
 	x.startLiveness(livenessParams{
-		engine: "test", interval: time.Hour,
+		engine: "test", timings: livenessTimingsQuickAt(time.Hour),
 		probe: func(context.Context) (time.Duration, error) { return time.Millisecond, nil },
 	})
 	t.Cleanup(x.stopLiveness)

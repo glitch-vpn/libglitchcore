@@ -241,9 +241,10 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 			localNetworksDirect: o.routing.LocalNetworks,
 		})
 		x.startLiveness(livenessParams{
-			engine:   "xray",
-			interval: livenessInterval(o.livenessSec),
-			probe:    tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
+			engine:  "xray",
+			timings: o.liveness,
+			traffic: x.readEngineTraffic,
+			probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
 		})
 		log.Printf("[Xray] Proxy mode: SOCKS5 at %s (no TUN)", endpoint)
 		return nil
@@ -307,9 +308,10 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	// rejects the probe host must not read as link-down. Dialing in-process
 	// also works on Android, where our own sockets bypass the VPN.
 	x.startLiveness(livenessParams{
-		engine:   "xray",
-		interval: livenessInterval(o.livenessSec),
-		probe:    tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
+		engine:  "xray",
+		timings: o.liveness,
+		traffic: x.readEngineTraffic,
+		probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
 	})
 
 	return nil
