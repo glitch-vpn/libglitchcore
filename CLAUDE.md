@@ -108,7 +108,7 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 300 | StatsEvent | `{"rx","tx","durationMs","rssBytes","goMemBytes"[,"linkUp","probeMs"]}` |
 | 301 | StatsError | text |
 | 302 | ServerEvent | `serverinfo.Selection` JSON — connected server + pool; re-emitted on change and on replay |
-| 303 | IPEvent | `{"ipv4","ipv6","ipv4Error","ipv6Error"}` — external IPs fetched through the tunnel |
+| 303 | IPEvent | `{"ipv4","ipv6","ipv4Error","ipv6Error","ipv4Country","ipv6Country"}` — external IPs fetched through the tunnel, each with the country Cloudflare's trace (`https://1.1.1.1/cdn-cgi/trace`, `https://[2606:4700:4700::1111]/cdn-cgi/trace`) names for it: two upper-case letters, absent when the trace names none (`XX`, `T1`) or failed and ipify answered instead |
 | 400/401 | LogEvent/LogError | logfmt JSON `{ts,level,component,message}`; 401 is level error or fatal; the only codes gated by verbosity |
 | 402 | ConnEvent | connection inspector record |
 | 500–507 | Engine lifecycle | text; `[<engine>] <what>` |

@@ -53,7 +53,7 @@ Rank findings by what they actually cost the user:
 7. **Untrusted input.** Links, subscription-shaped strings and INI bodies are
    attacker-controlled. Parsers must not panic (index past a Split result,
    unchecked base64), must bound what they read (`io.LimitReader` on HTTP
-   bodies — the tree caps echo reads at 256 and probe drains at 4096), and a
+   bodies — the tree caps echo reads at 2048 and probe drains at 4096), and a
    malformed entry must not fail the batch.
 
 ## How to review

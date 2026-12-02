@@ -56,7 +56,7 @@ func TestIsResolutionFailure_RecognisesWhatMihomosDialerReturns(t *testing.T) {
 			return dialer.NewDialer(dialer.WithResolver(resolver)).DialContext(ctx, "tcp", addr)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err = fetchIPEcho(ctx, "https://api6.test", dial, true)
+		_, _, err = fetchIPEcho(ctx, "https://api6.test", dial, true)
 		cancel()
 		if err == nil || !isResolutionFailure(err) {
 			t.Errorf("%s: %v is not a resolution failure", c.name, err)

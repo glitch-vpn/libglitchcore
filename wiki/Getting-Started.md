@@ -154,7 +154,7 @@ Everything the caller needs to render arrives on the status port as
 | 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state) has to be set again |
 | 300 / 301 | traffic + memory stats (1 Hz), stats error; rx/tx are the session's proxied traffic on every engine, direct-routed traffic excluded |
 | 302 | connected server: name, host, port, protocol, and the whole pool |
-| 303 | external IPv4/IPv6 of the exit, fetched through the proxy whatever the routing tiers say |
+| 303 | external IPv4/IPv6 of the exit with the country of each (Cloudflare's trace, ipify as the fallback, which names none), fetched through the proxy whatever the routing tiers say |
 | 400 / 401 | structured logs (off by default); 401 carries the error and fatal lines; credentials are redacted and xray masks addresses |
 | 402 | per-connection inspector (opt-in) |
 | 600 | Windows hotspot sharing: `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}`; `shared` is what the core itself shared with the hotspot's adapter, and a share ICS refused is `none` with an `error` |

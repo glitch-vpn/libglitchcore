@@ -51,7 +51,7 @@ func TestMihomoTunnelDial_APinnedProxyThatRefusesIsDialledOnce(t *testing.T) {
 	dial := x.mihomoTunnelDial("exit", x.sessionGen.Load())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := fetchIPEcho(ctx, "https://api6.example", dial, true); err == nil {
+	if _, _, err := fetchIPEcho(ctx, "https://api6.example", dial, true); err == nil {
 		t.Fatal("an exit that refuses answered the echo")
 	}
 	time.Sleep(500 * time.Millisecond)

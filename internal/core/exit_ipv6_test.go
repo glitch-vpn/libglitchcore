@@ -834,7 +834,7 @@ func TestFetchIPEchoRetrying_EndsWithTheSession(t *testing.T) {
 	session, end := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := fetchIPEchoRetrying(session, "https://api6.example", func(context.Context, string, string) (net.Conn, error) {
+		_, _, err := fetchIPEchoRetrying(session, []string{"https://api6.example"}, func(context.Context, string, string) (net.Conn, error) {
 			return nil, &net.DNSError{Err: "no such host", Name: "api6.example", IsNotFound: true}
 		}, true)
 		done <- err
