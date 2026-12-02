@@ -169,6 +169,19 @@ the adapter (the kept adapter outlives its sessions and is not up between them).
   share of an adapter that exists is left alone. It needs the service or an elevated process.
   `INetSharingManager` answers an elevated caller only.
 
+### Liveness
+
+The link's up/down state (`linkUp` in the stats event) comes from the user's own traffic first, and a
+probe only where that is silent (`liveness.go`). The counters it reads never contain the core's own
+probes or the exit echo: on xray they are taken at the dispatcher (`xray_user_traffic.go`, a flow
+entering as `ExitEchoTag` is left out, and rx counts only bytes the main exit's outbounds sent back); on
+mihomo, `carriedByExit` leaves out DIRECT, REJECT and every other leaf outbound. Do not read xray's
+outbound counters for it: they include the proxy protocol's replies and mux end frames. A probe the
+silence asks for is at least 5 s after the last round and waits twice as long each time the link is found
+alive with nothing coming back, up to `livenessIntervalSec`; a link that reads down is probed at doubling
+distances from `livenessQuickIntervalSec` to the same interval, two probes in flight at most. Every state
+therefore settles at one probe an idle interval (120 an hour by default), and data arriving ends it.
+
 ### Controller concurrency
 
 - `coreMutex` guards engine start/stop bodies; quick flags are atomics.
