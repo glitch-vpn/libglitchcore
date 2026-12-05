@@ -1,6 +1,7 @@
 package linkrelay
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -18,17 +19,15 @@ import (
 )
 
 type fakeLink struct {
-	info     Info
-	dialed   chan string
-	released atomic.Int32
+	info         Info
+	dialed       chan string
+	released     atomic.Int32
+	releasedDone chan struct{}
 }
 
 func TestOwnTrafficUnauthenticatedClientCannotKeepLeaseAlive(t *testing.T) {
 	session := owntraffic.NewSession()
 	defer session.Close()
-	oldIdleUnit := idleUnit
-	idleUnit = 200 * time.Millisecond
-	defer func() { idleUnit = oldIdleUnit }()
 	var released atomic.Int32
 	info, err := startRelay(session.Context(), &pinger.Dialer{
 		Engine: "fixture",
@@ -37,21 +36,22 @@ func TestOwnTrafficUnauthenticatedClientCannotKeepLeaseAlive(t *testing.T) {
 			return nil, owntraffic.InvalidPolicy
 		},
 		Release: func() { released.Add(1) },
-	}, Request{IdleSec: 1}, func(owntraffic.Failure) { t.Error("unauthenticated client affected path state") })
+	}, Request{}, func(owntraffic.Failure) { t.Error("unauthenticated client affected path state") })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer Close(info.ID)
-	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(info.Port)), time.Second)
-	if err != nil {
-		t.Fatal(err)
+	link := &fakeLink{info: info}
+	conn := link.rawClient(t)
+	_, _ = conn.Write([]byte{5, 1, 2})
+	if got := readN(t, conn, 2); got[1] != 2 {
+		t.Fatalf("method answer = %v", got)
 	}
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+	expireTestRelay(t, link.registered(t))
+	var timeout net.Error
+	if _, err := conn.Read(make([]byte, 1)); err == nil || errors.As(err, &timeout) && timeout.Timeout() {
 		t.Fatalf("idle lease kept an unauthenticated connection: %v", err)
 	}
-	Close(info.ID)
 	if released.Load() != 1 {
 		t.Fatalf("released %d times", released.Load())
 	}
@@ -110,14 +110,18 @@ func TestOwnTrafficRelayDialCapReportsUnavailable(t *testing.T) {
 // openFake starts a relay whose outbound dial runs dial, and closes it with the test.
 func openFake(t *testing.T, req Request, dial func(ctx context.Context, addr string) (net.Conn, error)) *fakeLink {
 	t.Helper()
-	link := &fakeLink{dialed: make(chan string, 16)}
+	link := &fakeLink{dialed: make(chan string, 16), releasedDone: make(chan struct{})}
 	dialer := &pinger.Dialer{
 		Engine: "fake",
 		Dial: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			link.dialed <- addr
 			return dial(ctx, addr)
 		},
-		Release: func() { link.released.Add(1) },
+		Release: func() {
+			if link.released.Add(1) == 1 {
+				close(link.releasedDone)
+			}
+		},
 	}
 	info, err := start(dialer, req)
 	if err != nil {
@@ -166,6 +170,17 @@ type withoutHalfClose struct{ net.Conn }
 
 func (l *fakeLink) address() string {
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(l.info.Port))
+}
+
+func (l *fakeLink) registered(t *testing.T) *relay {
+	t.Helper()
+	registryMu.Lock()
+	r := relays[l.info.ID]
+	registryMu.Unlock()
+	if r == nil {
+		t.Fatal("relay is missing from the registry")
+	}
+	return r
 }
 
 func (l *fakeLink) socks(user, password string) (xproxy.Dialer, error) {
@@ -301,6 +316,42 @@ func TestRelayRefusesEveryCommandButConnect(t *testing.T) {
 	}
 }
 
+func TestRelayReadsWholeRequestBeforeRefusing(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		frame []byte
+		code  byte
+	}{
+		{"invalid name", []byte{5, 1, 0, 3, 3, 'a', ' ', 'b', 0, 80}, replyGeneralFailure},
+		{"bind", []byte{5, 2, 0, 1, 127, 0, 0, 1, 0, 80}, replyCommandNotSupported},
+		{"udp associate", []byte{5, 3, 0, 1, 127, 0, 0, 1, 0, 80}, replyCommandNotSupported},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := &socksFrameConn{request: bytes.NewReader(tt.frame)}
+			if target, err := readConnectTarget(conn); target != "" || !errors.Is(err, errRefused) {
+				t.Fatalf("target = %q, error = %v", target, err)
+			}
+			if conn.reply.Len() != 10 || conn.reply.Bytes()[1] != tt.code || conn.unreadAtReply != 0 {
+				t.Fatalf("reply = %x, unread request bytes = %d", conn.reply.Bytes(), conn.unreadAtReply)
+			}
+		})
+	}
+}
+
+type socksFrameConn struct {
+	net.Conn
+	request       *bytes.Reader
+	reply         bytes.Buffer
+	unreadAtReply int
+}
+
+func (c *socksFrameConn) Read(p []byte) (int, error) { return c.request.Read(p) }
+
+func (c *socksFrameConn) Write(p []byte) (int, error) {
+	c.unreadAtReply = c.request.Len()
+	return c.reply.Write(p)
+}
+
 func TestRelayAnswersAFailedDialWithoutTheEnginesText(t *testing.T) {
 	failing := errors.New("vless://secret-uuid@server.example:443 refused")
 	link := openFake(t, Request{TimeoutMs: 100}, func(ctx context.Context, addr string) (net.Conn, error) {
@@ -328,9 +379,7 @@ func TestRelayAnswersAFailedDialWithoutTheEnginesText(t *testing.T) {
 func TestRelayCloseEndsLiveConnectionsAndReleasesTheLinkOnce(t *testing.T) {
 	link := openFake(t, Request{}, dialTo(echoServer(t)))
 	conn := link.connectTo(t, "named.example", 80)
-	registryMu.Lock()
-	closedRelay := relays[link.info.ID]
-	registryMu.Unlock()
+	closedRelay := link.registered(t)
 
 	var closing sync.WaitGroup
 	for range 3 {
@@ -362,103 +411,125 @@ func TestRelayCloseEndsLiveConnectionsAndReleasesTheLinkOnce(t *testing.T) {
 	}
 }
 
-func shortTimers(t *testing.T) {
+func expireTestRelay(t *testing.T, r *relay) {
 	t.Helper()
-	previousIdle, previousLinger := idleUnit, lingerTimeout
-	idleUnit, lingerTimeout = 50*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { idleUnit, lingerTimeout = previousIdle, previousLinger })
+	r.mu.Lock()
+	if r.idleAt.IsZero() {
+		r.mu.Unlock()
+		t.Fatal("relay did not arm idle expiry")
+	}
+	r.idleAt = time.Now()
+	r.mu.Unlock()
+	r.expireIdle()
 }
 
-func waitReleased(link *fakeLink) bool {
-	deadline := time.Now().Add(5 * time.Second)
-	for link.released.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+func waitForRelayEvent(t *testing.T, done <-chan struct{}, event string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", event)
 	}
-	return link.released.Load() > 0
 }
 
-// The link is released, then the relay is dropped from the registry.
-func waitUnlisted(id string) bool {
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		registryMu.Lock()
-		_, listed := relays[id]
-		registryMu.Unlock()
-		if !listed {
-			return true
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return false
+func waitForRelayHandlers(t *testing.T, r *relay) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		r.handlers.Wait()
+		close(done)
+	}()
+	waitForRelayEvent(t, done, "relay handlers to finish")
 }
 
 func TestRelayClosesItselfAfterItsLastConnectionEnds(t *testing.T) {
-	shortTimers(t)
-	link := openFake(t, Request{IdleSec: 10}, dialTo(echoServer(t)))
+	link := openFake(t, Request{}, dialTo(echoServer(t)))
 	held := link.connectTo(t, "named.example", 80)
-
-	time.Sleep(3 * 10 * idleUnit)
+	r := link.registered(t)
+	r.expireIdle()
 	if n := link.released.Load(); n != 0 {
 		t.Fatalf("the relay closed with a connection open (released %d)", n)
 	}
 
 	_ = held.Close()
-	if !waitReleased(link) {
-		t.Fatal("the relay stayed open after its last connection ended")
-	}
-	if !waitUnlisted(link.info.ID) {
-		t.Error("the closed relay is still listed")
+	waitForRelayHandlers(t, r)
+	expireTestRelay(t, r)
+	registryMu.Lock()
+	_, listed := relays[link.info.ID]
+	registryMu.Unlock()
+	if listed || link.released.Load() != 1 {
+		t.Errorf("after idle expiry: listed = %t, released = %d", listed, link.released.Load())
 	}
 }
 
 func TestRelayClosesWhenNothingEverConnects(t *testing.T) {
-	shortTimers(t)
+	previous := idleUnit
+	idleUnit = 50 * time.Millisecond
+	t.Cleanup(func() { idleUnit = previous })
 	link := openFake(t, Request{IdleSec: 2}, dialTo(echoServer(t)))
-	if !waitReleased(link) {
-		t.Fatal("an unused relay stayed open")
-	}
+	waitForRelayEvent(t, link.releasedDone, "an unused relay to release its link")
 }
 
 func TestRelayClosesAClientThatOutlivesItsServer(t *testing.T) {
-	shortTimers(t)
+	previous := lingerTimeout
+	lingerTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { lingerTimeout = previous })
 	server := serve(t, func(conn net.Conn) { _, _ = conn.Write([]byte("done")) })
-	link := openFake(t, Request{IdleSec: 2}, dialTo(server))
+	link := openFake(t, Request{}, dialTo(server))
 	conn := link.connectTo(t, "named.example", 80)
 
 	if got := readN(t, conn, 4); string(got) != "done" {
 		t.Fatalf("answer = %q", got)
 	}
-	// The client keeps its socket open. The relay counts as idle, and so
-	// releases its link, only once it has ended the connection itself.
-	if !waitReleased(link) {
-		t.Fatal("a client that outlived its server kept the relay open")
-	}
+	r := link.registered(t)
+	waitForRelayHandlers(t, r)
+	expireTestRelay(t, r)
+	waitForRelayEvent(t, link.releasedDone, "the relay to release after closing its last client")
 }
 
 func TestRelayKeepsTheAnswerComingAfterAClientHalfClose(t *testing.T) {
-	shortTimers(t)
-	answerDelay := lingerTimeout / 3
-	reply := func(conn net.Conn) {
-		_, _ = io.ReadFull(conn, make([]byte, 3))
-		time.Sleep(answerDelay)
-		_, _ = conn.Write([]byte("answer"))
-	}
-	for name, wrap := range map[string]func(net.Conn) net.Conn{
-		"a connection with a half-close": func(c net.Conn) net.Conn { return c },
-		"a connection without":           func(c net.Conn) net.Conn { return withoutHalfClose{c} },
+	for name, hasHalfClose := range map[string]bool{
+		"a connection with a half-close": true,
+		"a connection without":           false,
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := serve(t, reply)
+			clientFinished := make(chan struct{})
+			server := serve(t, func(conn net.Conn) {
+				if _, err := io.ReadFull(conn, make([]byte, 3)); err != nil {
+					return
+				}
+				if hasHalfClose {
+					// The server replies only after the relay forwards the EOF.
+					if _, err := io.Copy(io.Discard, conn); err != nil {
+						return
+					}
+				} else {
+					select {
+					case <-clientFinished:
+					case <-t.Context().Done():
+						return
+					}
+				}
+				_, _ = conn.Write([]byte("answer"))
+			})
 			link := openFake(t, Request{IdleSec: 600}, func(ctx context.Context, _ string) (net.Conn, error) {
 				conn, err := dialTo(server)(ctx, "")
 				if err != nil {
 					return nil, err
 				}
-				return wrap(conn), nil
+				if !hasHalfClose {
+					return withoutHalfClose{conn}, nil
+				}
+				return conn, nil
 			})
 			conn := link.connectTo(t, "named.example", 80)
-			_, _ = conn.Write([]byte("req"))
-			_ = conn.(*net.TCPConn).CloseWrite()
+			if _, err := conn.Write([]byte("req")); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			close(clientFinished)
 
 			if got := readN(t, conn, 6); string(got) != "answer" {
 				t.Errorf("answer = %q", got)
