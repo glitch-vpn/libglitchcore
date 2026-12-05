@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	lookupTimeout = 5 * time.Second
-	unknownTTL    = 30 * time.Second
-	failureTTL    = time.Second
-	maxEntries    = 512
-	maxAnswers    = 32
+	lookupTimeout        = 5 * time.Second
+	defaultResolveBudget = 15 * time.Second
+	unknownTTL           = 30 * time.Second
+	failureTTL           = time.Second
+	maxEntries           = 512
+	maxAnswers           = 32
 )
 
 type Family uint8
@@ -76,20 +77,25 @@ func ServerLiteralEndpoint(host string) (Endpoint, bool, error) {
 
 // Endpoint keeps the caller's identity for TLS, REALITY and HTTP authority.
 type Endpoint struct {
-	Name      string
-	Addresses []netip.Addr
-	ExpiresAt time.Time
-	refs      []lookupRef
-	refresh   func(context.Context) (Endpoint, error)
-	hold      func() (func(), bool)
+	Name              string
+	Addresses         []netip.Addr
+	ExpiresAt         time.Time
+	keepForGeneration bool
+	refs              []lookupRef
+	refresh           func(context.Context) (Endpoint, error)
+	hold              func() (func(), bool)
 }
+
+// KeepForGeneration reports whether this endpoint is a first-hop answer held
+// for the whole generation without re-querying the physical resolver.
+func (e Endpoint) KeepForGeneration() bool { return e.keepForGeneration }
 
 // CurrentEndpoint refreshes an expired answer only on the path that resolved it.
 func (s *Session) CurrentEndpoint(ctx context.Context, endpoint Endpoint) (Endpoint, error) {
 	if err := s.contextError(ctx); err != nil {
 		return Endpoint{}, err
 	}
-	if endpoint.ExpiresAt.IsZero() || s.now().Before(endpoint.ExpiresAt) {
+	if endpoint.keepForGeneration || endpoint.ExpiresAt.IsZero() || s.now().Before(endpoint.ExpiresAt) {
 		return endpoint, nil
 	}
 	if endpoint.refresh == nil {
@@ -99,9 +105,13 @@ func (s *Session) CurrentEndpoint(ctx context.Context, endpoint Endpoint) (Endpo
 }
 
 // RetryEndpoint drops the failed answers without changing their resolver.
+// First-hop bootstrap answers stay on the checked set for the generation.
 func (s *Session) RetryEndpoint(ctx context.Context, endpoint Endpoint) (Endpoint, error) {
 	if err := s.contextError(ctx); err != nil {
 		return Endpoint{}, err
+	}
+	if endpoint.keepForGeneration {
+		return endpoint, nil
 	}
 	if endpoint.refresh == nil {
 		return Endpoint{}, Unavailable
@@ -123,12 +133,13 @@ type lookupRef struct {
 }
 
 type cacheEntry struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	expires time.Time
-	ips     []netip.Addr
-	err     error
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
+	finished bool
+	expires  time.Time
+	ips      []netip.Addr
+	err      error
 }
 
 type resolvedKey struct {
@@ -241,7 +252,7 @@ func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve f
 	if entry != nil {
 		select {
 		case <-entry.done:
-			if entry.err == nil && (entry.endpoint.ExpiresAt.IsZero() || s.now().Before(entry.endpoint.ExpiresAt)) {
+			if entry.err == nil && (entry.endpoint.keepForGeneration || entry.endpoint.ExpiresAt.IsZero() || s.now().Before(entry.endpoint.ExpiresAt)) {
 				ep := cloneEndpoint(entry.endpoint)
 				s.mu.Unlock()
 				return ep, makeForget(entry, ep.refs), nil, true, nil
@@ -253,7 +264,14 @@ func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve f
 	leader := entry == nil
 	var releaseCh chan func()
 	if leader {
-		work, workCancel := context.WithCancel(context.WithoutCancel(ctx))
+		workBase := context.WithoutCancel(ctx)
+		var work context.Context
+		var workCancel context.CancelFunc
+		if deadline, ok := ctx.Deadline(); ok {
+			work, workCancel = context.WithDeadlineCause(workBase, deadline, Unavailable)
+		} else {
+			work, workCancel = context.WithTimeoutCause(workBase, defaultResolveBudget, Unavailable)
+		}
 		stopSession := context.AfterFunc(s.ctx, workCancel)
 		entry = &resolvedEntry{done: make(chan struct{}), cancel: workCancel}
 		s.resolved[rk] = entry
@@ -262,10 +280,8 @@ func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve f
 			defer stopSession()
 			defer workCancel()
 			ep, rel, rerr := resolve(work)
-			if rerr == nil {
-				if cerr := s.contextError(work); cerr != nil {
-					rerr = cerr
-				}
+			if cerr := s.contextError(work); cerr != nil && (rerr == nil || errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, context.Canceled)) {
+				rerr = cerr
 			}
 			if rerr != nil && rel != nil {
 				rel()
@@ -369,6 +385,7 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 	key := cacheKey{path: path.ID, resolver: path.ResolverID, name: name, scope: scope, family: family, bootstrap: path.bootstrap}
 	resolved := func(ips []netip.Addr, refs []lookupRef) Endpoint {
 		endpoint := makeEndpoint(host, ips, refs)
+		endpoint.keepForGeneration = path.bootstrap != (firstHop{})
 		endpoint.hold = path.hold
 		endpoint.refresh = func(ctx context.Context) (Endpoint, error) {
 			return s.Resolve(ctx, path, scope, host, family)
@@ -407,13 +424,27 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 	if len(ips) == 0 {
 		return Endpoint{}, preferredError(err4, r6.err)
 	}
-	return resolved(ips, []lookupRef{ref4, r6.ref}), nil
+	refs := []lookupRef{ref4, r6.ref}
+	if path.bootstrap != (firstHop{}) {
+		s.pinForGeneration(refs)
+	}
+	return resolved(ips, refs), nil
+}
+
+func (s *Session) pinForGeneration(refs []lookupRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ref := range refs {
+		if ref.entry != nil && ref.entry.finished {
+			ref.entry.expires = time.Time{}
+		}
+	}
 }
 
 func makeEndpoint(host string, ips []netip.Addr, refs []lookupRef) Endpoint {
 	endpoint := Endpoint{Name: host, Addresses: ips, refs: refs}
 	for _, ref := range refs {
-		if ref.entry != nil && ref.entry.err == nil {
+		if ref.entry != nil && ref.entry.err == nil && !ref.entry.expires.IsZero() {
 			if until := ref.entry.expires; endpoint.ExpiresAt.IsZero() || until.Before(endpoint.ExpiresAt) {
 				endpoint.ExpiresAt = until
 			}
@@ -438,7 +469,7 @@ func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.
 		return nil, lookupRef{}, err
 	}
 	entry := s.entries[key]
-	if entry == nil || (!entry.expires.IsZero() && !s.now().Before(entry.expires)) {
+	if entry == nil || (entry.finished && !entry.expires.IsZero() && !s.now().Before(entry.expires)) {
 		if key.bootstrap != (firstHop{}) {
 			proof, proven := s.proven[key.path]
 			if proven && proof.anchor != key.bootstrap || !proven && s.activePolicy != nil {
@@ -479,7 +510,7 @@ func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.
 	defer s.mu.Unlock()
 	entry.waiters--
 	if err := s.contextError(ctx); err != nil {
-		if entry.waiters == 0 && entry.expires.IsZero() && s.entries[key] == entry {
+		if entry.waiters == 0 && !entry.finished && s.entries[key] == entry {
 			delete(s.entries, key)
 			entry.cancel()
 		}
@@ -514,15 +545,19 @@ func (s *Session) fill(ctx context.Context, key cacheKey, entry *cacheEntry, loo
 			err = Destination
 		}
 	}
-	ttl := unknownTTL
-	if answer.TTLKnown {
-		ttl = max(0, answer.TTL)
-	}
+	var expires time.Time
 	if err != nil {
-		ttl, ips, err = failureTTL, nil, Reason(err)
+		ips, err = nil, Reason(err)
+		expires = s.now().Add(failureTTL)
+	} else if key.bootstrap == (firstHop{}) {
+		ttl := unknownTTL
+		if answer.TTLKnown {
+			ttl = max(0, answer.TTL)
+		}
+		expires = s.now().Add(ttl)
 	}
 	s.mu.Lock()
-	entry.ips, entry.err, entry.expires = ips, err, s.now().Add(ttl)
+	entry.ips, entry.err, entry.expires, entry.finished = ips, err, expires, true
 	close(entry.done)
 	s.mu.Unlock()
 }
@@ -531,7 +566,7 @@ func (s *Session) evict() bool {
 	var oldestKey cacheKey
 	var oldest time.Time
 	for key, entry := range s.entries {
-		if !entry.expires.IsZero() && (oldest.IsZero() || entry.expires.Before(oldest)) {
+		if entry.finished && !entry.expires.IsZero() && (oldest.IsZero() || entry.expires.Before(oldest)) {
 			oldestKey, oldest = key, entry.expires
 		}
 	}

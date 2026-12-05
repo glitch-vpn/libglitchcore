@@ -21,6 +21,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	xraySession "github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
@@ -93,7 +94,7 @@ func openXrayOwnTrafficCandidate(ctx context.Context, session *owntraffic.Sessio
 				return nil, err
 			}
 			conn, err := xraydialer.DialChecked(ctx, checked, network, addr, previous.Dial)
-			if !errors.Is(err, owntraffic.Unavailable) || !xraydialer.AllowEndpointRetry(ctx) {
+			if !errors.Is(err, owntraffic.Unavailable) || !xraydialer.AllowEndpointRetry(ctx) || checked.KeepForGeneration() {
 				return conn, err
 			}
 			checked, err = session.RetryEndpoint(ctx, checked)
@@ -286,6 +287,59 @@ func selfRecursionGuard(ctx context.Context, host string) *resolvingGuard {
 	return nil
 }
 
+type activeMuxGuardEntry struct {
+	session *owntraffic.Session
+	host    string
+	guard   *resolvingGuard
+}
+
+var (
+	activeMuxGuardsMu sync.Mutex
+	activeMuxGuards   []activeMuxGuardEntry
+)
+
+func registerActiveMuxGuard(session *owntraffic.Session, host string, guard *resolvingGuard) func() {
+	if session == nil {
+		return func() {}
+	}
+	activeMuxGuardsMu.Lock()
+	activeMuxGuards = append(activeMuxGuards, activeMuxGuardEntry{session: session, host: host, guard: guard})
+	activeMuxGuardsMu.Unlock()
+	return sync.OnceFunc(func() {
+		activeMuxGuardsMu.Lock()
+		for i, entry := range activeMuxGuards {
+			if entry.guard == guard {
+				activeMuxGuards = slices.Delete(activeMuxGuards, i, i+1)
+				break
+			}
+		}
+		activeMuxGuardsMu.Unlock()
+	})
+}
+
+func findActiveMuxGuard(session *owntraffic.Session, host string) *resolvingGuard {
+	if session == nil {
+		return nil
+	}
+	activeMuxGuardsMu.Lock()
+	defer activeMuxGuardsMu.Unlock()
+	for _, entry := range activeMuxGuards {
+		if entry.session == session && owntraffic.SameHost(entry.host, host) {
+			return entry.guard
+		}
+	}
+	return nil
+}
+
+func isXrayMuxContext(ctx context.Context) bool {
+	for _, ob := range xraySession.OutboundsFromContext(ctx) {
+		if ob != nil && ob.Target.Address != nil && ob.Target.Address.Family().IsDomain() && ob.Target.Address.Domain() == "v1.mux.cool" {
+			return true
+		}
+	}
+	return false
+}
+
 func wrapActiveServerGuard(path owntraffic.Path, host string, guard *resolvingGuard) owntraffic.Path {
 	if path.Dial != nil {
 		dial := path.Dial
@@ -347,12 +401,22 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			guard.abort()
 			return nil, owntraffic.Unavailable
 		}
+		if isXrayMuxContext(ctx) {
+			if guard := findActiveMuxGuard(r.session, target.Host); guard != nil {
+				guard.abort()
+				return nil, owntraffic.Unavailable
+			}
+		}
 		if r.session == nil {
 			return nil, owntraffic.Unsupported
 		}
 		if r.policy.Kind == owntraffic.UnavailableWay {
 			return nil, r.policy.Reason
 		}
+	}
+	budgetDeadline := time.Now().Add(ownTrafficSetupBudget)
+	if existing, ok := ctx.Deadline(); ok && existing.Before(budgetDeadline) {
+		budgetDeadline = existing
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	budget := time.AfterFunc(ownTrafficSetupBudget, func() { cancel(owntraffic.Unavailable) })
@@ -405,9 +469,11 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 	if isLiteral {
 		endpoint = literalEndpoint
 	} else {
+		resolveCtx, cancelResolve := context.WithDeadlineCause(ctx, budgetDeadline, owntraffic.Unavailable)
+		defer cancelResolve()
 		var releaseResolver func()
 		var err error
-		endpoint, forget, releaseResolver, cachedHit, err = r.resolveXrayServer(ctx, target, physical, previous)
+		endpoint, forget, releaseResolver, cachedHit, err = r.resolveXrayServer(resolveCtx, target, physical, previous)
 		if releaseResolver != nil {
 			defer releaseResolver()
 		}
@@ -434,12 +500,14 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 		return xraydialer.DialChecked(ctx, ep, network, addr, dialPeer)
 	}
 	conn, err := dialEndpoint(endpoint)
-	if !isLiteral && errors.Is(err, owntraffic.Unavailable) {
+	if !isLiteral && errors.Is(err, owntraffic.Unavailable) && !endpoint.KeepForGeneration() {
 		if cachedHit {
 			if forget != nil {
 				forget()
 			}
-			refreshed, _, releaseFresh, _, rerr := r.resolveXrayServer(ctx, target, physical, previous)
+			retryCtx, cancelRetry := context.WithDeadlineCause(ctx, budgetDeadline, owntraffic.Unavailable)
+			defer cancelRetry()
+			refreshed, _, releaseFresh, _, rerr := r.resolveXrayServer(retryCtx, target, physical, previous)
 			if releaseFresh != nil {
 				defer releaseFresh()
 			}
@@ -513,6 +581,9 @@ func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfi
 		defer cancelWork(nil)
 		guard.addCancel(func() { cancelWork(owntraffic.Unavailable) })
 		route := r
+		var registerMuxOnce sync.Once
+		unregisterMux := func() {}
+		defer func() { unregisterMux() }()
 		if route.backend.ActiveServer != nil {
 			baseActive := route.backend.ActiveServer
 			route.backend.ActiveServer = func(actx context.Context, p owntraffic.Policy) (owntraffic.Path, bool) {
@@ -520,6 +591,9 @@ func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfi
 				if !ok {
 					return path, false
 				}
+				registerMuxOnce.Do(func() {
+					unregisterMux = registerActiveMuxGuard(r.session, target.Host, &guard)
+				})
 				return wrapActiveServerGuard(path, target.Host, &guard), true
 			}
 		}

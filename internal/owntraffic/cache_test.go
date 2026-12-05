@@ -239,3 +239,82 @@ func TestServerScopePermitsPrivateLoopbackAndCGNATWhileOriginRejectsThem(t *test
 		}
 	}
 }
+
+func TestResolveCachedLeaderDeadlineFailsJoiningWaitersAndCancelsStuckWork(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+
+	// Without a caller deadline, the leader still receives the default 15 s budget.
+	var gotBudget time.Duration
+	if _, _, _, _, err := session.ResolveCached(t.Context(), "default-budget", "budget.test", func(work context.Context) (Endpoint, func(), error) {
+		deadline, ok := work.Deadline()
+		if !ok {
+			t.Error("ResolveCached leader had no deadline")
+		} else {
+			gotBudget = time.Until(deadline)
+		}
+		return Endpoint{Name: "budget.test", Addresses: []netip.Addr{testIP1}}, nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBudget <= 10*time.Second || gotBudget > defaultResolveBudget+time.Second {
+		t.Fatalf("default ResolveCached budget = %s, want ~%s", gotBudget, defaultResolveBudget)
+	}
+
+	started := make(chan struct{})
+	workCanceled := make(chan struct{})
+	var calls atomic.Int32
+	stuckResolve := func(work context.Context) (Endpoint, func(), error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-work.Done()
+			close(workCanceled)
+			return Endpoint{}, nil, work.Err()
+		}
+		return Endpoint{Name: "stuck.test", Addresses: []netip.Addr{testIP2}}, nil, nil
+	}
+
+	leaderCtx, cancelLeader := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancelLeader()
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, _, _, _, err := session.ResolveCached(leaderCtx, "stuck", "stuck.test", stuckResolve)
+		leaderErr <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("leader resolve did not start")
+	}
+
+	waiterCtx, cancelWaiter := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelWaiter()
+	waiterStart := time.Now()
+	_, _, _, _, err := session.ResolveCached(waiterCtx, "stuck", "stuck.test", stuckResolve)
+	waiterElapsed := time.Since(waiterStart)
+	if !errors.Is(err, Unavailable) {
+		t.Fatalf("joining waiter error = %v, want Unavailable", err)
+	}
+	if waiterElapsed >= 500*time.Millisecond {
+		t.Fatalf("joining waiter waited %s instead of failing with the leader's budget", waiterElapsed)
+	}
+	select {
+	case lerr := <-leaderErr:
+		if !errors.Is(lerr, Unavailable) {
+			t.Fatalf("leader error = %v, want Unavailable", lerr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("leader did not return after its deadline")
+	}
+	select {
+	case <-workCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("stuck verification stayed in flight after leader deadline")
+	}
+
+	ep, _, _, _, err := session.ResolveCached(t.Context(), "stuck", "stuck.test", stuckResolve)
+	if err != nil || !reflect.DeepEqual(ep.Addresses, []netip.Addr{testIP2}) || calls.Load() != 2 {
+		t.Fatalf("fresh resolve after failed leader = %+v, %v, calls=%d", ep, err, calls.Load())
+	}
+}

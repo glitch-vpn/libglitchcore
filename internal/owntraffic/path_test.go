@@ -69,15 +69,18 @@ func TestMissingOrOfflineRouteDoesNotFallBack(t *testing.T) {
 	}
 }
 
-func TestEstablishedServerRefreshesOnlyItsProvenFirstHop(t *testing.T) {
+func TestEstablishedServerKeepsItsProvenFirstHopForGeneration(t *testing.T) {
 	session := NewSession()
 	defer session.Close()
 	now := time.Unix(100, 0)
 	session.now = func() time.Time { return now }
+	var queries atomic.Int32
+	var checked Endpoint
 	backend := Backend{
 		CandidateHost: func(c Candidate) (string, error) { return c.Link, nil },
 		Physical: func(context.Context) (Path, error) {
 			return Path{ID: "physical", Dial: (&net.Dialer{}).DialContext, Lookup: func(_ context.Context, host string, family Family) (Answers, error) {
+				queries.Add(1)
 				if host != "anchor.test" {
 					t.Error("an established generation bootstrapped an unrelated name")
 				}
@@ -88,12 +91,13 @@ func TestEstablishedServerRefreshesOnlyItsProvenFirstHop(t *testing.T) {
 				if now.After(time.Unix(100, 0)) {
 					ip = testIP2
 				}
-				return Answers{Addresses: []netip.Addr{ip}, TTLKnown: true, TTL: time.Second}, nil
+				return Answers{Addresses: []netip.Addr{ip}, TTLKnown: true, TTL: 0}, nil
 			}}, nil
 		},
 		Server: func(_ context.Context, _ *Session, _ Policy, _ Candidate, previous Path, endpoint Endpoint) (Path, error) {
-			if now.After(time.Unix(100, 0)) && !slices.Equal(endpoint.Addresses, []netip.Addr{testIP2}) {
-				t.Errorf("expired first hop was reused: %v", endpoint.Addresses)
+			checked = endpoint
+			if !slices.Equal(endpoint.Addresses, []netip.Addr{testIP1}) {
+				t.Errorf("first hop changed within the generation: %v", endpoint.Addresses)
 			}
 			return Path{ID: "exit", Dial: previous.Dial}, nil
 		},
@@ -108,9 +112,18 @@ func TestEstablishedServerRefreshesOnlyItsProvenFirstHop(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	path, err = backend.Open(t.Context(), session, policy)
 	if err != nil {
-		t.Fatalf("proven first-hop refresh = %v", err)
+		t.Fatalf("proven first-hop reuse = %v", err)
 	}
 	release(path)
+	if ep, err := session.CurrentEndpoint(t.Context(), checked); err != nil || !slices.Equal(ep.Addresses, []netip.Addr{testIP1}) {
+		t.Fatalf("CurrentEndpoint after TTL expiry = %v, %v", ep.Addresses, err)
+	}
+	if ep, err := session.RetryEndpoint(t.Context(), checked); err != nil || !slices.Equal(ep.Addresses, []netip.Addr{testIP1}) {
+		t.Fatalf("RetryEndpoint on first hop = %v, %v", ep.Addresses, err)
+	}
+	if queries.Load() != 2 {
+		t.Fatalf("physical queries in generation = %d, want 2", queries.Load())
+	}
 	policy.Candidates[0].Link = "unrelated.test"
 	if _, err := backend.Open(t.Context(), session, policy); err != NoEligibleRoute {
 		t.Fatalf("unrelated name without an in-path resolver = %v", err)

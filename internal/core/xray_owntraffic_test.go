@@ -835,6 +835,165 @@ func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
 	}
 }
 
+func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	link := fmt.Sprintf("vmess://%s@entry.test:443", id)
+	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, 8, 0)
+	session := owntraffic.NewSession()
+	defer session.Close()
+
+	var inst *xrayCore.Instance
+	route := ownTrafficRoute{
+		session: session,
+		policy: owntraffic.Policy{
+			Version: 1, Revision: 1, Scope: "vpn", Kind: owntraffic.Server,
+			DNS:        &owntraffic.DNS{Transport: "doh", Address: "[3000::53]:443", TLSName: "resolver.test"},
+			Candidates: []owntraffic.Candidate{{Engine: "xray", Link: link}},
+		},
+		backend: owntraffic.Backend{
+			Physical: func(context.Context) (owntraffic.Path, error) {
+				return owntraffic.Path{
+					ID: "underlay",
+					Dial: func(context.Context, string, string) (net.Conn, error) {
+						t.Error("mux self-recursive lookup reached physical dial")
+						return nil, owntraffic.Unavailable
+					},
+				}, nil
+			},
+			ActiveServer: func(context.Context, owntraffic.Policy) (owntraffic.Path, bool) {
+				return owntraffic.Path{
+					ID: "active-vpn",
+					Dial: func(ctx context.Context, _, addr string) (net.Conn, error) {
+						return xraydialer.DialManagedTCP(ctx, inst, xrayconfig.OutboundTag, addr)
+					},
+				}, true
+			},
+		},
+	}
+
+	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return route })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.release()
+	built, err := res.Config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err = xraydialer.NewProbe(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	managed.instance.Store(inst)
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	target := xrayconfig.ServerDialTarget{Link: link, Host: "entry.test"}
+	_, err = route.dialXrayServer(ctx, target, "tcp", "entry.test:443", owntraffic.Path{})
+	elapsed := time.Since(started)
+	if !errors.Is(err, owntraffic.Unavailable) {
+		t.Fatalf("mux self-recursive dial error = %v, want Unavailable", err)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("mux self-recursive lookup stalled for %s instead of failing fast", elapsed)
+	}
+}
+
+func TestXrayManagedFirstHopAnswerKeptAcrossZeroTTLAndDialRetries(t *testing.T) {
+	first := netip.MustParseAddr("3000::1")
+	second := netip.MustParseAddr("3000::2")
+	link := "ss://YWVzLTEyOC1nY206dGVzdHBhc3M=@entry.test:443"
+	var lookups atomic.Int32
+	var dials atomic.Int32
+	var answer atomic.Value
+	answer.Store(first)
+
+	route := ownTrafficRoute{
+		session: owntraffic.NewSession(),
+		policy: owntraffic.Policy{
+			Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.Server, SystemDNS: true,
+			Candidates: []owntraffic.Candidate{{Engine: "xray", Link: link}},
+		},
+		backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
+			return owntraffic.Path{
+				ID: "underlay", ResolverID: "system",
+				Lookup: func(_ context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
+					n := lookups.Add(1)
+					if name != "entry.test" {
+						t.Errorf("physical DNS asked for %q", name)
+					}
+					if family != owntraffic.IPv6 {
+						return owntraffic.Answers{}, owntraffic.Destination
+					}
+					ip := answer.Load().(netip.Addr)
+					if n >= 1 {
+						answer.Store(second)
+					}
+					return owntraffic.Answers{Addresses: []netip.Addr{ip}, TTLKnown: true, TTL: 0}, nil
+				},
+				Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+					dials.Add(1)
+					if addr != netip.AddrPortFrom(first, 443).String() {
+						t.Errorf("retry dialed %q, want %s", addr, netip.AddrPortFrom(first, 443))
+					}
+					return nil, owntraffic.Unavailable
+				},
+			}, nil
+		}},
+	}
+	defer route.session.Close()
+
+	// Exercise xray's real Shadowsocks 5-attempt retry loop with TTL=0.
+	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return route })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.release()
+	built, err := res.Config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := xraydialer.NewProbe(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	managed.instance.Store(inst)
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		conn, err := xraydialer.DialManagedTCP(ctx, inst, xrayconfig.OutboundTag, "127.0.0.1:80")
+		if err == nil {
+			_, _ = conn.Write([]byte("ping"))
+			_, _ = conn.Read(make([]byte, 1))
+			conn.Close()
+		}
+		cancel()
+	}
+	if dials.Load() < 5 {
+		t.Fatalf("expected xray retry loop to reuse checked set, got only %d dials", dials.Load())
+	}
+	if lookups.Load() != 2 {
+		t.Fatalf("physical queries across TTL=0 and dial retries = %d, want 2", lookups.Load())
+	}
+}
+
 func TestManagedServerDNSRequiresCapabilityAndAcceptedPolicy(t *testing.T) {
 	prevEnabled := ownTrafficV1Enabled
 	prevPartial := ownTrafficAllowPartialAdapters
