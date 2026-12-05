@@ -200,6 +200,39 @@ func TestProxyRefreshUsesNewAddressesUnderTheSamePathID(t *testing.T) {
 		t.Fatalf("proxy address changed path ID: %v", err)
 	}
 	release(refreshed)
+	now, ip, dialed = now.Add(time.Second), netip.IPv6Loopback(), ""
+	if _, err := path.Dial(t.Context(), "tcp", "[3000::1]:443"); err != AddressRejected || dialed != "" {
+		t.Fatalf("proxy refresh accepted a local answer: dial = %s, error = %v", dialed, err)
+	}
+}
+
+func TestNamedExternalProxyRejectsLocalBootstrapAnswers(t *testing.T) {
+	for _, ip := range []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.0.0.2"), netip.IPv6Loopback()} {
+		t.Run(ip.String(), func(t *testing.T) {
+			session := NewSession()
+			defer session.Close()
+			backend := Backend{Physical: func(context.Context) (Path, error) {
+				return Path{ID: "physical",
+					Lookup: func(_ context.Context, host string, family Family) (Answers, error) {
+						if host != "proxy.test" || !inFamily(ip, family) {
+							return Answers{}, Destination
+						}
+						return Answers{Addresses: []netip.Addr{ip}}, nil
+					},
+					Dial: func(context.Context, string, string) (net.Conn, error) {
+						t.Error("proxy dialed a local carrier named by DNS")
+						return nil, Unavailable
+					}}, nil
+			}}
+			policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: ExternalProxy,
+				SystemDNS: true, Proxy: "http://fixture:fixture@proxy.test:8080"}
+			path, err := backend.Open(t.Context(), session, policy)
+			release(path)
+			if err != AddressRejected {
+				t.Fatalf("named proxy bootstrap error = %v", err)
+			}
+		})
+	}
 }
 
 func TestSOCKSProxyReceivesNumericAddressType(t *testing.T) {

@@ -30,7 +30,10 @@ func (p Policy) proxy(ctx context.Context, s *Session, physical Path) (Path, err
 	if len(proxy.Username) > 255 || len(proxy.Password) > 255 {
 		return Path{}, Unsupported
 	}
-	anchor, err := p.resolveAnchor(ctx, s, physical, Candidate{}, proxy.Host, true)
+	ip, _ := netip.ParseAddr(proxy.Host)
+	ip = ip.Unmap()
+	allowLocal := ip.IsLoopback() || ip.IsPrivate()
+	anchor, err := p.resolveAnchor(ctx, s, physical, Candidate{}, proxy.Host, allowLocal)
 	if err != nil {
 		return Path{}, err
 	}
@@ -47,7 +50,7 @@ func (p Policy) proxy(ctx context.Context, s *Session, physical Path) (Path, err
 		}
 		addresses := anchor.Addresses
 		if !anchor.ExpiresAt.IsZero() && !s.now().Before(anchor.ExpiresAt) {
-			refreshed, err := p.resolveAnchor(ctx, s, physical, Candidate{}, proxy.Host, true)
+			refreshed, err := p.resolveAnchor(ctx, s, physical, Candidate{}, proxy.Host, allowLocal)
 			if err != nil {
 				return nil, err
 			}
