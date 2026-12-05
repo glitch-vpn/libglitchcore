@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"testing"
@@ -10,7 +11,39 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/core"
 	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
+
+func TestSmoke_OwnTrafficLeaseRetiresOnSessionStart(t *testing.T) {
+	core.Initialize()
+	events := captureEvents(t)
+	core.RegisterOwnTrafficBackend(owntraffic.Backend{
+		Physical: func(context.Context) (owntraffic.Path, error) {
+			return owntraffic.Path{ID: "fixture-network", Dial: (&net.Dialer{}).DialContext}, nil
+		},
+	})
+	defer core.RegisterOwnTrafficBackend(owntraffic.Backend{})
+	policy := owntraffic.Policy{Version: 1, Revision: nextOwnTrafficRevision(), Scope: "fixture", Kind: owntraffic.PhysicalDirect, LocalHost: "127.0.0.1"}
+	opened := managedRelayCommand(t, "open", &policy)
+	if opened.Lease == nil {
+		t.Fatalf("managed relay failed: %s", opened.Reason)
+	}
+	defer linkrelay.Close(opened.Lease.ID)
+	echo := echoBody(t, "fixture")
+	if body, err := fetchThroughRelay(*opened.Lease, echo.URL); err != nil || body != "fixture" {
+		t.Fatalf("managed relay = %q, %v", body, err)
+	}
+	port := startVlessServer(t)
+	link := fmt.Sprintf("vless://%s@127.0.0.1:%d?security=none&type=tcp#Fixture", testUUID, port)
+	startEngineInProxyMode(t, "xray", link, map[string]string{"resolveExternalIp": "0"}, nil)
+	events.waitFor(t, core.EngineConnected, 30*time.Second)
+	if state := managedRelayCommand(t, "status", nil); state.Generation <= opened.Generation {
+		t.Fatal("engine start kept the previous own-traffic generation")
+	}
+	if _, err := fetchThroughRelay(*opened.Lease, echo.URL); err == nil {
+		t.Fatal("retired relay still carried traffic")
+	}
+}
 
 // A relay is not a session: it starts no engine and posts no lifecycle, server
 // or exit-address event, and a session, a stop or another start leaves it carrying.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
@@ -22,6 +23,15 @@ type EngineStartRequest struct {
 	LogLevel  int               `json:"logLevel"`
 	Opts      map[string]string `json:"opts,omitempty"`
 	DNSConfig *dnsconfig.Config `json:"dnsConfig,omitempty"`
+}
+
+func ownTrafficFromRequest(req EngineStartRequest) (*owntraffic.Policy, error) {
+	raw, present := req.Opts[ownTrafficOption]
+	if !present {
+		return nil, nil
+	}
+	policy, err := owntraffic.DecodePolicy([]byte(raw))
+	return &policy, err
 }
 
 // dnsFromRequest: falls back to the legacy DNS string; disableIPv6 rides on the DNS intent.
@@ -295,6 +305,14 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		}
 		return glitchCoreResultSuccess
 	}
+	policy, err := ownTrafficFromRequest(req)
+	if err == nil {
+		err = installOwnTrafficPolicy(policy)
+	}
+	if err != nil {
+		x.emitStatus(EngineError, fmt.Sprintf("[%s] Own traffic policy refused: %v", engineDisplayName(id), err))
+		return glitchCoreResultError
+	}
 	return e.Start(x, req)
 }
 
@@ -354,6 +372,9 @@ func coreCapabilities() string {
 	sort.Strings(ids)
 
 	features := []string{"serverEvent", "ipEvent", "routeTargets", "linkRelay"}
+	if appTraffic.supported() {
+		features = append(features, "ownTrafficV1")
+	}
 	if hotspotSupported {
 		features = append(features, "hotspotSharing")
 	}
