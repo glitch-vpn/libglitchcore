@@ -117,6 +117,81 @@ func TestEstablishedServerRefreshesOnlyItsProvenFirstHop(t *testing.T) {
 	}
 }
 
+func TestStoppedLenderDoesNotBlockBootstrap(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	dial := (&net.Dialer{}).DialContext
+	lending := true
+	backend := Backend{
+		ActiveServer: func(context.Context, Policy) (Path, bool) {
+			return Path{ID: "borrowed", Dial: dial}, lending
+		},
+		Physical: func(context.Context) (Path, error) {
+			return Path{ID: "physical", Dial: dial, Lookup: func(_ context.Context, _ string, family Family) (Answers, error) {
+				if family == IPv4 {
+					return Answers{}, Destination
+				}
+				return Answers{Addresses: []netip.Addr{testIP1}}, nil
+			}}, nil
+		},
+		CandidateHost: func(c Candidate) (string, error) { return c.Link, nil },
+		Server: func(_ context.Context, _ *Session, _ Policy, _ Candidate, _ Path, endpoint Endpoint) (Path, error) {
+			if !slices.Equal(endpoint.Addresses, []netip.Addr{testIP1}) {
+				t.Fatalf("checked addresses = %v", endpoint.Addresses)
+			}
+			return Path{ID: "new", Dial: dial}, nil
+		},
+	}
+	p := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: Server, SystemDNS: true,
+		Candidates: []Candidate{{Engine: "xray", Link: "seed.test"}}}
+	lent, err := backend.Open(t.Context(), session, p)
+	if err != nil || lent.ID != "borrowed" {
+		t.Fatalf("borrowed path = %q, %v", lent.ID, err)
+	}
+	release(lent)
+	lending = false
+	p.Scope = "another"
+	p.Candidates = []Candidate{{Engine: "xray", Link: "chosen.test"}}
+	fresh, err := backend.Open(t.Context(), session, p)
+	if err != nil || fresh.ID != "new" {
+		t.Fatalf("replacement path = %q, %v", fresh.ID, err)
+	}
+	release(fresh)
+}
+
+func TestIdleSeedWithoutResolverIsNotReopened(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	dial := (&net.Dialer{}).DialContext
+	starts := 0
+	backend := Backend{
+		Physical: func(context.Context) (Path, error) {
+			return Path{ID: "physical", Dial: dial}, nil
+		},
+		CandidateHost: func(c Candidate) (string, error) { return c.Link, nil },
+		Server: func(context.Context, *Session, Policy, Candidate, Path, Endpoint) (Path, error) {
+			starts++
+			return Path{ID: "seed", Dial: dial}, nil
+		},
+	}
+	p := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: Server,
+		Candidates: []Candidate{{Engine: "xray", Link: testIP1.String()}}}
+	seed, err := backend.Open(t.Context(), session, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release(seed)
+	p.Candidates = []Candidate{{Engine: "xray", Link: "chosen.test"}}
+	for range 2 {
+		if _, err := backend.Open(t.Context(), session, p); err != NoEligibleRoute {
+			t.Fatalf("candidate without DNS = %v", err)
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("seed started %d times, want 1", starts)
+	}
+}
+
 func TestAnotherScopeResolvesItsCandidateThroughTheEstablishedServer(t *testing.T) {
 	for _, test := range []struct {
 		name   string
