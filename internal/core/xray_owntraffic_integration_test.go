@@ -3,7 +3,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -32,65 +31,43 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
-	"github.com/miekg/dns"
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayProxy "github.com/xtls/xray-core/proxy"
 	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 )
 
-func TestXrayManagedChainSendsNumericSecondHopThroughTheFirst(t *testing.T) {
+func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing.T) {
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	const response = "through both hops"
-	var dohQueries atomic.Int32
-	doh := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			http.Error(w, "read", http.StatusBadRequest)
-			return
-		}
-		query := new(dns.Msg)
-		if query.Unpack(body) != nil || len(query.Question) != 1 {
-			http.Error(w, "dns", http.StatusBadRequest)
-			return
-		}
-		q := query.Question[0]
-		if q.Name != "second.test." {
-			t.Errorf("in-path DoH asked for %q", q.Name)
-		}
-		dohQueries.Add(1)
-		reply := new(dns.Msg).SetReply(query)
-		if q.Qtype == dns.TypeAAAA {
-			reply.Answer = []dns.RR{&dns.AAAA{
-				Hdr:  dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60},
-				AAAA: net.ParseIP("3000::13"),
-			}}
-		}
-		wire, _ := reply.Pack()
-		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(wire)
-	}))
-	defer doh.Close()
-	dohPool := x509.NewCertPool()
-	dohPool.AddCert(doh.Certificate())
 
 	second := startLocalVMessServer(t, id, "")
 	first := startLocalVMessServer(t, id, fmt.Sprintf(`"outbounds":[
 			{"protocol":"blackhole"},
-			{"tag":"forward-hop","protocol":"freedom","settings":{"redirect":"127.0.0.1:%d","finalRules":[{"action":"allow"}]}},
-			{"tag":"forward-dns","protocol":"freedom","settings":{"redirect":%q,"finalRules":[{"action":"allow"}]}}
+			{"tag":"forward-hop","protocol":"freedom","settings":{"redirect":"127.0.0.1:%d","finalRules":[{"action":"allow"}]}}
 		],
 		"routing":{"rules":[
-			{"type":"field","ip":["3000::13/128"],"port":%q,"outboundTag":"forward-hop"},
-			{"type":"field","ip":["3000::53/128"],"port":"443","outboundTag":"forward-dns"}
-		]}`, second, doh.Listener.Addr().String(), strconv.Itoa(second)))
+			{"type":"field","domain":["full:second.test"],"port":%q,"outboundTag":"forward-hop"},
+			{"type":"field","ip":["3000::13/128"],"port":%q,"outboundTag":"forward-hop"}
+		]}`, second, strconv.Itoa(second), strconv.Itoa(second)))
 
 	entry := fmt.Sprintf("vmess://%s@[3000::12]:%d", id, first)
-	exit := fmt.Sprintf("vmess://%s@second.test:%d", id, second)
+	namedExit := fmt.Sprintf("vmess://%s@second.test:%d", id, second)
+	numericExit := fmt.Sprintf("vmess://%s@[3000::13]:%d", id, second)
 	profile := routing.Profile{
-		Tiers: []routing.Tier{{Routes: []routing.Route{{To: "chain", Match: []string{"full:chain.test"}}}}},
+		Tiers: []routing.Tier{{Routes: []routing.Route{
+			{To: "named-chain", Match: []string{"full:named.chain.test"}},
+			{To: "numeric-chain", Match: []string{"full:numeric.chain.test"}},
+		}}},
 		Targets: &routing.Targets{
-			Servers: []routing.TargetServer{{ID: "entry", Link: entry}, {ID: "exit", Link: exit}},
-			Chains:  []routing.TargetChain{{ID: "chain", Hops: []string{"entry", "exit"}}},
+			Servers: []routing.TargetServer{
+				{ID: "entry", Link: entry},
+				{ID: "named-exit", Link: namedExit},
+				{ID: "numeric-exit", Link: numericExit},
+			},
+			Chains: []routing.TargetChain{
+				{ID: "named-chain", Hops: []string{"entry", "named-exit"}},
+				{ID: "numeric-chain", Hops: []string{"entry", "numeric-exit"}},
+			},
 		},
 	}
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{entry}, xrayconfig.BalancerOptions{}, profile, "none")
@@ -116,9 +93,7 @@ func TestXrayManagedChainSendsNumericSecondHopThroughTheFirst(t *testing.T) {
 			},
 		}, nil
 	}
-	var currentRoute atomic.Value
-	currentRoute.Store(r)
-	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return currentRoute.Load().(ownTrafficRoute) })
+	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return r })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,105 +116,23 @@ func TestXrayManagedChainSendsNumericSecondHopThroughTheFirst(t *testing.T) {
 	}))
 	defer origin.Close()
 
-	// Under Direct without in-path DNS, the later hop fails closed without asking the device resolver.
-	failTr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-		return xraydialer.DialManagedTCP(ctx, inst, "rc-chain-1", addr)
-	}, DisableKeepAlives: true}
-	defer failTr.CloseIdleConnections()
-	if resp, err := (&http.Client{Transport: failTr, Timeout: 5 * time.Second}).Get(origin.URL); err == nil {
-		resp.Body.Close()
-		t.Fatal("later hop connected under Direct without an in-path resolver")
-	} else if !errors.Is(err, owntraffic.NoEligibleRoute) {
-		t.Fatalf("later hop without in-path DNS error = %v, want NoEligibleRoute", err)
-	}
-
-	// With in-path DoH configured under Direct, the real ServerDNS dials [3000::53]:443 through hop 0.
-	r.session.Close()
-	r.session = owntraffic.NewSession()
-	defer r.session.Close()
-	r.policy.DNS = &owntraffic.DNS{Transport: "doh", Address: "[3000::53]:443", TLSName: "example.com"}
-	currentRoute.Store(r)
-	if resp, err := (&http.Client{Transport: failTr, Timeout: 5 * time.Second}).Get(origin.URL); err == nil {
-		resp.Body.Close()
-		t.Fatal("self-signed DoH unexpectedly passed system roots")
-	} else if !errors.Is(err, owntraffic.Identity) {
-		t.Fatalf("real ServerDNS through hop 0 = %v, want Identity", err)
-	}
-
-	// Supplying the test DoH server's root CA completes the full DoH-through-hop-0 -> hop-1 -> origin flow.
-	r.session.Close()
-	r.session = owntraffic.NewSession()
-	defer r.session.Close()
-	currentRoute.Store(r)
-	prevChainDNS := chainHopDNSPath
-	chainHopDNSPath = func(_ *owntraffic.Session, policy owntraffic.Policy, via owntraffic.Path) owntraffic.Path {
-		via.ResolverID = "test-doh"
-		via.Lookup = func(ctx context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
-			qtype := dns.TypeA
-			if family == owntraffic.IPv6 {
-				qtype = dns.TypeAAAA
-			}
-			wire, err := new(dns.Msg).SetQuestion(dns.Fqdn(name), qtype).Pack()
-			if err != nil {
-				return owntraffic.Answers{}, err
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+policy.DNS.TLSName+"/dns-query", bytes.NewReader(wire))
-			if err != nil {
-				return owntraffic.Answers{}, err
-			}
-			req.Header.Set("Content-Type", "application/dns-message")
-			tr := &http.Transport{
-				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-					return via.Dial(ctx, network, policy.DNS.Address)
-				},
-				TLSClientConfig:   &tls.Config{RootCAs: dohPool, ServerName: policy.DNS.TLSName},
-				DisableKeepAlives: true,
-			}
-			defer tr.CloseIdleConnections()
-			resp, err := (&http.Client{Transport: tr}).Do(req)
-			if err != nil {
-				return owntraffic.Answers{}, owntraffic.Reason(err)
-			}
-			defer resp.Body.Close()
-			body, err := io.ReadAll(resp.Body)
-			if err != nil {
-				return owntraffic.Answers{}, err
-			}
-			ans := new(dns.Msg)
-			if err := ans.Unpack(body); err != nil {
-				return owntraffic.Answers{}, err
-			}
-			var addrs []netip.Addr
-			for _, rr := range ans.Answer {
-				if aaaa, ok := rr.(*dns.AAAA); ok {
-					if ip, ok := netip.AddrFromSlice(aaaa.AAAA); ok {
-						addrs = append(addrs, ip.Unmap())
-					}
-				}
-			}
-			if len(addrs) == 0 {
-				return owntraffic.Answers{}, owntraffic.Destination
-			}
-			return owntraffic.Answers{Addresses: addrs, TTLKnown: true, TTL: time.Minute}, nil
+	// Both chains work under Direct with no resolver configured:
+	// rc-named-chain-1 sends "second.test:<port>" to hop 0 as a domain name;
+	// rc-numeric-chain-1 sends "[3000::13]:<port>" as a checked literal.
+	for _, tag := range []string{"rc-named-chain-1", "rc-numeric-chain-1"} {
+		tr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return xraydialer.DialManagedTCP(ctx, inst, tag, addr)
+		}, DisableKeepAlives: true}
+		got, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get(origin.URL)
+		tr.CloseIdleConnections()
+		if err != nil {
+			t.Fatalf("%s: %v", tag, err)
 		}
-		return via
-	}
-	t.Cleanup(func() { chainHopDNSPath = prevChainDNS })
-
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-		return xraydialer.DialManagedTCP(ctx, inst, "rc-chain-1", addr)
-	}, DisableKeepAlives: true}
-	defer tr.CloseIdleConnections()
-	got, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get(origin.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer got.Body.Close()
-	if body, err := io.ReadAll(got.Body); err != nil || string(body) != response {
-		t.Fatalf("chain body = %q, %v", body, err)
-	}
-	if dohQueries.Load() == 0 {
-		t.Fatal("in-path DoH server behind hop 0 received no queries")
+		body, err := io.ReadAll(got.Body)
+		got.Body.Close()
+		if err != nil || string(body) != response {
+			t.Fatalf("%s body = %q, %v", tag, body, err)
+		}
 	}
 }
 

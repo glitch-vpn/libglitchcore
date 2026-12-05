@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,10 +139,6 @@ type xrayManagedSession struct {
 }
 
 var chainHopID atomic.Uint64
-
-var chainHopDNSPath = func(session *owntraffic.Session, policy owntraffic.Policy, via owntraffic.Path) owntraffic.Path {
-	return policy.ServerDNS(session, via)
-}
 
 func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTrafficRoute) (*xrayManagedSession, error) {
 	managed := &xrayManagedSession{}
@@ -396,7 +393,8 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 	if litErr != nil {
 		return nil, litErr
 	}
-	if !isLiteral {
+	needsLookup := !isLiteral && target.Via == ""
+	if needsLookup {
 		if guard := selfRecursionGuard(ctx, target.Host); guard != nil {
 			guard.abort()
 			return nil, owntraffic.Unavailable
@@ -421,7 +419,7 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 	ctx, cancel := context.WithCancelCause(ctx)
 	budget := time.AfterFunc(ownTrafficSetupBudget, func() { cancel(owntraffic.Unavailable) })
 	retire := func() bool { return true }
-	if !isLiteral && r.session != nil {
+	if needsLookup && r.session != nil {
 		retire = context.AfterFunc(r.session.Context(), func() { cancel(owntraffic.Stale) })
 	}
 	connected := false
@@ -432,13 +430,13 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			cancel(nil)
 		}
 	}()
-	if !isLiteral && r.session.Context().Err() != nil {
+	if needsLookup && r.session.Context().Err() != nil {
 		return nil, owntraffic.Stale
 	}
 	var physical owntraffic.Path
 	releasePhysical := func() {}
 	if previous.Dial == nil {
-		if r.backend.Physical == nil {
+		if target.Via != "" || r.backend.Physical == nil {
 			return nil, owntraffic.Unsupported
 		}
 		var err error
@@ -463,6 +461,34 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			releasePhysical()
 		}
 	}()
+	// Send named later chain hops as names so the previous hop's server resolves them.
+	if !isLiteral && target.Via != "" {
+		if network != "tcp" && network != "udp" {
+			return nil, owntraffic.Unsupported
+		}
+		host, portText, splitErr := net.SplitHostPort(addr)
+		port, portErr := strconv.Atoi(portText)
+		if splitErr != nil || portErr != nil || port <= 0 || port > 65535 || !owntraffic.SameHost(host, target.Host) {
+			return nil, owntraffic.AddressRejected
+		}
+		conn, err := previous.Dial(ctx, network, net.JoinHostPort(target.Host, portText))
+		if err != nil {
+			return nil, err
+		}
+		if !budget.Stop() {
+			conn.Close()
+			return nil, owntraffic.Unavailable
+		}
+		if ctx.Err() != nil {
+			conn.Close()
+			return nil, owntraffic.Reason(context.Cause(ctx))
+		}
+		connected = true
+		return &xrayDialConn{Conn: conn, release: func() {
+			releasePhysical()
+			cancel(nil)
+		}}, nil
+	}
 	var endpoint owntraffic.Endpoint
 	var forget func()
 	var cachedHit bool
@@ -500,7 +526,7 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 		return xraydialer.DialChecked(ctx, ep, network, addr, dialPeer)
 	}
 	conn, err := dialEndpoint(endpoint)
-	if !isLiteral && errors.Is(err, owntraffic.Unavailable) && !endpoint.KeepForGeneration() {
+	if needsLookup && errors.Is(err, owntraffic.Unavailable) && !endpoint.KeepForGeneration() {
 		if cachedHit {
 			if forget != nil {
 				forget()
@@ -531,7 +557,7 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			}
 		}
 	}
-	if !isLiteral && r.session.Context().Err() != nil {
+	if needsLookup && r.session.Context().Err() != nil {
 		if conn != nil {
 			conn.Close()
 		}
@@ -544,7 +570,7 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 		conn.Close()
 		return nil, owntraffic.Unavailable
 	}
-	if !isLiteral && !retire() {
+	if needsLookup && !retire() {
 		conn.Close()
 		return nil, owntraffic.Stale
 	}
@@ -561,11 +587,6 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 
 func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfig.ServerDialTarget, physical, previous owntraffic.Path) (owntraffic.Endpoint, func(), func(), bool, error) {
 	scope := owntraffic.Scope{Owner: r.policy.Scope, AllowServer: true}
-	if target.Via != "" {
-		via := chainHopDNSPath(r.session, r.policy, previous)
-		endpoint, err := r.session.Resolve(ctx, via, scope, target.Host, owntraffic.AnyFamily)
-		return endpoint, nil, nil, false, err
-	}
 	if physical.ID != "" && r.backend.ActiveServer == nil && r.policy.Kind == owntraffic.Server && len(r.policy.Candidates) == 1 {
 		candidate := r.policy.Candidates[0]
 		if matchesXrayCandidate(candidate, target) {

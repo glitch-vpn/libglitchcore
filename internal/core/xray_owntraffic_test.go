@@ -198,7 +198,7 @@ func TestXrayChainPrefersAnotherCheckedAddressAfterLazyFailure(t *testing.T) {
 	}
 }
 
-func TestXrayManagedChainResolvesThroughPreviousHopOnly(t *testing.T) {
+func TestXrayManagedChainSendsNamedLaterHopToPreviousHopAsName(t *testing.T) {
 	route := ownTrafficRoute{session: owntraffic.NewSession(), policy: owntraffic.Policy{
 		Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.PhysicalDirect,
 	}}
@@ -222,49 +222,45 @@ func TestXrayManagedChainResolvesThroughPreviousHopOnly(t *testing.T) {
 			return local, nil
 		},
 	}
-	if _, err := route.dialXrayServer(t.Context(), target, "tcp", "later.test:443", via); !errors.Is(err, owntraffic.NoEligibleRoute) {
-		t.Fatalf("later hop without in-path DNS = %v, want NoEligibleRoute", err)
-	}
 
-	var queries atomic.Int32
-	prevChainDNS := chainHopDNSPath
-	chainHopDNSPath = func(_ *owntraffic.Session, policy owntraffic.Policy, hop owntraffic.Path) owntraffic.Path {
-		if policy.DNS == nil {
-			return hop
-		}
-		hop.ResolverID = "in-hop-dns"
-		hop.Lookup = func(ctx context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
-			queries.Add(1)
-			if name != "later.test" {
-				t.Errorf("in-hop resolver asked for %q", name)
-			}
-			conn, err := hop.Dial(ctx, "tcp", policy.DNS.Address)
-			if err != nil {
-				return owntraffic.Answers{}, err
-			}
-			conn.Close()
-			if family == owntraffic.IPv4 {
-				return owntraffic.Answers{}, owntraffic.Destination
-			}
-			return owntraffic.Answers{Addresses: []netip.Addr{netip.MustParseAddr("3000::3")}}, nil
-		}
-		return hop
-	}
-	t.Cleanup(func() { chainHopDNSPath = prevChainDNS })
-
-	route.policy.DNS = &owntraffic.DNS{Transport: "doh", Address: "[3000::53]:443", TLSName: "resolver.test"}
-	for range 2 {
-		conn, err := route.dialXrayServer(t.Context(), target, "tcp", "later.test:443", via)
+	// Works under Direct with no resolver configured, sending the domain name straight to the previous hop.
+	for _, network := range []string{"tcp", "udp"} {
+		conn, err := route.dialXrayServer(t.Context(), target, network, "later.test:443", via)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("named later hop (%s) under Direct with no resolver = %v", network, err)
 		}
 		conn.Close()
 	}
-	if queries.Load() != 2 {
-		t.Fatalf("redial queried the in-hop resolver %d times, want 2", queries.Load())
+	// Even with a DoH resolver configured, no DoH lookup is attempted; only the named hop is dialed.
+	route.policy.DNS = &owntraffic.DNS{Transport: "doh", Address: "[3000::53]:443", TLSName: "resolver.test"}
+	conn, err := route.dialXrayServer(t.Context(), target, "tcp", "LATER.TEST:443", via)
+	if err != nil {
+		t.Fatalf("named later hop with DoH configured = %v", err)
 	}
-	if len(dialed) != 4 || dialed[len(dialed)-1] != "tcp [3000::3]:443" {
+	conn.Close()
+	if len(dialed) != 3 || dialed[0] != "tcp later.test:443" || dialed[1] != "udp later.test:443" || dialed[2] != "tcp later.test:443" {
 		t.Fatalf("previous hop dials = %v", dialed)
+	}
+	if _, err := route.dialXrayServer(t.Context(), target, "tcp", "other.test:443", via); !errors.Is(err, owntraffic.AddressRejected) {
+		t.Fatalf("mismatched later hop host = %v, want AddressRejected", err)
+	}
+	if _, err := route.dialXrayServer(t.Context(), target, "tcp", "later.test:0", via); !errors.Is(err, owntraffic.AddressRejected) {
+		t.Fatalf("zero port later hop = %v, want AddressRejected", err)
+	}
+
+	// Numeric later hop stays on DialChecked through the previous hop.
+	numericTarget := xrayconfig.ServerDialTarget{Link: "vmess://numeric", Host: "3000::3", Via: "first"}
+	conn, err = route.dialXrayServer(t.Context(), numericTarget, "tcp", "[3000::3]:443", via)
+	if err != nil {
+		t.Fatalf("numeric later hop = %v", err)
+	}
+	conn.Close()
+	if dialed[len(dialed)-1] != "tcp [3000::3]:443" {
+		t.Fatalf("numeric later hop dial = %v", dialed)
+	}
+	fakeTarget := xrayconfig.ServerDialTarget{Link: "vmess://fake", Host: "198.19.0.1", Via: "first"}
+	if _, err := route.dialXrayServer(t.Context(), fakeTarget, "tcp", "198.19.0.1:443", via); !errors.Is(err, owntraffic.AddressRejected) {
+		t.Fatalf("fake IP later hop = %v, want AddressRejected", err)
 	}
 }
 
