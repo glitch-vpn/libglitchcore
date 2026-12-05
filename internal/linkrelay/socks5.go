@@ -102,10 +102,7 @@ func readConnectTarget(conn net.Conn) (string, error) {
 	if request[0] != socksVersion || request[2] != 0 {
 		return "", errRefused
 	}
-	if request[1] != commandConnect {
-		reply(conn, replyCommandNotSupported)
-		return "", errRefused
-	}
+	unsupportedCommand := request[1] != commandConnect
 
 	var host string
 	switch request[3] {
@@ -126,22 +123,27 @@ func readConnectTarget(conn net.Conn) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !isHostName(name) {
-			reply(conn, replyGeneralFailure)
-			return "", errRefused
-		}
 		host = string(name)
 	default:
-		reply(conn, replyAddressNotSupported)
+		code := byte(replyAddressNotSupported)
+		if unsupportedCommand {
+			code = replyCommandNotSupported
+		}
+		reply(conn, code)
 		return "", errRefused
 	}
 
+	// Closing with unread request bytes can discard the refusal on Windows.
 	rawPort := make([]byte, 2)
 	if _, err := io.ReadFull(conn, rawPort); err != nil {
 		return "", err
 	}
+	if unsupportedCommand {
+		reply(conn, replyCommandNotSupported)
+		return "", errRefused
+	}
 	port := binary.BigEndian.Uint16(rawPort)
-	if port == 0 {
+	if port == 0 || !isHostName([]byte(host)) {
 		reply(conn, replyGeneralFailure)
 		return "", errRefused
 	}
