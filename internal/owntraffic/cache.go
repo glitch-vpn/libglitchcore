@@ -1,0 +1,355 @@
+package owntraffic
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+)
+
+const (
+	lookupTimeout = 5 * time.Second
+	unknownTTL    = 30 * time.Second
+	failureTTL    = time.Second
+	maxEntries    = 512
+	maxAnswers    = 32
+)
+
+type Family uint8
+
+const (
+	AnyFamily Family = 0
+	IPv4      Family = 4
+	IPv6      Family = 6
+)
+
+type Answers struct {
+	Addresses []netip.Addr
+	TTL       time.Duration
+	TTLKnown  bool
+}
+
+type Lookup func(context.Context, string, Family) (Answers, error)
+type Dial func(context.Context, string, string) (net.Conn, error)
+
+// Path identifies the actual egress and resolver. Dial receives a checked literal host:port.
+// Dial returns a typed route failure only when the adapter has evidence about the route.
+type Path struct {
+	ID         string
+	ResolverID string
+	Lookup     Lookup
+	Dial       Dial
+	Release    func()
+	hold       func() (func(), bool)
+	bootstrap  bool
+}
+
+type Scope struct {
+	Owner      string
+	AllowLocal bool
+	LocalHost  string
+}
+
+// Endpoint keeps the caller's identity for TLS, REALITY and HTTP authority.
+type Endpoint struct {
+	Name      string
+	Addresses []netip.Addr
+	ExpiresAt time.Time
+	refs      []lookupRef
+}
+
+type cacheKey struct {
+	path, resolver, name string
+	scope                Scope
+	family               Family
+	bootstrap            bool
+}
+
+type lookupRef struct {
+	key   cacheKey
+	entry *cacheEntry
+}
+
+type cacheEntry struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	expires time.Time
+	ips     []netip.Addr
+	err     error
+}
+
+type Session struct {
+	ctx          context.Context
+	cancel       context.CancelFunc
+	now          func() time.Time
+	mu           sync.Mutex
+	entries      map[cacheKey]*cacheEntry
+	proven       map[string]bool
+	selectServer chan struct{}
+}
+
+func NewSession() *Session {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Session{ctx: ctx, cancel: cancel, now: time.Now, entries: make(map[cacheKey]*cacheEntry),
+		proven: make(map[string]bool), selectServer: make(chan struct{}, 1)}
+}
+
+func (s *Session) Context() context.Context { return s.ctx }
+
+func (s *Session) Close() {
+	s.cancel()
+	s.mu.Lock()
+	clear(s.entries)
+	clear(s.proven)
+	s.mu.Unlock()
+}
+
+func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host string, family Family) (Endpoint, error) {
+	if s.ctx.Err() != nil || ctx.Err() != nil {
+		return Endpoint{}, Stale
+	}
+	if family != AnyFamily && family != IPv4 && family != IPv6 {
+		return Endpoint{}, InvalidPolicy
+	}
+	if scope.LocalHost != "" {
+		scope.AllowLocal = sameHost(scope.LocalHost, host)
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if !allowedAddress(ip, scope.AllowLocal) || !inFamily(ip, family) {
+			return Endpoint{}, AddressRejected
+		}
+		return Endpoint{Name: host, Addresses: []netip.Addr{ip}}, nil
+	}
+	name := normalizeName(host)
+	if name == "" {
+		return Endpoint{}, AddressRejected
+	}
+	if path.ID == "" || path.Lookup == nil {
+		return Endpoint{}, NoEligibleRoute
+	}
+	key := cacheKey{path: path.ID, resolver: path.ResolverID, name: name, scope: scope, family: family, bootstrap: path.bootstrap}
+	if family != AnyFamily {
+		ips, ref, err := s.cached(ctx, key, path)
+		return makeEndpoint(host, ips, []lookupRef{ref}), err
+	}
+
+	type lookupResult struct {
+		ips []netip.Addr
+		ref lookupRef
+		err error
+	}
+	v6 := make(chan lookupResult, 1)
+	key6 := key
+	key6.family = IPv6
+	go func() {
+		ips, ref, err := s.cached(ctx, key6, path)
+		v6 <- lookupResult{ips, ref, err}
+	}()
+	key.family = IPv4
+	ip4, ref4, err4 := s.cached(ctx, key, path)
+	r6 := <-v6
+	if ctx.Err() != nil || s.ctx.Err() != nil {
+		return Endpoint{}, Stale
+	}
+	for _, err := range []error{err4, r6.err} {
+		if errors.Is(err, AddressRejected) || errors.Is(err, Identity) {
+			return Endpoint{}, err
+		}
+	}
+	ips := append(ip4, r6.ips...)
+	if len(ips) == 0 {
+		return Endpoint{}, preferredError(err4, r6.err)
+	}
+	return makeEndpoint(host, ips, []lookupRef{ref4, r6.ref}), nil
+}
+
+func makeEndpoint(host string, ips []netip.Addr, refs []lookupRef) Endpoint {
+	endpoint := Endpoint{Name: host, Addresses: ips, refs: refs}
+	for _, ref := range refs {
+		if ref.entry != nil && ref.entry.err == nil {
+			if until := ref.entry.expires; endpoint.ExpiresAt.IsZero() || until.Before(endpoint.ExpiresAt) {
+				endpoint.ExpiresAt = until
+			}
+		}
+	}
+	return endpoint
+}
+
+func sameHost(a, b string) bool {
+	if left, err := netip.ParseAddr(a); err == nil {
+		right, err := netip.ParseAddr(b)
+		return err == nil && left.Unmap() == right.Unmap()
+	}
+	name := normalizeName(a)
+	return name != "" && name == normalizeName(b)
+}
+
+func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.Addr, lookupRef, error) {
+	s.mu.Lock()
+	if s.ctx.Err() != nil || ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil, lookupRef{}, Stale
+	}
+	entry := s.entries[key]
+	if entry == nil || (!entry.expires.IsZero() && !s.now().Before(entry.expires)) {
+		if key.bootstrap && s.proven[key.path] {
+			s.mu.Unlock()
+			return nil, lookupRef{}, BootstrapRefused
+		}
+		if len(s.entries) >= maxEntries && !s.evict() {
+			s.mu.Unlock()
+			return nil, lookupRef{}, Destination
+		}
+		drop := func() {}
+		if path.hold != nil {
+			var ok bool
+			drop, ok = path.hold()
+			if !ok {
+				s.mu.Unlock()
+				return nil, lookupRef{}, Stale
+			}
+		}
+		work, cancel := context.WithTimeout(s.ctx, lookupTimeout)
+		entry = &cacheEntry{done: make(chan struct{}), cancel: cancel}
+		s.entries[key] = entry
+		go func() {
+			defer drop()
+			s.fill(work, key, entry, path.Lookup)
+		}()
+	}
+	entry.waiters++
+	s.mu.Unlock()
+
+	select {
+	case <-entry.done:
+	case <-ctx.Done():
+	case <-s.ctx.Done():
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry.waiters--
+	if ctx.Err() != nil || s.ctx.Err() != nil {
+		if entry.waiters == 0 && entry.expires.IsZero() && s.entries[key] == entry {
+			delete(s.entries, key)
+			entry.cancel()
+		}
+		return nil, lookupRef{}, Stale
+	}
+	return slices.Clone(entry.ips), lookupRef{key, entry}, entry.err
+}
+
+func (s *Session) fill(ctx context.Context, key cacheKey, entry *cacheEntry, lookup Lookup) {
+	defer entry.cancel()
+	var answer Answers
+	err := ctx.Err()
+	if err == nil {
+		answer, err = lookup(ctx, key.name, key.family)
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	var ips []netip.Addr
+	if err == nil {
+		for _, ip := range answer.Addresses {
+			ip = ip.Unmap()
+			if !allowedAddress(ip, key.scope.AllowLocal) || !inFamily(ip, key.family) {
+				err = AddressRejected
+				break
+			}
+			if len(ips) < maxAnswers && !slices.Contains(ips, ip) {
+				ips = append(ips, ip)
+			}
+		}
+		if len(ips) == 0 && err == nil {
+			err = Destination
+		}
+	}
+	ttl := unknownTTL
+	if answer.TTLKnown {
+		ttl = max(0, answer.TTL)
+	}
+	if err != nil {
+		ttl, ips, err = failureTTL, nil, Reason(err)
+	}
+	s.mu.Lock()
+	entry.ips, entry.err, entry.expires = ips, err, s.now().Add(ttl)
+	close(entry.done)
+	s.mu.Unlock()
+}
+
+func (s *Session) evict() bool {
+	var oldestKey cacheKey
+	var oldest time.Time
+	for key, entry := range s.entries {
+		if !entry.expires.IsZero() && (oldest.IsZero() || entry.expires.Before(oldest)) {
+			oldestKey, oldest = key, entry.expires
+		}
+	}
+	if oldest.IsZero() {
+		return false
+	}
+	delete(s.entries, oldestKey)
+	return true
+}
+
+func (s *Session) forget(refs []lookupRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ref := range refs {
+		if s.entries[ref.key] == ref.entry {
+			delete(s.entries, ref.key)
+		}
+	}
+}
+
+func inFamily(ip netip.Addr, family Family) bool {
+	return family == AnyFamily || family == IPv4 && ip.Is4() || family == IPv6 && ip.Is6()
+}
+
+var forbidden = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3ffe::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("fc00::/18"),
+}
+
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+
+func allowedAddress(ip netip.Addr, local bool) bool {
+	ip = ip.Unmap()
+	if ip.Zone() != "" {
+		return false
+	}
+	for _, prefix := range forbidden {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	if ip.IsLoopback() || ip.IsPrivate() {
+		return local
+	}
+	return ip.IsGlobalUnicast() && (ip.Is4() || globalIPv6.Contains(ip))
+}
+
+func preferredError(err, other error) error {
+	if err == nil || Reason(err) == Destination {
+		return other
+	}
+	return err
+}
