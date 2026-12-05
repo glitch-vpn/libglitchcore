@@ -28,7 +28,10 @@ const (
 )
 
 type Policy struct {
-	Version       int         `json:"version"`
+	Version int `json:"version"`
+	// Revisions increase for the lifetime of the broker. After app restart,
+	// read status and advance past the installed revision before changing policy.
+	// A rejected EngineStart seed leaves the installed policy in force and VPN startup proceeds.
 	Revision      uint64      `json:"revision"`
 	Scope         string      `json:"scope"`
 	Kind          Kind        `json:"kind"`
@@ -153,7 +156,8 @@ func (p Policy) Validate() error {
 	return nil
 }
 
-func (p Policy) bootstrap(c Candidate) (*DNS, error) {
+// BootstrapResolver selects the first-hop resolver. A nil resolver with no error means physical System DNS.
+func (p Policy) BootstrapResolver(c Candidate) (*DNS, error) {
 	if p.DNS != nil && p.DNS.eligible(true) {
 		return p.DNS, nil
 	}

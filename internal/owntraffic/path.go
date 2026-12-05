@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"time"
 )
 
 type Backend struct {
@@ -18,7 +19,15 @@ type Backend struct {
 	CandidateHost func(Candidate) (string, error)
 	// Server preserves the original identity and consumes only Endpoint.Addresses
 	// on the previous path. A lazy dial is insufficient. The context bounds setup.
-	Server func(context.Context, *Session, Scope, Candidate, Path, Endpoint) (Path, error)
+	Server func(context.Context, *Session, Policy, Candidate, Path, Endpoint) (Path, error)
+}
+
+type firstHop struct {
+	engine, link, host string
+}
+
+func anchorOf(c Candidate, host string) firstHop {
+	return firstHop{c.Engine, c.Link, normalizeName(host)}
 }
 
 func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
@@ -28,8 +37,8 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 	if p.Kind == UnavailableWay {
 		return Path{}, p.Reason
 	}
-	if s.ctx.Err() != nil || ctx.Err() != nil {
-		return Path{}, Stale
+	if err := s.contextError(ctx); err != nil {
+		return Path{}, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -41,14 +50,17 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 		case s.selectServer <- struct{}{}:
 			defer func() { <-s.selectServer }()
 		case <-ctx.Done():
-			return Path{}, Stale
+			return Path{}, s.contextError(ctx)
 		}
-		if s.ctx.Err() != nil || ctx.Err() != nil {
-			return Path{}, Stale
+		if err := s.contextError(ctx); err != nil {
+			return Path{}, err
 		}
 		if b.ActiveServer != nil {
 			if path, ok := b.ActiveServer(ctx, p); ok {
 				path, err := checkedPath(ctx, s, path, nil)
+				if err == nil {
+					path = p.serverDNS(s, path)
+				}
 				return holdPath(path), err
 			}
 		}
@@ -59,6 +71,9 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 	if b.Physical == nil {
 		return Path{}, Unsupported
 	}
+	if err := s.contextError(ctx); err != nil {
+		return Path{}, err
+	}
 	physical, err := b.Physical(ctx)
 	physical, err = checkedPath(ctx, s, physical, err)
 	if err != nil {
@@ -68,14 +83,22 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 	var path Path
 	switch p.Kind {
 	case PhysicalDirect:
-		path, err = p.direct(ctx, s, physical)
+		path = physical
+		path.Release = nil
+		path, err = p.pathDNS(s, path, true)
 	case ExternalProxy:
 		path, err = p.proxy(ctx, s, physical)
 	case Server:
 		path, err = b.server(ctx, s, p, physical)
+		if err == nil {
+			path = p.serverDNS(s, path)
+		}
 	}
 	if err != nil {
 		release(physical)
+		if canceled := s.contextError(ctx); canceled != nil {
+			return Path{}, canceled
+		}
 		return Path{}, err
 	}
 	endPath := path.Release
@@ -120,10 +143,9 @@ func holdPath(path Path) Path {
 }
 
 func checkedPath(ctx context.Context, s *Session, path Path, err error) (Path, error) {
-	switch {
-	case s.ctx.Err() != nil || ctx.Err() != nil:
-		err = Stale
-	case err == nil && (path.ID == "" || path.Dial == nil):
+	if canceled := s.contextError(ctx); canceled != nil {
+		err = canceled
+	} else if err == nil && (path.ID == "" || path.Dial == nil) {
 		err = Unsupported
 	}
 	if err != nil {
@@ -139,9 +161,7 @@ func release(path Path) {
 	}
 }
 
-func (p Policy) direct(ctx context.Context, s *Session, physical Path) (Path, error) {
-	path := physical
-	path.Release = nil
+func (p Policy) pathDNS(s *Session, path Path, allowLocalLiteral bool) (Path, error) {
 	if p.DNS == nil {
 		return path, nil
 	}
@@ -150,14 +170,58 @@ func (p Policy) direct(ctx context.Context, s *Session, physical Path) (Path, er
 		return Path{}, NoEligibleRoute
 	}
 	host, port, _ := splitAddress(resolver.Address)
-	if _, err := netip.ParseAddr(host); err != nil {
-		endpoint, err := s.Resolve(ctx, physical, Scope{Owner: p.Scope, AllowLocal: true}, host, AnyFamily)
-		if err != nil {
-			return Path{}, err
-		}
-		resolver.Address = netip.AddrPortFrom(endpoint.Addresses[0], port).String()
+	if _, err := netip.ParseAddr(host); err == nil {
+		return withDNS(path, resolver, allowLocalLiteral)
 	}
-	return withDNS(path, resolver, true)
+	carrier := path
+	path.ResolverID = resolverKey(resolver, false) + "|via|" + carrier.ResolverID
+	path.Lookup = func(ctx context.Context, name string, family Family) (Answers, error) {
+		endpoint, err := s.Resolve(ctx, carrier, Scope{Owner: p.Scope}, host, AnyFamily)
+		if err != nil {
+			return Answers{}, err
+		}
+		var last error
+		for i, ip := range endpoint.Addresses {
+			checked := resolver
+			checked.Address = netip.AddrPortFrom(ip, port).String()
+			lookup, err := checked.Resolver(carrier.Dial, false)
+			if err != nil {
+				return Answers{}, err
+			}
+			attempt, cancel := ctx, func() {}
+			if remaining := len(endpoint.Addresses) - i; remaining > 1 {
+				budget := lookupTimeout
+				if deadline, ok := ctx.Deadline(); ok {
+					budget = time.Until(deadline)
+				}
+				attempt, cancel = context.WithTimeout(ctx, budget/time.Duration(remaining))
+			}
+			answer, err := lookup(attempt, name, family)
+			if cause := context.Cause(attempt); cause != nil {
+				err = Reason(cause)
+			}
+			cancel()
+			if err == nil || !retryDial(err) {
+				return answer, err
+			}
+			last = preferredError(last, err)
+			if err := s.contextError(ctx); err != nil {
+				return Answers{}, err
+			}
+		}
+		return Answers{}, last
+	}
+	return path, nil
+}
+
+func (p Policy) serverDNS(s *Session, path Path) Path {
+	configured, err := p.pathDNS(s, path, false)
+	if err == nil {
+		return configured
+	}
+	path.Lookup = func(context.Context, string, Family) (Answers, error) { return Answers{}, err }
+	path.ResolverID = resolverKey(*p.DNS, false)
+	return path
 }
 
 func withDNS(path Path, dns DNS, local bool) (Path, error) {
@@ -165,9 +229,13 @@ func withDNS(path Path, dns DNS, local bool) (Path, error) {
 	if err != nil {
 		return Path{}, err
 	}
-	path.ResolverID = dns.Transport + "|" + dns.Address + "|" + dns.TLSName + "|" + dns.Path + "|" + strconv.FormatBool(local)
+	path.ResolverID = resolverKey(dns, local)
 	path.Lookup = lookup
 	return path, nil
+}
+
+func resolverKey(dns DNS, local bool) string {
+	return dns.Transport + "|" + dns.Address + "|" + dns.TLSName + "|" + dns.Path + "|" + strconv.FormatBool(local)
 }
 
 func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path) (Path, error) {
@@ -191,14 +259,14 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 			if (err == nil) != literalFirst {
 				continue
 			}
-			endpoint, err := p.resolveAnchor(ctx, s, physical, candidate, host, false)
+			endpoint, err := p.ResolveFirstHop(ctx, s, physical, candidate, host)
 			if err == nil {
-				path, openErr := b.Server(ctx, s, Scope{Owner: p.Scope}, candidate, physical, endpoint)
+				path, openErr := b.Server(ctx, s, p, candidate, physical, endpoint)
 				path, err = checkedPath(ctx, s, path, openErr)
 				if err == nil {
 					s.mu.Lock()
 					if s.ctx.Err() == nil {
-						s.proven[physical.ID] = true
+						s.proven[physical.ID] = anchorOf(candidate, host)
 					}
 					s.mu.Unlock()
 					return path, nil
@@ -218,10 +286,15 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 	return Path{}, last
 }
 
+// ResolveFirstHop resolves a server's physical entry with the policy's bootstrap rule.
+func (p Policy) ResolveFirstHop(ctx context.Context, s *Session, physical Path, candidate Candidate, host string) (Endpoint, error) {
+	return p.resolveAnchor(ctx, s, physical, candidate, host, false)
+}
+
 func (p Policy) resolveAnchor(ctx context.Context, s *Session, physical Path, c Candidate, host string, local bool) (Endpoint, error) {
 	path := physical
 	if _, err := netip.ParseAddr(host); err != nil {
-		resolver, err := p.bootstrap(c)
+		resolver, err := p.BootstrapResolver(c)
 		if err != nil {
 			return Endpoint{}, err
 		}
@@ -234,7 +307,9 @@ func (p Policy) resolveAnchor(ctx context.Context, s *Session, physical Path, c 
 			return Endpoint{}, NoEligibleRoute
 		}
 	}
-	path.bootstrap = p.Kind == Server
+	if p.Kind == Server {
+		path.bootstrap = anchorOf(c, host)
+	}
 	endpoint, err := s.Resolve(ctx, path, Scope{Owner: p.Scope, AllowLocal: local}, host, AnyFamily)
 	if errors.Is(err, Destination) {
 		err = BootstrapRefused

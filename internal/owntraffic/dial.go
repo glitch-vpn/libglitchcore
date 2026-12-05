@@ -41,15 +41,15 @@ func (s *Session) Dial(ctx context.Context, path Path, scope Scope, network, add
 			return nil, err
 		}
 		for _, ip := range endpoint.Addresses {
-			if ctx.Err() != nil || s.ctx.Err() != nil {
-				return nil, Stale
+			if err := s.contextError(ctx); err != nil {
+				return nil, err
 			}
 			conn, err := path.Dial(ctx, network, netip.AddrPortFrom(ip, port).String())
-			if ctx.Err() != nil || s.ctx.Err() != nil {
+			if canceled := s.contextError(ctx); canceled != nil {
 				if conn != nil {
 					conn.Close()
 				}
-				return nil, Stale
+				return nil, canceled
 			}
 			if err == nil && conn != nil {
 				closeOnCancel := context.AfterFunc(ctx, func() { conn.Close() })
@@ -63,10 +63,10 @@ func (s *Session) Dial(ctx context.Context, path Path, scope Scope, network, add
 			if conn != nil {
 				conn.Close()
 			}
-			last = Reason(err)
 			if !retryDial(err) {
-				return nil, last
+				return nil, Reason(err)
 			}
+			last = preferredError(last, Reason(err))
 		}
 		if len(endpoint.refs) == 0 || round != 0 {
 			break
@@ -77,7 +77,7 @@ func (s *Session) Dial(ctx context.Context, path Path, scope Scope, network, add
 }
 
 func retryDial(err error) bool {
-	if errors.Is(err, Destination) || errors.Is(err, Unavailable) {
+	if Reason(err) == Unavailable || errors.Is(err, Destination) {
 		return true
 	}
 	var transport *net.OpError

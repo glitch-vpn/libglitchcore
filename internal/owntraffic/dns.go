@@ -165,7 +165,10 @@ func (d DNS) https(ctx context.Context, dial Dial, config *tls.Config, target st
 		return nil, Destination
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, dns.MaxMsgSize+1))
-	if err != nil || len(body) > dns.MaxMsgSize {
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > dns.MaxMsgSize {
 		return nil, Destination
 	}
 	answer := new(dns.Msg)

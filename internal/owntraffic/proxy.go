@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
@@ -13,12 +14,13 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 )
+
+const proxyDialTimeout = 4 * time.Second
 
 func (p Policy) proxy(ctx context.Context, s *Session, physical Path) (Path, error) {
 	proxy, err := proxylink.Parse(p.Proxy)
@@ -38,9 +40,6 @@ func (p Policy) proxy(ctx context.Context, s *Session, physical Path) (Path, err
 	}
 	hash := sha256.Sum256([]byte(p.Proxy))
 	path := Path{ID: physical.ID + "/proxy/" + hex.EncodeToString(hash[:])}
-	for _, ip := range anchor.Addresses {
-		path.ID += "/" + ip.String()
-	}
 	path.Dial = func(ctx context.Context, _, target string) (net.Conn, error) {
 		address, err := netip.ParseAddrPort(target)
 		if err != nil {
@@ -52,49 +51,19 @@ func (p Policy) proxy(ctx context.Context, s *Session, physical Path) (Path, err
 			if err != nil {
 				return nil, err
 			}
-			if !slices.Equal(refreshed.Addresses, addresses) {
-				return nil, Stale
-			}
 			addresses = refreshed.Addresses
 		}
-		dialCtx, cancel := context.WithCancel(ctx)
-		timer := time.AfterFunc(4*time.Second, cancel)
-		connected := false
-		defer func() {
-			timer.Stop()
-			if !connected {
-				cancel()
-			}
-		}()
 		var last error
 		for _, ip := range addresses {
-			if ctx.Err() != nil || s.ctx.Err() != nil {
-				return nil, Stale
+			if err := s.contextError(ctx); err != nil {
+				return nil, err
 			}
-			if dialCtx.Err() != nil {
-				return nil, Unavailable
+			carrier := netip.AddrPortFrom(ip, uint16(proxy.Port))
+			conn, err := dialProxyIP(ctx, physical.Dial, proxy, config, carrier, address, proxyDialTimeout)
+			if err == nil || !retryDial(err) {
+				return conn, err
 			}
-			raw, err := physical.Dial(dialCtx, "tcp", netip.AddrPortFrom(ip, uint16(proxy.Port)).String())
-			if err == nil {
-				conn, err := connectProxy(dialCtx, raw, proxy, config, address)
-				if err != nil {
-					return nil, err
-				}
-				if !timer.Stop() {
-					conn.Close()
-					return nil, Unavailable
-				}
-				connected = true
-				return &sessionConn{Conn: conn, ctx: dialCtx, end: cancel}, nil
-			}
-			if dialCtx.Err() != nil && ctx.Err() == nil {
-				return nil, Unavailable
-			}
-			switch Reason(err) {
-			case Offline, Stale, Identity, AddressRejected:
-				return nil, Reason(err)
-			}
-			last = Unavailable
+			last = preferredError(last, err)
 		}
 		return nil, last
 	}
@@ -102,6 +71,31 @@ func (p Policy) proxy(ctx context.Context, s *Session, physical Path) (Path, err
 		return withDNS(path, *p.DNS, false)
 	}
 	return path, nil
+}
+
+func dialProxyIP(ctx context.Context, dial Dial, proxy proxylink.Link, config *tls.Config, carrier, target netip.AddrPort, timeout time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(timeout, func() { cancel(context.DeadlineExceeded) })
+	conn, err := dial(ctx, "tcp", carrier.String())
+	if err == nil {
+		conn, err = connectProxy(ctx, conn, proxy, config, target)
+	} else if Reason(err) == Destination {
+		err = Unavailable
+	}
+	if !timer.Stop() {
+		cancel(context.DeadlineExceeded)
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	}
+	if err != nil {
+		cancel(nil)
+		if conn != nil {
+			conn.Close()
+		}
+		return nil, Reason(err)
+	}
+	return &sessionConn{Conn: conn, ctx: ctx, end: func() { cancel(nil) }}, nil
 }
 
 func proxyTLS(proxy proxylink.Link) (*tls.Config, error) {
@@ -121,9 +115,20 @@ func proxyTLS(proxy proxylink.Link) (*tls.Config, error) {
 		if err != nil || len(pin) != sha256.Size {
 			return nil, InvalidPolicy
 		}
+		// The pinned leaf supplies the trust anchor. Keep hostname and validity checks.
+		config.InsecureSkipVerify = true
 		config.VerifyConnection = func(state tls.ConnectionState) error {
-			hash := sha256.Sum256(state.PeerCertificates[0].Raw)
+			if len(state.PeerCertificates) == 0 {
+				return Identity
+			}
+			cert := state.PeerCertificates[0]
+			hash := sha256.Sum256(cert.Raw)
 			if !bytes.Equal(pin, hash[:]) {
+				return Identity
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(cert)
+			if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: config.ServerName}); err != nil {
 				return Identity
 			}
 			return nil
@@ -192,7 +197,7 @@ func socksConnect(conn net.Conn, proxy proxylink.Link, target netip.AddrPort) er
 		return Unavailable
 	}
 	if _, err := io.ReadFull(conn, reply[:]); err != nil || reply[0] != 5 || reply[2] != 0 {
-		return Destination
+		return Unavailable
 	}
 	if reply[1] != 0 {
 		if reply[1] == 7 || reply[1] == 8 {
@@ -233,7 +238,7 @@ func httpConnect(conn net.Conn, proxy proxylink.Link, target string) (net.Conn, 
 	reader := bufio.NewReader(io.LimitReader(conn, 16<<10))
 	response, err := http.ReadResponse(reader, req)
 	if err != nil {
-		return nil, Destination
+		return nil, Unavailable
 	}
 	if response.StatusCode == http.StatusProxyAuthRequired {
 		return nil, Unavailable

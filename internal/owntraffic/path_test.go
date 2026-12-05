@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,7 +29,7 @@ func TestAutoSkipsLiteralDNSAndTriesTheNextUnresolvedName(t *testing.T) {
 					return Answers{}, Destination
 				}}, nil
 		},
-		Server: func(_ context.Context, _ *Session, _ Scope, c Candidate, previous Path, endpoint Endpoint) (Path, error) {
+		Server: func(_ context.Context, _ *Session, _ Policy, c Candidate, previous Path, endpoint Endpoint) (Path, error) {
 			attempted = append(attempted, c.Link)
 			if endpoint.Name != c.Link || previous.ID != "physical" {
 				t.Fatalf("candidate identity or its carrier changed: %+v", endpoint)
@@ -67,37 +68,215 @@ func TestMissingOrOfflineRouteDoesNotFallBack(t *testing.T) {
 	}
 }
 
-func TestEstablishedServerGenerationRefusesNewPhysicalNameLookup(t *testing.T) {
+func TestEstablishedServerRefreshesOnlyItsProvenFirstHop(t *testing.T) {
 	session := NewSession()
 	defer session.Close()
 	now := time.Unix(100, 0)
 	session.now = func() time.Time { return now }
 	backend := Backend{
-		CandidateHost: func(Candidate) (string, error) { return "anchor.test", nil },
+		CandidateHost: func(c Candidate) (string, error) { return c.Link, nil },
 		Physical: func(context.Context) (Path, error) {
-			return Path{ID: "physical", Dial: (&net.Dialer{}).DialContext, Lookup: func(_ context.Context, _ string, family Family) (Answers, error) {
-				if now.After(time.Unix(100, 0)) {
-					t.Error("an established generation issued new bootstrap DNS")
+			return Path{ID: "physical", Dial: (&net.Dialer{}).DialContext, Lookup: func(_ context.Context, host string, family Family) (Answers, error) {
+				if host != "anchor.test" {
+					t.Error("an established generation bootstrapped an unrelated name")
 				}
 				if family == IPv4 {
 					return Answers{}, Destination
 				}
-				return Answers{Addresses: []netip.Addr{testIP1}, TTLKnown: true, TTL: time.Second}, nil
+				ip := testIP1
+				if now.After(time.Unix(100, 0)) {
+					ip = testIP2
+				}
+				return Answers{Addresses: []netip.Addr{ip}, TTLKnown: true, TTL: time.Second}, nil
 			}}, nil
 		},
-		Server: func(_ context.Context, _ *Session, _ Scope, _ Candidate, previous Path, _ Endpoint) (Path, error) {
+		Server: func(_ context.Context, _ *Session, _ Policy, _ Candidate, previous Path, endpoint Endpoint) (Path, error) {
+			if now.After(time.Unix(100, 0)) && !slices.Equal(endpoint.Addresses, []netip.Addr{testIP2}) {
+				t.Errorf("expired first hop was reused: %v", endpoint.Addresses)
+			}
 			return Path{ID: "exit", Dial: previous.Dial}, nil
 		},
 	}
 	policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: Server, SystemDNS: true,
-		Candidates: []Candidate{{Engine: "xray", Link: "fixture"}}}
+		Candidates: []Candidate{{Engine: "xray", Link: "anchor.test"}}}
 	path, err := backend.Open(t.Context(), session, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	release(path)
 	now = now.Add(2 * time.Second)
+	path, err = backend.Open(t.Context(), session, policy)
+	if err != nil {
+		t.Fatalf("proven first-hop refresh = %v", err)
+	}
+	release(path)
+	policy.Candidates[0].Link = "unrelated.test"
 	if _, err := backend.Open(t.Context(), session, policy); err != BootstrapRefused {
-		t.Fatalf("expired bootstrap result = %v", err)
+		t.Fatalf("unrelated bootstrap = %v", err)
+	}
+}
+
+func TestLiveSessionDeadlinesReportUnavailable(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	path := Path{ID: "fixture", Dial: (&net.Dialer{}).DialContext}
+	policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: PhysicalDirect}
+	backend := Backend{Physical: func(context.Context) (Path, error) { return path, nil }}
+	if _, err := backend.Open(ctx, session, policy); err != Unavailable {
+		t.Errorf("open deadline = %v", err)
+	}
+	if _, err := session.Resolve(ctx, path, Scope{}, "3000::1", AnyFamily); err != Unavailable {
+		t.Errorf("lookup deadline = %v", err)
+	}
+	if _, err := session.Dial(ctx, path, Scope{}, "tcp", "[3000::1]:443"); err != Unavailable {
+		t.Errorf("dial deadline = %v", err)
+	}
+	path.Lookup = func(context.Context, string, Family) (Answers, error) { return Answers{}, context.DeadlineExceeded }
+	if _, err := session.Resolve(t.Context(), path, Scope{}, "fixture.test", AnyFamily); err != Unavailable {
+		t.Errorf("resolver timeout = %v", err)
+	}
+	session.Close()
+	if _, err := backend.Open(ctx, session, policy); err != Stale {
+		t.Errorf("retired generation = %v", err)
+	}
+}
+
+func TestDNS64CanUseSafeIPv6WhenIPv4IsRefused(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	synthesized := netip.AddrFrom16([16]byte{0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 192, 0, 3, 10})
+	path := Path{ID: "fixture", Lookup: func(_ context.Context, _ string, family Family) (Answers, error) {
+		if family == IPv4 {
+			return Answers{Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
+		}
+		return Answers{Addresses: []netip.Addr{synthesized}}, nil
+	}}
+	endpoint, err := session.Resolve(t.Context(), path, Scope{}, "fixture.test", AnyFamily)
+	if err != nil || !slices.Equal(endpoint.Addresses, []netip.Addr{synthesized}) {
+		t.Fatalf("DNS64 endpoint = %v, %v", endpoint.Addresses, err)
+	}
+}
+
+func TestNamedDirectResolverRejectsLocalAnswersAndRefreshesAllCheckedAddresses(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	now := time.Unix(100, 0)
+	session.now = func() time.Time { return now }
+	addresses := []netip.Addr{netip.MustParseAddr("::1")}
+	var tried []string
+	var blackhole bool
+	physical := Path{ID: "physical", ResolverID: "system",
+		Lookup: func(_ context.Context, name string, family Family) (Answers, error) {
+			if name != "resolver.test" {
+				t.Errorf("physical DNS queried %s", name)
+			}
+			if family == IPv4 {
+				return Answers{}, Destination
+			}
+			return Answers{Addresses: addresses, TTLKnown: true, TTL: time.Second}, nil
+		},
+		Dial: func(ctx context.Context, _, address string) (net.Conn, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			tried = append(tried, address)
+			if blackhole && address == "[3000::1]:853" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nil, Unavailable
+		}}
+	policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: PhysicalDirect,
+		DNS: &DNS{Transport: "dot", Address: "resolver.test:853", TLSName: "resolver.test"}}
+	path, err := (Backend{Physical: func(context.Context) (Path, error) { return physical, nil }}).Open(t.Context(), session, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(path)
+	if _, err := path.Lookup(t.Context(), "origin.test", IPv6); err != AddressRejected || len(tried) != 0 {
+		t.Fatalf("local named resolver dispatched a dial: %v, %v", tried, err)
+	}
+	now = now.Add(time.Second)
+	addresses = []netip.Addr{testIP1, testIP2}
+	if _, err := path.Lookup(t.Context(), "origin.test", IPv6); err != Unavailable ||
+		!slices.Equal(tried, []string{"[3000::1]:853", "[3000::2]:853"}) {
+		t.Fatalf("failed to try both checked resolver IPs: %v, %v", tried, err)
+	}
+	now = now.Add(time.Second)
+	addresses = []netip.Addr{testIP2}
+	if _, err := path.Lookup(t.Context(), "other-origin.test", IPv6); err != Unavailable || len(tried) != 3 || tried[2] != "[3000::2]:853" {
+		t.Fatalf("resolver TTL did not refresh: %v, %v", tried, err)
+	}
+	now = now.Add(time.Second)
+	addresses, blackhole = []netip.Addr{testIP1, testIP2}, true
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	if _, err := path.Lookup(ctx, "origin.test", IPv6); err != Unavailable ||
+		!slices.Equal(tried[3:], []string{"[3000::1]:853", "[3000::2]:853"}) {
+		t.Fatalf("first resolver consumed the entire lookup budget: %v, %v", tried, err)
+	}
+}
+
+func TestServerPolicyDNSUsesTheSelectedServerPath(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		session := NewSession()
+		policy := Policy{Version: Version, Revision: 4, Scope: "owner", Kind: Server,
+			DNS:        &DNS{Transport: "doh", Address: "[3000::2]:443", TLSName: "resolver.test"},
+			Candidates: []Candidate{{Engine: "xray", Link: "fixture"}}}
+		var queried bool
+		server := Path{ID: "selected", Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			queried = address == "[3000::2]:443"
+			return nil, Unavailable
+		}}
+		backend := Backend{
+			ActiveServer:  func(context.Context, Policy) (Path, bool) { return server, active },
+			CandidateHost: func(Candidate) (string, error) { return "3000::1", nil },
+			Physical: func(context.Context) (Path, error) {
+				return Path{ID: "physical", Dial: func(context.Context, string, string) (net.Conn, error) {
+					t.Error("routed DNS took the physical path")
+					return nil, Unavailable
+				}}, nil
+			},
+			Server: func(_ context.Context, _ *Session, got Policy, _ Candidate, _ Path, _ Endpoint) (Path, error) {
+				if got.DNS == nil || *got.DNS != *policy.DNS || got.Revision != policy.Revision {
+					t.Errorf("adapter missed DNS policy or revision: %+v", got)
+				}
+				return server, nil
+			},
+		}
+		path, err := backend.Open(t.Context(), session, policy)
+		if err != nil || path.Lookup == nil || path.ResolverID == "" {
+			t.Fatalf("server DNS unbound: %v, %v", path.ResolverID, err)
+		}
+		if _, err := path.Lookup(t.Context(), "origin.test", IPv6); err != Unavailable || !queried {
+			t.Fatalf("routed DNS = %v, queried = %t", err, queried)
+		}
+		release(path)
+		session.Close()
+	}
+}
+
+func TestFailedUserBootstrapDoesNotTrySubscriptionOrSystemDNS(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	var queries atomic.Int32
+	physical := Path{ID: "physical",
+		Lookup: func(context.Context, string, Family) (Answers, error) {
+			t.Error("failed user DNS fell back to System")
+			return Answers{}, Destination
+		},
+		Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			if address != "127.0.0.1:853" {
+				t.Errorf("failed user DNS fell back to %s", address)
+			}
+			queries.Add(1)
+			return nil, context.DeadlineExceeded
+		}}
+	policy := Policy{Kind: Server, Scope: "owner", DNS: &DNS{Transport: "dot", Address: "127.0.0.1:853", TLSName: "user.test"}}
+	candidate := Candidate{Engine: "xray", Link: "fixture", BootstrapDNS: &DNS{Transport: "doh", Address: "[3000::1]:443", TLSName: "subscription.test"}}
+	if _, err := policy.ResolveFirstHop(t.Context(), session, physical, candidate, "anchor.test"); err != Unavailable || queries.Load() != 2 {
+		t.Fatalf("bootstrap timeout = %v, attempts = %d", err, queries.Load())
 	}
 }

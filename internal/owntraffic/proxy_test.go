@@ -1,13 +1,17 @@
 package owntraffic
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,8 +55,12 @@ func TestHTTPProxiesReceiveTheCheckedNumericAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			if encrypted {
-				cfg.RootCAs = x509.NewCertPool()
-				cfg.RootCAs.AddCert(proxy.Certificate())
+				pin := sha256.Sum256(proxy.Certificate().Raw)
+				link.Pin = hex.EncodeToString(pin[:])
+				cfg, err = proxyTLS(link)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
@@ -72,6 +80,126 @@ func TestHTTPProxiesReceiveTheCheckedNumericAuthority(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHTTPSProxyRejectsTheWrongPinAndName(t *testing.T) {
+	proxy := httptest.NewTLSServer(http.NotFoundHandler())
+	defer proxy.Close()
+	hash := sha256.Sum256(proxy.Certificate().Raw)
+	for _, link := range []proxylink.Link{
+		{Protocol: proxylink.HTTP, TLS: true, Host: "proxy.example.com", Pin: hex.EncodeToString(make([]byte, 32))},
+		{Protocol: proxylink.HTTP, TLS: true, Host: "wrong.test", Pin: hex.EncodeToString(hash[:])},
+	} {
+		cfg, err := proxyTLS(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Establish a trusted chain so the test requires the pin or expected name to reject it.
+		cfg.RootCAs = x509.NewCertPool()
+		cfg.RootCAs.AddCert(proxy.Certificate())
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", proxy.Listener.Addr().String())
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		_, err = connectProxy(ctx, raw, link, cfg, netip.AddrPortFrom(testIP2, 443))
+		cancel()
+		if err != Identity {
+			t.Fatalf("invalid proxy identity = %v", err)
+		}
+	}
+}
+
+func TestProxyHandshakeFailureTriesTheNextCheckedAddress(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	var tried []string
+	physical := Path{ID: "physical",
+		Lookup: func(_ context.Context, _ string, family Family) (Answers, error) {
+			if family == IPv4 {
+				return Answers{}, Destination
+			}
+			return Answers{Addresses: []netip.Addr{testIP1, testIP2}}, nil
+		},
+		Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			tried = append(tried, address)
+			client, server := net.Pipe()
+			if address == "[3000::1]:8080" {
+				server.Close()
+				return client, nil
+			}
+			go func() {
+				defer server.Close()
+				_, _ = http.ReadRequest(bufio.NewReader(server))
+				_, _ = io.WriteString(server, "HTTP/1.1 200 Connection Established\r\n\r\n")
+			}()
+			return client, nil
+		}}
+	policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: ExternalProxy, SystemDNS: true, Proxy: "http://proxy.test:8080"}
+	path, err := (Backend{Physical: func(context.Context) (Path, error) { return physical, nil }}).Open(t.Context(), session, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(path)
+	conn, err := path.Dial(t.Context(), "tcp", "[3000::2]:443")
+	if err != nil || !slices.Equal(tried, []string{"[3000::1]:8080", "[3000::2]:8080"}) {
+		t.Fatalf("proxy attempts = %v, error = %v", tried, err)
+	}
+	conn.Close()
+}
+
+func TestProxyHandshakeTimeoutIsAnUnavailablePath(t *testing.T) {
+	carrier := netip.AddrPortFrom(testIP1, 8080)
+	target := netip.AddrPortFrom(testIP2, 443)
+	dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_, _ = http.ReadRequest(bufio.NewReader(server))
+			_, _ = io.Copy(io.Discard, server)
+		}()
+		return client, nil
+	}
+	if _, err := dialProxyIP(t.Context(), dial, proxylink.Link{Protocol: proxylink.HTTP}, nil, carrier, target, 20*time.Millisecond); err != Unavailable {
+		t.Fatalf("unanswered CONNECT = %v", err)
+	}
+}
+
+func TestProxyRefreshUsesNewAddressesUnderTheSamePathID(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	now := time.Unix(100, 0)
+	session.now = func() time.Time { return now }
+	ip := testIP1
+	var dialed string
+	physical := Path{ID: "physical",
+		Lookup: func(_ context.Context, _ string, family Family) (Answers, error) {
+			if family == IPv4 {
+				return Answers{}, Destination
+			}
+			return Answers{Addresses: []netip.Addr{ip}, TTLKnown: true, TTL: time.Second}, nil
+		},
+		Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed = address
+			return nil, Unavailable
+		}}
+	policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: ExternalProxy, SystemDNS: true, Proxy: "http://proxy.test:8080"}
+	backend := Backend{Physical: func(context.Context) (Path, error) { return physical, nil }}
+	path, err := backend.Open(t.Context(), session, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(path)
+	now, ip = now.Add(time.Second), testIP2
+	if _, err := path.Dial(t.Context(), "tcp", "[3000::1]:443"); err != Unavailable || dialed != "[3000::2]:8080" {
+		t.Fatalf("proxy refresh dial = %s, %v", dialed, err)
+	}
+	refreshed, err := backend.Open(t.Context(), session, policy)
+	if err != nil || refreshed.ID != path.ID {
+		t.Fatalf("proxy address changed path ID: %v", err)
+	}
+	release(refreshed)
 }
 
 func TestSOCKSProxyReceivesNumericAddressType(t *testing.T) {

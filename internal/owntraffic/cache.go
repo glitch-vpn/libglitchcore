@@ -44,7 +44,7 @@ type Path struct {
 	Dial       Dial
 	Release    func()
 	hold       func() (func(), bool)
-	bootstrap  bool
+	bootstrap  firstHop
 }
 
 type Scope struct {
@@ -65,7 +65,7 @@ type cacheKey struct {
 	path, resolver, name string
 	scope                Scope
 	family               Family
-	bootstrap            bool
+	bootstrap            firstHop
 }
 
 type lookupRef struct {
@@ -88,17 +88,27 @@ type Session struct {
 	now          func() time.Time
 	mu           sync.Mutex
 	entries      map[cacheKey]*cacheEntry
-	proven       map[string]bool
+	proven       map[string]firstHop
 	selectServer chan struct{}
 }
 
 func NewSession() *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{ctx: ctx, cancel: cancel, now: time.Now, entries: make(map[cacheKey]*cacheEntry),
-		proven: make(map[string]bool), selectServer: make(chan struct{}, 1)}
+		proven: make(map[string]firstHop), selectServer: make(chan struct{}, 1)}
 }
 
 func (s *Session) Context() context.Context { return s.ctx }
+
+func (s *Session) contextError(ctx context.Context) error {
+	if s.ctx.Err() != nil {
+		return Stale
+	}
+	if err := context.Cause(ctx); err != nil {
+		return Reason(err)
+	}
+	return nil
+}
 
 func (s *Session) Close() {
 	s.cancel()
@@ -109,8 +119,8 @@ func (s *Session) Close() {
 }
 
 func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host string, family Family) (Endpoint, error) {
-	if s.ctx.Err() != nil || ctx.Err() != nil {
-		return Endpoint{}, Stale
+	if err := s.contextError(ctx); err != nil {
+		return Endpoint{}, err
 	}
 	if family != AnyFamily && family != IPv4 && family != IPv6 {
 		return Endpoint{}, InvalidPolicy
@@ -153,11 +163,11 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 	key.family = IPv4
 	ip4, ref4, err4 := s.cached(ctx, key, path)
 	r6 := <-v6
-	if ctx.Err() != nil || s.ctx.Err() != nil {
-		return Endpoint{}, Stale
+	if err := s.contextError(ctx); err != nil {
+		return Endpoint{}, err
 	}
 	for _, err := range []error{err4, r6.err} {
-		if errors.Is(err, AddressRejected) || errors.Is(err, Identity) {
+		if errors.Is(err, Identity) {
 			return Endpoint{}, err
 		}
 	}
@@ -191,13 +201,13 @@ func sameHost(a, b string) bool {
 
 func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.Addr, lookupRef, error) {
 	s.mu.Lock()
-	if s.ctx.Err() != nil || ctx.Err() != nil {
+	if err := s.contextError(ctx); err != nil {
 		s.mu.Unlock()
-		return nil, lookupRef{}, Stale
+		return nil, lookupRef{}, err
 	}
 	entry := s.entries[key]
 	if entry == nil || (!entry.expires.IsZero() && !s.now().Before(entry.expires)) {
-		if key.bootstrap && s.proven[key.path] {
+		if anchor, proven := s.proven[key.path]; key.bootstrap != (firstHop{}) && proven && anchor != key.bootstrap {
 			s.mu.Unlock()
 			return nil, lookupRef{}, BootstrapRefused
 		}
@@ -233,12 +243,12 @@ func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry.waiters--
-	if ctx.Err() != nil || s.ctx.Err() != nil {
+	if err := s.contextError(ctx); err != nil {
 		if entry.waiters == 0 && entry.expires.IsZero() && s.entries[key] == entry {
 			delete(s.entries, key)
 			entry.cancel()
 		}
-		return nil, lookupRef{}, Stale
+		return nil, lookupRef{}, err
 	}
 	return slices.Clone(entry.ips), lookupRef{key, entry}, entry.err
 }
@@ -326,15 +336,20 @@ var forbidden = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("3ffe::/16"),
 	netip.MustParsePrefix("3fff::/20"),
-	netip.MustParsePrefix("fc00::/18"),
+	netip.MustParsePrefix("fc00::/18"), // Engine fake-IP range.
 }
 
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
+var nat64IPv6 = netip.MustParsePrefix("64:ff9b::/96")
 
 func allowedAddress(ip netip.Addr, local bool) bool {
 	ip = ip.Unmap()
 	if ip.Zone() != "" {
 		return false
+	}
+	if nat64IPv6.Contains(ip) {
+		embedded := ip.As16()
+		return allowedAddress(netip.AddrFrom4([4]byte(embedded[12:])), false)
 	}
 	for _, prefix := range forbidden {
 		if prefix.Contains(ip) {
@@ -348,7 +363,7 @@ func allowedAddress(ip netip.Addr, local bool) bool {
 }
 
 func preferredError(err, other error) error {
-	if err == nil || Reason(err) == Destination {
+	if err == nil || other != nil && (Reason(err) == Destination || Reason(other) == Unavailable) {
 		return other
 	}
 	return err
