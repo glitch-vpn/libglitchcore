@@ -57,6 +57,56 @@ func TestOwnTrafficUnauthenticatedClientCannotKeepLeaseAlive(t *testing.T) {
 	}
 }
 
+func TestOwnTrafficBoundsConcurrentClients(t *testing.T) {
+	info, err := startRelay(t.Context(), &pinger.Dialer{
+		Engine: "fixture",
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("client dialed before CONNECT")
+			return nil, owntraffic.InvalidPolicy
+		},
+		Release: func() {},
+	}, Request{}, func(owntraffic.Failure) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(info.ID)
+	link := &fakeLink{info: info}
+	for range maxManagedClients {
+		link.loggedIn(t)
+	}
+	extra := link.rawClient(t)
+	_, _ = extra.Write([]byte{5, 1, 2})
+	if n, err := extra.Read(make([]byte, 2)); n != 0 || err == nil {
+		t.Fatal("relay accepted a client above its connection cap")
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("relay left an excess client waiting")
+	}
+}
+
+func TestOwnTrafficRelayDialCapReportsUnavailable(t *testing.T) {
+	observed := make(chan owntraffic.Failure, 1)
+	info, err := startRelay(t.Context(), &pinger.Dialer{
+		Engine: "fixture",
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, owntraffic.Stale
+		},
+		Release: func() {},
+	}, Request{TimeoutMs: 20}, func(reason owntraffic.Failure) { observed <- reason })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(info.ID)
+	client := (&fakeLink{info: info}).loggedIn(t)
+	_, _ = client.Write([]byte{5, 1, 0, 1, 127, 0, 0, 1, 1, 187})
+	if got := readN(t, client, 10); got[1] != 0x81 {
+		t.Fatalf("dial cap wire reply = %x", got[1])
+	}
+	if reason := <-observed; reason != owntraffic.Unavailable {
+		t.Fatalf("dial cap observed %v", reason)
+	}
+}
+
 // openFake starts a relay whose outbound dial runs dial, and closes it with the test.
 func openFake(t *testing.T, req Request, dial func(ctx context.Context, addr string) (net.Conn, error)) *fakeLink {
 	t.Helper()

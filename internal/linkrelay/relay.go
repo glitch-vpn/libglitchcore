@@ -387,25 +387,25 @@ func (r *relay) handle(client net.Conn) {
 // stays bound to the context its dial was given (xray ends it with that
 // context), so the context outlives the dial and ends with the connection.
 func (r *relay) dialWithin(target string) (net.Conn, error) {
-	connCtx, cancel := context.WithCancel(r.ctx)
-	var timedOut atomic.Bool
+	connCtx, cancel := context.WithCancelCause(r.ctx)
 	timer := time.AfterFunc(r.dialTimeout, func() {
-		timedOut.Store(true)
-		cancel()
+		cancel(context.DeadlineExceeded)
 	})
 	conn, err := r.dialer.Dial(connCtx, "tcp", target)
-	timer.Stop()
-	if timedOut.Load() {
+	if !timer.Stop() {
+		cancel(context.DeadlineExceeded)
+	}
+	if cause := context.Cause(connCtx); cause != nil {
+		err = cause
+	}
+	if err != nil {
+		cancel(nil)
 		if conn != nil {
 			_ = conn.Close()
 		}
-		return nil, context.DeadlineExceeded
-	}
-	if err != nil {
-		cancel()
 		return nil, err
 	}
-	return &dialScopedConn{Conn: conn, endDial: cancel}, nil
+	return &dialScopedConn{Conn: conn, endDial: func() { cancel(nil) }}, nil
 }
 
 // dialScopedConn ends the context its dial was given when it closes.
