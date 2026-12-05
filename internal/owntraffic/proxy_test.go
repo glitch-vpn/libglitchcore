@@ -229,6 +229,35 @@ func TestSOCKSProxyReceivesNumericAddressType(t *testing.T) {
 	}
 }
 
+func TestSOCKSProxyEOFBeforeConnectReplyReportsUnavailable(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+	gotConnect := make(chan struct{})
+	go func() {
+		defer server.Close()
+		request := make([]byte, 22)
+		if _, err := io.ReadFull(server, request[:3]); err != nil {
+			return
+		}
+		if _, err := server.Write([]byte{5, 0}); err != nil {
+			return
+		}
+		if _, err := io.ReadFull(server, request); err == nil {
+			close(gotConnect)
+		}
+	}()
+	if err := socksConnect(client, proxylink.Link{Protocol: proxylink.Socks}, netip.AddrPortFrom(testIP2, 443)); err != Unavailable {
+		t.Fatalf("proxy closed before replying to CONNECT: %v", err)
+	}
+	select {
+	case <-gotConnect:
+	default:
+		t.Fatal("fixture closed before the client sent CONNECT")
+	}
+}
+
 func TestExternalProxyPolicyUsesInjectedPhysicalCarrier(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodConnect || req.Host != "[3000::2]:443" {

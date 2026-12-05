@@ -1,6 +1,7 @@
 package owntraffic
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -114,5 +115,44 @@ func TestDNSChecksTheQuestionAndFollowsOnlyItsAliases(t *testing.T) {
 	answer.Question[0].Name = "forged.test."
 	if _, err := checkedDNSAnswer(query, answer); err != AddressRejected {
 		t.Fatalf("forged question = %v", err)
+	}
+}
+
+func TestDoHBodyReadTimeoutReportsUnavailable(t *testing.T) {
+	fixture := httptest.NewTLSServer(http.NotFoundHandler())
+	defer fixture.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(fixture.Certificate())
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		client, remote := net.Pipe()
+		go func() {
+			defer remote.Close()
+			secured := tls.Server(remote, fixture.TLS)
+			request, err := http.ReadRequest(bufio.NewReader(secured))
+			if err != nil {
+				return
+			}
+			if _, err := io.Copy(io.Discard, request.Body); err != nil {
+				return
+			}
+			const partial = "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: 16\r\n\r\nx"
+			if _, err := io.WriteString(secured, partial); err != nil {
+				return
+			}
+			// net.Pipe has delivered the TLS record containing the headers and partial body.
+			_ = client.SetReadDeadline(time.Now())
+			<-ctx.Done()
+		}()
+		return client, nil
+	}
+	resolver := DNS{Transport: "doh", Address: "127.0.0.1:443", TLSName: "resolver.example.com"}
+	query, err := resolver.resolver(dial, true, &tls.Config{RootCAs: pool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := query(ctx, "origin.test", IPv6); err != Unavailable || ctx.Err() != nil {
+		t.Fatalf("body read timeout = %v, lookup context = %v", err, ctx.Err())
 	}
 }
