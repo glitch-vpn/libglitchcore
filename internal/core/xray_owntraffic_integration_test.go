@@ -37,6 +37,7 @@ import (
 )
 
 func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	const response = "through both hops"
 
@@ -137,6 +138,7 @@ func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing
 }
 
 func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
 	const method = "chacha20-ietf-poly1305"
 	const password = "chain-udp-fixture-password"
 
@@ -248,6 +250,7 @@ func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
 }
 
 func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	goodLink := fmt.Sprintf("vmess://%s@good.test:%d", id, port)
@@ -339,6 +342,7 @@ func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T)
 }
 
 func TestXrayManagedSocks5UDPAcceptsRelayAddress(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
 	udpEcho, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -514,6 +518,7 @@ func (c *trackedCloseConn) Close() error {
 }
 
 func TestXrayManagedFailedHandshakeClosesSocketsImmediatelyAcrossTransports(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	wrongPin := strings.Repeat("0", 64)
 	cert, key := testSelfSignedCertPEM(t, "entry.test")

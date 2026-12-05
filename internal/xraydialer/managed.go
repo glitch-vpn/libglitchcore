@@ -52,11 +52,41 @@ func OpenManagedSocketCount() int {
 	return total
 }
 
+var (
+	managedDialerMu      sync.Mutex
+	managedDialerPerm    bool
+	managedDialerTestRef int
+)
+
 // EnableManagedSockets must run during initialization, before xray can dial.
 var EnableManagedSockets = sync.OnceFunc(func() {
+	managedDialerMu.Lock()
+	managedDialerPerm = true
 	internet.UseAlternativeSystemDialer(&managedSystemDialer{})
 	managedSocketsEnabled.Store(true)
+	managedDialerMu.Unlock()
 })
+
+// EnableManagedSocketsForTest installs the managed system dialer for the
+// duration of a test and restores xray's default dialer when the cleanup runs.
+func EnableManagedSocketsForTest() func() {
+	managedDialerMu.Lock()
+	if !managedDialerPerm && managedDialerTestRef == 0 {
+		internet.UseAlternativeSystemDialer(&managedSystemDialer{})
+		managedSocketsEnabled.Store(true)
+	}
+	managedDialerTestRef++
+	managedDialerMu.Unlock()
+	return sync.OnceFunc(func() {
+		managedDialerMu.Lock()
+		managedDialerTestRef--
+		if !managedDialerPerm && managedDialerTestRef == 0 {
+			managedSocketsEnabled.Store(false)
+			internet.UseAlternativeSystemDialer(nil)
+		}
+		managedDialerMu.Unlock()
+	})
+}
 
 type managedSystemDialer struct{ internet.DefaultSystemDialer }
 

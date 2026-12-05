@@ -11,7 +11,9 @@ func EnableOwnTrafficForIntegrationTest() func() {
 	prevPartial := ownTrafficAllowPartialAdapters
 	ownTrafficV1Enabled = true
 	ownTrafficAllowPartialAdapters = true
+	restoreSockets := enableXrayManagedSocketsForIntegrationTest()
 	return func() {
+		restoreSockets()
 		ownTrafficV1Enabled = prevEnabled
 		ownTrafficAllowPartialAdapters = prevPartial
 		RegisterOwnTrafficBackend(owntraffic.Backend{})

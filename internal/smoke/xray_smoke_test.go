@@ -43,8 +43,20 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
-// Unmarked dials fall through to DefaultSystemDialer, so legacy tests stay equivalent.
-func init() { xraydialer.EnableManagedSockets() }
+func TestSmoke_ManagedSocketsDisabledByDefault(t *testing.T) {
+	if xraydialer.ManagedSocketsEnabled() {
+		t.Fatal("managed system dialer was installed globally in the smoke test binary")
+	}
+	restore := xraydialer.EnableManagedSocketsForTest()
+	if !xraydialer.ManagedSocketsEnabled() {
+		restore()
+		t.Fatal("EnableManagedSocketsForTest did not enable managed sockets")
+	}
+	restore()
+	if xraydialer.ManagedSocketsEnabled() {
+		t.Fatal("EnableManagedSocketsForTest cleanup did not restore default dialer")
+	}
+}
 
 func assertManagedXrayExit(t *testing.T, link string, port int, wantErr error) {
 	t.Helper()
@@ -199,6 +211,7 @@ func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) in
 }
 
 func TestSmoke_XrayManagedServerSockets(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
 	t.Run("vless", func(t *testing.T) {
 		decryption, encryption := vlessEncryptionPair(t, false, "native", "600s", "0rtt")
 		port := startVlessServerTo(t, decryption, "")
