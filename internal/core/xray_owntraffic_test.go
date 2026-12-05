@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -328,6 +330,53 @@ func TestXrayManagedPingsDoNotFallBackWhileCapabilityIsDisabled(t *testing.T) {
 	})
 	if len(got) != 1 || got[0].Alive || got[0].Error != string(owntraffic.Unsupported) {
 		t.Fatalf("managed ping results = %+v", got)
+	}
+}
+
+func TestPingRequestWithNullOwnTrafficTreatedAsAbsent(t *testing.T) {
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	port := startLocalVMessServer(t, id, "")
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer echo.Close()
+
+	link := fmt.Sprintf("vmess://%s@127.0.0.1:%d", id, port)
+	raw := fmt.Sprintf(`{"engine":"xray","links":[%q],"probeUrl":%q,"timeoutMs":5000,"ownTraffic": null }`, link, echo.URL)
+	var req pinger.Request
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.HasOwnTraffic() {
+		t.Fatalf("HasOwnTraffic() = true for %q, want false", string(req.OwnTraffic))
+	}
+
+	got := MeasurePings(req)
+	if len(got) != 1 || !got[0].Alive || got[0].Error != "" {
+		t.Fatalf("capability-off null ownTraffic ping = %+v", got)
+	}
+
+	prevEnabled := ownTrafficV1Enabled
+	prevPartial := ownTrafficAllowPartialAdapters
+	appTraffic.mu.Lock()
+	prevBackend := appTraffic.backend
+	appTraffic.mu.Unlock()
+	t.Cleanup(func() {
+		ownTrafficV1Enabled = prevEnabled
+		ownTrafficAllowPartialAdapters = prevPartial
+		RegisterOwnTrafficBackend(prevBackend)
+	})
+	ownTrafficV1Enabled = true
+	ownTrafficAllowPartialAdapters = true
+	RegisterOwnTrafficBackend(owntraffic.Backend{
+		Physical: func(context.Context) (owntraffic.Path, error) {
+			return owntraffic.Path{ID: "underlay", Dial: (&net.Dialer{}).DialContext}, nil
+		},
+	})
+
+	got = MeasurePings(req)
+	if len(got) != 1 || !got[0].Alive || got[0].Error != "" {
+		t.Fatalf("capability-on null ownTraffic ping = %+v", got)
 	}
 }
 
@@ -1053,11 +1102,43 @@ func TestManagedServerDNSRequiresCapabilityAndAcceptedPolicy(t *testing.T) {
 	if managed(reqWith("")) {
 		t.Fatal("managedServerDNS turned on without an ownTraffic option")
 	}
-	if managed(reqWith("{malformed")) {
-		t.Fatal("managedServerDNS turned on for a malformed ownTraffic option")
+	if _, err := optsFromRequest(reqWith("{malformed"), "xray"); !errors.Is(err, owntraffic.InvalidPolicy) {
+		t.Fatalf("malformed ownTraffic option with capability on = %v, want InvalidPolicy", err)
 	}
-	if managed(reqWith(validOpt)) {
-		t.Fatal("managedServerDNS turned on before any policy was installed")
+	if _, err := optsFromRequest(reqWith(validOpt), "xray"); !errors.Is(err, owntraffic.Unavailable) {
+		t.Fatalf("valid ownTraffic option before any policy was installed = %v, want Unavailable", err)
+	}
+
+	// Unreadable policy seed fails closed at engineStart and HandleXrayStart without touching xray/device DNS.
+	controller := &CoreController{}
+	var statusCode atomic.Int32
+	var statusMsg atomic.Value
+	statusMsg.Store("")
+	setStatusSink(func(code int32, msg string) {
+		statusCode.Store(code)
+		statusMsg.Store(msg)
+	})
+	defer setStatusSink(nil)
+	badStart := EngineStartRequest{
+		Config: "vless://01234567-89ab-cdef-0123-456789abcdef@never-device-resolve.test:443?security=none",
+		Opts:   map[string]string{ownTrafficOption: "{malformed", "proxyPort": "1080"},
+	}
+	if got := controller.engineStart("xray", badStart); got != glitchCoreResultError {
+		t.Fatalf("engineStart with malformed seed = %d, want error", got)
+	}
+	if code, msg := statusCode.Load(), statusMsg.Load().(string); code != EngineError || !strings.Contains(msg, string(owntraffic.InvalidPolicy)) {
+		t.Fatalf("engineStart malformed seed status = %d %q, want EngineError with %q", code, msg, owntraffic.InvalidPolicy)
+	}
+	if got := controller.HandleXrayIsRunning(); got == glitchCoreResultSuccess {
+		t.Fatal("xray started after malformed ownTraffic seed")
+	}
+	statusCode.Store(0)
+	statusMsg.Store("")
+	if got := controller.HandleXrayStart(badStart); got != glitchCoreResultError {
+		t.Fatalf("HandleXrayStart with malformed seed = %d, want error", got)
+	}
+	if code, msg := statusCode.Load(), statusMsg.Load().(string); code != EngineError || !strings.Contains(msg, string(owntraffic.InvalidPolicy)) {
+		t.Fatalf("HandleXrayStart malformed seed status = %d %q, want EngineError with %q", code, msg, owntraffic.InvalidPolicy)
 	}
 
 	p, err := ownTrafficFromRequest(reqWith(validOpt))
@@ -1067,8 +1148,8 @@ func TestManagedServerDNSRequiresCapabilityAndAcceptedPolicy(t *testing.T) {
 	if err := installOwnTrafficPolicy(p); err != nil {
 		t.Fatal(err)
 	}
-	if managed(reqWith("{malformed")) {
-		t.Fatal("managedServerDNS turned on for a malformed seed even with a prior session")
+	if _, err := optsFromRequest(reqWith("{malformed"), "xray"); !errors.Is(err, owntraffic.InvalidPolicy) {
+		t.Fatalf("malformed seed with prior session = %v, want InvalidPolicy", err)
 	}
 	if !managed(reqWith(validOpt)) {
 		t.Fatal("managedServerDNS stayed off when capability was on and policy was installed")

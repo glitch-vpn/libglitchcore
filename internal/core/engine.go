@@ -116,8 +116,16 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		return engineOpts{}, err
 	}
 	policy, policyErr := ownTrafficFromRequest(req)
-	managedServerDNS := ownTrafficEnabled() && ownTrafficAdapterFor(engine).open != nil &&
-		policyErr == nil && policy != nil && appTraffic.hasSession()
+	managedCapable := ownTrafficEnabled() && ownTrafficAdapterFor(engine).open != nil
+	if managedCapable {
+		if policyErr != nil {
+			return engineOpts{}, fmt.Errorf("ownTraffic: %w", owntraffic.Reason(policyErr))
+		}
+		if policy != nil && !appTraffic.hasSession() {
+			return engineOpts{}, fmt.Errorf("ownTraffic: %w", owntraffic.Unavailable)
+		}
+	}
+	managedServerDNS := managedCapable && policy != nil
 	return engineOpts{
 		managedServerDNS: managedServerDNS,
 		routing:          prof,
@@ -300,11 +308,17 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		return glitchCoreResultError
 	}
 	x.proxySession.Store(proxyPortFromOpts(req.Opts) > 0)
-	policy, err := ownTrafficFromRequest(req)
-	if err == nil {
-		err = installOwnTrafficPolicy(policy)
-	}
-	if err != nil {
+	policy, seedErr := ownTrafficFromRequest(req)
+	if seedErr != nil {
+		reason := owntraffic.Reason(seedErr)
+		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", reason)
+		if ownTrafficEnabled() && ownTrafficAdapterFor(id).open != nil {
+			if x != nil {
+				x.emitStatus(EngineError, fmt.Sprintf("[%s] invalid opts: ownTraffic: %v", engineDisplayName(id), reason))
+			}
+			return glitchCoreResultError
+		}
+	} else if err := installOwnTrafficPolicy(policy); err != nil {
 		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
 	}
 	if useServiceIPC && proxyPortFromOpts(req.Opts) <= 0 {

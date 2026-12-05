@@ -182,7 +182,7 @@ func (r ownTrafficRoute) open(ctx context.Context) (owntraffic.Path, error) {
 }
 
 func MeasurePings(req pinger.Request) []pinger.Result {
-	if len(req.OwnTraffic) == 0 || !ownTrafficEnabled() {
+	if !req.HasOwnTraffic() || !ownTrafficEnabled() {
 		return pinger.Measure(req)
 	}
 	policy, err := owntraffic.DecodePolicy(req.OwnTraffic)

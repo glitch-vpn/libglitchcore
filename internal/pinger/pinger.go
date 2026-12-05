@@ -3,6 +3,7 @@
 package pinger
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,13 @@ type Request struct {
 	TimeoutMs   int             `json:"timeoutMs"`
 	Concurrency int             `json:"concurrency"`
 	OwnTraffic  json.RawMessage `json:"ownTraffic,omitempty"`
+}
+
+// HasOwnTraffic reports whether the request carries an own-traffic policy.
+// JSON null or whitespace is treated as absent.
+func (r Request) HasOwnTraffic() bool {
+	raw := bytes.TrimSpace(r.OwnTraffic)
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
 }
 
 type Result struct {
@@ -195,7 +203,7 @@ func MeasureWithManagedLinks(req Request, open func(context.Context, string, str
 			var dial dialFunc
 			var release func()
 			var err error
-			if len(req.OwnTraffic) == 0 {
+			if !req.HasOwnTraffic() {
 				engine, dial, release, err = dialFor(req.Engine, link, false)
 			} else {
 				engine = strings.TrimSpace(req.Engine)
