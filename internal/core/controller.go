@@ -50,10 +50,11 @@ const (
 	// JSON serverinfo.Selection; re-emitted on change and on client reattach.
 	ServerEvent = 302
 	// JSON externalIPState: the addresses observed through the tunnel.
-	IPEvent   = 303
-	LogEvent  = 400
-	LogError  = 401
-	ConnEvent = 402
+	IPEvent         = 303
+	OwnTrafficEvent = 304
+	LogEvent        = 400
+	LogError        = 401
+	ConnEvent       = 402
 
 	EngineConnecting             = 500
 	EngineConnected              = 501
@@ -170,7 +171,7 @@ func (x *CoreController) emitStatus(code int32, message string) {
 	if callback == nil {
 		return
 	}
-	if deferredStatus.offer(statusEvent{callback, code, message}, inFFICall.Load()) {
+	if deferredStatus.offer(statusEvent{callback, code, message}, inFFICall.Load() || code == OwnTrafficEvent) {
 		return
 	}
 	callback(code, message)

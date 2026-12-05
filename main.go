@@ -133,8 +133,12 @@ func MeasurePings(cRequestJSON *C.char) *C.char {
 //export OpenLinkRelay
 func OpenLinkRelay(cRequestJSON *C.char) *C.char {
 	// Caller frees via FreeStatusMessage.
+	request := []byte(C.GoString(cRequestJSON))
+	if reply, handled := core.OwnTrafficCommand(request); handled {
+		return C.CString(reply)
+	}
 	var req linkrelay.Request
-	if err := json.Unmarshal([]byte(C.GoString(cRequestJSON)), &req); err != nil {
+	if err := json.Unmarshal(request, &req); err != nil {
 		return errorResult(err)
 	}
 	info, err := linkrelay.Open(req)

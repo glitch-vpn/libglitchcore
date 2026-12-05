@@ -231,6 +231,7 @@ func (x *CoreController) prepareStartLocked(s *engineSession, mark int64, stopLo
 		x.endSessionLoops()
 		stopLocked()
 	}
+	InvalidateOwnTraffic()
 	return false, nil
 }
 

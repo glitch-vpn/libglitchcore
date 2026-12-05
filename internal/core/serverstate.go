@@ -42,6 +42,7 @@ func (x *CoreController) replaySession() bool {
 	x.replayHotspot()
 	id := x.upEngineID()
 	if id == "" {
+		x.replayOwnTraffic()
 		return x.anyLocalEngineRunning()
 	}
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", engineDisplayName(id)))
@@ -62,6 +63,7 @@ func (x *CoreController) upEngineID() string {
 
 // For clients attaching to an already-running engine.
 func (x *CoreController) reemitSessionState() {
+	x.replayOwnTraffic()
 	if s, _ := x.serverSelJSON.Load().(string); s != "" {
 		x.emitStatus(ServerEvent, s)
 	}
@@ -76,6 +78,7 @@ var errSessionEnded = errors.New("session ended")
 
 // clearSessionState returns the generation it moved the session to.
 func (x *CoreController) clearSessionState() int64 {
+	InvalidateOwnTraffic()
 	gen := x.sessionGen.Add(1)
 	x.stopSelectionWatch()
 	x.stopIPResolve()
