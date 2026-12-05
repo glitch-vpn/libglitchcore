@@ -55,9 +55,23 @@ func (p Path) ServerEndpoint(candidate Candidate, host string) (Endpoint, bool) 
 }
 
 type Scope struct {
-	Owner      string
-	AllowLocal bool
-	LocalHost  string
+	Owner       string
+	AllowLocal  bool
+	AllowServer bool // permits loopback, private, and 100.64.0.0/10 for VPN server dials
+	LocalHost   string
+}
+
+// ServerLiteralEndpoint validates a literal server address without a session or policy lookup.
+func ServerLiteralEndpoint(host string) (Endpoint, bool, error) {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return Endpoint{}, false, nil
+	}
+	ip = ip.Unmap()
+	if !allowedForScope(ip, false, true) {
+		return Endpoint{}, true, AddressRejected
+	}
+	return Endpoint{Name: host, Addresses: []netip.Addr{ip}}, true, nil
 }
 
 // Endpoint keeps the caller's identity for TLS, REALITY and HTTP authority.
@@ -163,11 +177,11 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 		return Endpoint{}, InvalidPolicy
 	}
 	if scope.LocalHost != "" {
-		scope.AllowLocal = sameHost(scope.LocalHost, host)
+		scope.AllowLocal = SameHost(scope.LocalHost, host)
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ip = ip.Unmap()
-		if !allowedAddress(ip, scope.AllowLocal) || !inFamily(ip, family) {
+		if !allowedForScope(ip, scope.AllowLocal, scope.AllowServer) || !inFamily(ip, family) {
 			return Endpoint{}, AddressRejected
 		}
 		return Endpoint{Name: host, Addresses: []netip.Addr{ip}}, nil
@@ -235,7 +249,7 @@ func makeEndpoint(host string, ips []netip.Addr, refs []lookupRef) Endpoint {
 	return endpoint
 }
 
-func sameHost(a, b string) bool {
+func SameHost(a, b string) bool {
 	if left, err := netip.ParseAddr(a); err == nil {
 		right, err := netip.ParseAddr(b)
 		return err == nil && left.Unmap() == right.Unmap()
@@ -315,7 +329,7 @@ func (s *Session) fill(ctx context.Context, key cacheKey, entry *cacheEntry, loo
 	if err == nil {
 		for _, ip := range answer.Addresses {
 			ip = ip.Unmap()
-			if !allowedAddress(ip, key.scope.AllowLocal) || !inFamily(ip, key.family) {
+			if !allowedForScope(ip, key.scope.AllowLocal, key.scope.AllowServer) || !inFamily(ip, key.family) {
 				err = AddressRejected
 				break
 			}
@@ -371,7 +385,6 @@ func inFamily(ip netip.Addr, family Family) bool {
 
 var forbidden = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("192.88.99.0/24"),
@@ -387,17 +400,25 @@ var forbidden = []netip.Prefix{
 	netip.MustParsePrefix("fc00::/18"), // Engine fake-IP range.
 }
 
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
 var nat64IPv6 = netip.MustParsePrefix("64:ff9b::/96")
 
 func allowedAddress(ip netip.Addr, local bool) bool {
+	return allowedForScope(ip, local, false)
+}
+
+func allowedForScope(ip netip.Addr, local, server bool) bool {
 	ip = ip.Unmap()
 	if ip.Zone() != "" {
 		return false
 	}
 	if nat64IPv6.Contains(ip) {
 		embedded := ip.As16()
-		return allowedAddress(netip.AddrFrom4([4]byte(embedded[12:])), false)
+		return allowedForScope(netip.AddrFrom4([4]byte(embedded[12:])), false, false)
+	}
+	if sharedAddressSpace.Contains(ip) {
+		return server
 	}
 	for _, prefix := range forbidden {
 		if prefix.Contains(ip) {
@@ -405,7 +426,7 @@ func allowedAddress(ip netip.Addr, local bool) bool {
 		}
 	}
 	if ip.IsLoopback() || ip.IsPrivate() {
-		return local
+		return local || server
 	}
 	return ip.IsGlobalUnicast() && (ip.Is4() || globalIPv6.Contains(ip))
 }

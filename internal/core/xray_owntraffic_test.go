@@ -83,32 +83,94 @@ func TestXrayManagedFirstHopRedialsUnderTheCurrentGeneration(t *testing.T) {
 	check(second, 4)
 }
 
-func TestXrayManagedGenerationRetirementClosesReusableCarriers(t *testing.T) {
+func TestXrayManagedGenerationRetirementKeepsEstablishedSockets(t *testing.T) {
 	session := owntraffic.NewSession()
 	defer session.Close()
 	local, peer := net.Pipe()
 	defer peer.Close()
-	released := make(chan struct{})
-	route := ownTrafficRoute{session: session, policy: owntraffic.Policy{Scope: "fixture"},
+	var establishedReleased atomic.Bool
+	inflightStarted := make(chan struct{})
+	var lookups atomic.Int32
+	route := ownTrafficRoute{
+		session: session,
+		policy:  owntraffic.Policy{Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.PhysicalDirect},
 		backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
-			return owntraffic.Path{ID: "underlay", Release: func() { close(released) },
-				Dial: func(context.Context, string, string) (net.Conn, error) { return local, nil }}, nil
-		}}}
-	target := xrayconfig.ServerDialTarget{Link: "vmess://literal", Host: "3000::12"}
-	conn, err := route.dialXrayServer(t.Context(), target, "tcp", "[3000::12]:443", nil)
+			var usedForDial atomic.Bool
+			return owntraffic.Path{
+				ID: "underlay", ResolverID: "system",
+				Lookup: func(ctx context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
+					if name == "pending.test" {
+						if lookups.Add(1) == 1 {
+							close(inflightStarted)
+						}
+						<-ctx.Done()
+						return owntraffic.Answers{}, ctx.Err()
+					}
+					if family != owntraffic.IPv6 {
+						return owntraffic.Answers{}, owntraffic.Destination
+					}
+					return owntraffic.Answers{Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}, nil
+				},
+				Release: func() {
+					if usedForDial.Load() {
+						establishedReleased.Store(true)
+					}
+				},
+				Dial: func(context.Context, string, string) (net.Conn, error) {
+					usedForDial.Store(true)
+					return local, nil
+				},
+			}, nil
+		}},
+	}
+	target := xrayconfig.ServerDialTarget{Link: "vmess://named", Host: "entry.test"}
+	conn, err := route.dialXrayServer(t.Context(), target, "tcp", "entry.test:443", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	session.Close()
-	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("cached carrier survived generation retirement: %v", err)
-	}
+	pendingErr := make(chan error, 1)
+	go func() {
+		_, err := route.dialXrayServer(t.Context(), xrayconfig.ServerDialTarget{Link: "vmess://pending", Host: "pending.test"}, "tcp", "pending.test:443", nil)
+		pendingErr <- err
+	}()
 	select {
-	case <-released:
-	default:
-		t.Fatal("carrier retained the retired underlay")
+	case <-inflightStarted:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight lookup did not start")
+	}
+
+	session.Close()
+
+	select {
+	case err := <-pendingErr:
+		if !errors.Is(err, owntraffic.Stale) {
+			t.Fatalf("in-flight dial after retirement = %v, want Stale", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("in-flight dial survived generation retirement")
+	}
+	if _, err := route.dialXrayServer(t.Context(), target, "tcp", "entry.test:443", nil); !errors.Is(err, owntraffic.Stale) {
+		t.Fatalf("later redial on retired generation = %v, want Stale", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Write([]byte("ok"))
+		done <- err
+	}()
+	buf := make([]byte, 2)
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.ReadFull(peer, buf); err != nil || string(buf) != "ok" {
+		t.Fatalf("established socket broke on generation retirement: %q, %v", buf, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("write to established socket failed: %v", err)
+	}
+	if establishedReleased.Load() {
+		t.Fatal("generation retirement released an established socket's underlay")
+	}
+	conn.Close()
+	if !establishedReleased.Load() {
+		t.Fatal("closing established socket did not release underlay")
 	}
 }
 
@@ -469,5 +531,112 @@ func TestXrayManagedDialFallsBackAcrossAddressesAndRejectsFakeAndUncheckedUDP(t 
 	fakeTarget := xrayconfig.ServerDialTarget{Link: "vmess://fake", Host: "198.19.0.1"}
 	if _, err := route.dialXrayServer(t.Context(), fakeTarget, "tcp", "198.19.0.1:443", nil); !errors.Is(err, owntraffic.AddressRejected) {
 		t.Fatalf("fake IP literal target = %v, want AddressRejected", err)
+	}
+}
+
+func TestXrayManagedServerDialsAcceptPrivateLoopbackAndSharedAddresses(t *testing.T) {
+	session := owntraffic.NewSession()
+	defer session.Close()
+	for i, raw := range []string{"127.0.0.1", "::1", "10.0.0.5", "192.168.1.5", "fd00::5", "100.64.1.2"} {
+		ip := netip.MustParseAddr(raw)
+		wantAddr := netip.AddrPortFrom(ip, 443).String()
+		var dialed string
+		route := ownTrafficRoute{
+			session: session,
+			policy:  owntraffic.Policy{Version: 1, Revision: 1, Scope: "lan", Kind: owntraffic.PhysicalDirect},
+			backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
+				return owntraffic.Path{
+					ID: "underlay", ResolverID: "system",
+					Lookup: func(_ context.Context, _ string, family owntraffic.Family) (owntraffic.Answers, error) {
+						if (family == owntraffic.IPv4) != ip.Is4() {
+							return owntraffic.Answers{}, owntraffic.Destination
+						}
+						return owntraffic.Answers{Addresses: []netip.Addr{ip}}, nil
+					},
+					Dial: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+						dialed = addr
+						local, remote := net.Pipe()
+						remote.Close()
+						return local, nil
+					},
+				}, nil
+			}},
+		}
+		literalTarget := xrayconfig.ServerDialTarget{Link: "vmess://literal", Host: raw}
+		conn, err := route.dialXrayServer(t.Context(), literalTarget, "tcp", wantAddr, nil)
+		if err != nil {
+			t.Fatalf("literal %s: %v", raw, err)
+		}
+		conn.Close()
+		if dialed != wantAddr {
+			t.Fatalf("literal %s dialed %q, want %q", raw, dialed, wantAddr)
+		}
+		dialed = ""
+		namedHost := "srv-" + strconv.Itoa(i) + ".test"
+		namedTarget := xrayconfig.ServerDialTarget{Link: "vmess://named", Host: namedHost}
+		conn, err = route.dialXrayServer(t.Context(), namedTarget, "tcp", namedHost+":443", nil)
+		if err != nil {
+			t.Fatalf("named -> %s: %v", raw, err)
+		}
+		conn.Close()
+		if dialed != wantAddr {
+			t.Fatalf("named -> %s dialed %q, want %q", raw, dialed, wantAddr)
+		}
+	}
+}
+
+func TestXrayManagedLiteralServerDialsRegardlessOfUnavailablePolicy(t *testing.T) {
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	port := startLocalVMessServer(t, id)
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer echo.Close()
+
+	var dialed atomic.Int32
+	physical := func(context.Context) (owntraffic.Path, error) {
+		return owntraffic.Path{
+			ID: "underlay",
+			Lookup: func(context.Context, string, owntraffic.Family) (owntraffic.Answers, error) {
+				t.Error("literal server triggered a DNS lookup")
+				return owntraffic.Answers{}, owntraffic.Destination
+			},
+			Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dialed.Add(1)
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			},
+		}, nil
+	}
+	session := owntraffic.NewSession()
+	defer session.Close()
+	unavailable := owntraffic.Policy{
+		Version: 1, Revision: 1, Scope: "fixture",
+		Kind: owntraffic.UnavailableWay, Reason: owntraffic.MissingSelection,
+	}
+	for _, route := range []ownTrafficRoute{
+		{session: session, policy: unavailable, backend: owntraffic.Backend{Physical: physical}},
+		{session: nil, policy: unavailable, backend: owntraffic.Backend{Physical: physical}},
+	} {
+		target := xrayconfig.ServerDialTarget{Link: fmt.Sprintf("vmess://%s@127.0.0.1:%d", id, port), Host: "127.0.0.1"}
+		conn, err := route.dialXrayServer(t.Context(), target, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil)
+		if err != nil {
+			t.Fatalf("literal dial under unavailable policy (session=%v): %v", route.session != nil, err)
+		}
+		conn.Close()
+		named := xrayconfig.ServerDialTarget{Link: "vmess://named", Host: "blocked.test"}
+		if _, err := route.dialXrayServer(t.Context(), named, "tcp", "blocked.test:443", nil); route.session != nil && !errors.Is(err, owntraffic.MissingSelection) {
+			t.Fatalf("named dial under unavailable policy = %v, want MissingSelection", err)
+		}
+	}
+	route := ownTrafficRoute{session: session, policy: unavailable, backend: owntraffic.Backend{Physical: physical}}
+	results := pinger.MeasureWithManagedLinks(pinger.Request{
+		Engine: "xray", Links: []string{fmt.Sprintf("vmess://%s@127.0.0.1:%d", id, port)},
+		ProbeURL: echo.URL, TimeoutMs: 5000,
+		OwnTraffic: []byte(`{"version":1,"revision":1,"scope":"fixture","kind":"unavailable","reason":"missingSelection"}`),
+	}, func(_ context.Context, _ string, l string) (*pinger.Dialer, error) {
+		return openXrayOwnTrafficProbe(route, l)
+	})
+	if len(results) != 1 || !results[0].Alive || dialed.Load() < 3 {
+		t.Fatalf("literal probe under unavailable policy = %+v, dials = %d", results, dialed.Load())
 	}
 }

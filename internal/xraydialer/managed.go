@@ -190,7 +190,7 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 		return nil, owntraffic.Unsupported
 	}
 	host, portText, err := net.SplitHostPort(addr)
-	if err != nil || !sameDialHost(host, endpoint.Name) {
+	if err != nil || !owntraffic.SameHost(host, endpoint.Name) {
 		return nil, owntraffic.AddressRejected
 	}
 	port, err := strconv.ParseUint(portText, 10, 16)
@@ -215,14 +215,6 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 		}
 	}
 	return nil, owntraffic.Unavailable
-}
-
-func sameDialHost(left, right string) bool {
-	if ip, err := netip.ParseAddr(left); err == nil {
-		other, err := netip.ParseAddr(right)
-		return err == nil && ip.Unmap() == other.Unmap()
-	}
-	return strings.EqualFold(strings.TrimSuffix(left, "."), strings.TrimSuffix(right, "."))
 }
 
 func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr string) (net.Conn, error) {

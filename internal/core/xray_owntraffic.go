@@ -29,11 +29,21 @@ func (xrayEngine) ownTrafficAdapter() ownTrafficAdapter {
 }
 
 func openXrayOwnTrafficProbe(route ownTrafficRoute, link string) (*pinger.Dialer, error) {
-	if route.session == nil {
-		return nil, owntraffic.Unsupported
+	host, err := pinger.XrayCandidateHost(owntraffic.Candidate{Engine: "xray", Link: link})
+	if err != nil {
+		return nil, err
 	}
-	if route.policy.Kind == owntraffic.UnavailableWay {
-		return nil, route.policy.Reason
+	_, isLiteral, litErr := owntraffic.ServerLiteralEndpoint(host)
+	if litErr != nil {
+		return nil, litErr
+	}
+	if !isLiteral {
+		if route.session == nil {
+			return nil, owntraffic.Unsupported
+		}
+		if route.policy.Kind == owntraffic.UnavailableWay {
+			return nil, route.policy.Reason
+		}
 	}
 	dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
 		return func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -43,7 +53,9 @@ func openXrayOwnTrafficProbe(route ownTrafficRoute, link string) (*pinger.Dialer
 	if err != nil {
 		return nil, err
 	}
-	bindXrayProbeLifetime(dialer, route.session)
+	if route.session != nil {
+		bindXrayProbeLifetime(dialer, route.session)
+	}
 	return dialer, nil
 }
 
@@ -203,24 +215,33 @@ func (c *chainConn) Read(p []byte) (int, error) {
 }
 
 func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.ServerDialTarget, network, addr string, previous owntraffic.Dial) (net.Conn, error) {
-	if r.session == nil {
-		return nil, owntraffic.Unsupported
+	literalEndpoint, isLiteral, litErr := owntraffic.ServerLiteralEndpoint(target.Host)
+	if litErr != nil {
+		return nil, litErr
 	}
-	if r.policy.Kind == owntraffic.UnavailableWay {
-		return nil, r.policy.Reason
+	if !isLiteral {
+		if r.session == nil {
+			return nil, owntraffic.Unsupported
+		}
+		if r.policy.Kind == owntraffic.UnavailableWay {
+			return nil, r.policy.Reason
+		}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	budget := time.AfterFunc(15*time.Second, func() { cancel(owntraffic.Unavailable) })
-	retire := context.AfterFunc(r.session.Context(), func() { cancel(owntraffic.Stale) })
+	retire := func() bool { return true }
+	if !isLiteral && r.session != nil {
+		retire = context.AfterFunc(r.session.Context(), func() { cancel(owntraffic.Stale) })
+	}
 	connected := false
 	defer func() {
 		budget.Stop()
+		retire()
 		if !connected {
-			retire()
 			cancel(nil)
 		}
 	}()
-	if r.session.Context().Err() != nil {
+	if !isLiteral && r.session.Context().Err() != nil {
 		return nil, owntraffic.Stale
 	}
 	var physical owntraffic.Path
@@ -251,24 +272,31 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			releasePhysical()
 		}
 	}()
-	endpoint, releaseResolver, err := r.resolveXrayServer(ctx, target, physical)
-	if releaseResolver != nil {
-		defer releaseResolver()
-	}
-	if err != nil {
-		return nil, err
+	var endpoint owntraffic.Endpoint
+	if isLiteral {
+		endpoint = literalEndpoint
+	} else {
+		var releaseResolver func()
+		var err error
+		endpoint, releaseResolver, err = r.resolveXrayServer(ctx, target, physical)
+		if releaseResolver != nil {
+			defer releaseResolver()
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if order, _ := ctx.Value(chainAddressOrderKey{}).(*chainAddressOrder); order != nil {
 		endpoint = order.preferNext(r.session, endpoint)
 	}
 	conn, err := xraydialer.DialChecked(ctx, endpoint, network, addr, previous)
-	if errors.Is(err, owntraffic.Unavailable) {
+	if !isLiteral && errors.Is(err, owntraffic.Unavailable) {
 		endpoint, err = r.session.RetryEndpoint(ctx, endpoint)
 		if err == nil {
 			conn, err = xraydialer.DialChecked(ctx, endpoint, network, addr, previous)
 		}
 	}
-	if r.session.Context().Err() != nil {
+	if !isLiteral && r.session.Context().Err() != nil {
 		if conn != nil {
 			conn.Close()
 		}
@@ -281,26 +309,23 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 		conn.Close()
 		return nil, owntraffic.Unavailable
 	}
+	if !isLiteral && !retire() {
+		conn.Close()
+		return nil, owntraffic.Stale
+	}
 	if ctx.Err() != nil {
 		conn.Close()
 		return nil, owntraffic.Reason(context.Cause(ctx))
 	}
 	connected = true
-	carrier := &xrayDialConn{Conn: conn, release: func() {
-		retire()
+	return &xrayDialConn{Conn: conn, release: func() {
 		releasePhysical()
 		cancel(nil)
-	}}
-	context.AfterFunc(ctx, func() { carrier.Close() })
-	return carrier, nil
+	}}, nil
 }
 
 func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfig.ServerDialTarget, physical owntraffic.Path) (owntraffic.Endpoint, func(), error) {
-	scope := owntraffic.Scope{Owner: r.policy.Scope}
-	if _, err := netip.ParseAddr(target.Host); err == nil {
-		endpoint, err := r.session.Resolve(ctx, owntraffic.Path{}, scope, target.Host, owntraffic.AnyFamily)
-		return endpoint, nil, err
-	}
+	scope := owntraffic.Scope{Owner: r.policy.Scope, AllowServer: true}
 	if physical.ID != "" && r.backend.ActiveServer == nil && r.policy.Kind == owntraffic.Server && len(r.policy.Candidates) == 1 {
 		candidate := r.policy.Candidates[0]
 		if candidate.Engine == "xray" && strings.TrimSpace(candidate.Link) == strings.TrimSpace(target.Link) {

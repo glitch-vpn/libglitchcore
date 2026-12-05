@@ -201,3 +201,41 @@ func TestLocalOriginPermissionIsBoundToItsName(t *testing.T) {
 		}
 	}
 }
+
+func TestServerScopePermitsPrivateLoopbackAndCGNATWhileOriginRejectsThem(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	for i, raw := range []string{"127.0.0.1", "::1", "10.0.0.1", "172.16.0.1", "192.168.1.5", "fd00::1", "100.64.1.2"} {
+		ip := netip.MustParseAddr(raw)
+		if ep, ok, err := ServerLiteralEndpoint(raw); !ok || err != nil || len(ep.Addresses) != 1 || ep.Addresses[0] != ip {
+			t.Fatalf("server literal %s = %+v, %v, %v", raw, ep, ok, err)
+		}
+		family := IPv4
+		if ip.Is6() {
+			family = IPv6
+		}
+		path := Path{ID: "direct", Lookup: func(context.Context, string, Family) (Answers, error) {
+			return Answers{Addresses: []netip.Addr{ip}}, nil
+		}}
+		suffix := string(rune('a' + i))
+		if _, err := session.Resolve(t.Context(), path, Scope{Owner: "vpn", AllowServer: true}, "srv-"+suffix+".test", family); err != nil {
+			t.Fatalf("server name resolving to %s = %v", raw, err)
+		}
+		if _, err := session.Resolve(t.Context(), path, Scope{Owner: "origin"}, "org-"+suffix+".test", family); err != AddressRejected {
+			t.Fatalf("origin name resolving to %s = %v, want AddressRejected", raw, err)
+		}
+	}
+	// Origin with AllowLocal still rejects 100.64.0.0/10.
+	cgnatPath := Path{ID: "direct", Lookup: func(context.Context, string, Family) (Answers, error) {
+		return Answers{Addresses: []netip.Addr{netip.MustParseAddr("100.64.1.2")}}, nil
+	}}
+	if _, err := session.Resolve(t.Context(), cgnatPath, Scope{Owner: "origin", AllowLocal: true}, "cgnat.test", IPv4); err != AddressRejected {
+		t.Fatalf("local origin accepted 100.64/10: %v", err)
+	}
+	// Server dials still reject engine fake-IP and link-local ranges.
+	for _, bad := range []string{"198.18.0.1", "198.19.0.1", "fc00::1", "169.254.0.1", "fe80::1", "64:ff9b::7f00:1"} {
+		if _, ok, err := ServerLiteralEndpoint(bad); !ok || err != AddressRejected {
+			t.Fatalf("server literal accepted unsafe %s: ok=%v err=%v", bad, ok, err)
+		}
+	}
+}

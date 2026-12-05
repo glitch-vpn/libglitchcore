@@ -328,7 +328,7 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 					err = nil
 				}
 				if err == nil {
-					endpoint, err = s.Resolve(ctx, p.serverDNS(s, routed), Scope{Owner: p.Scope}, host, AnyFamily)
+					endpoint, err = s.Resolve(ctx, p.serverDNS(s, routed), Scope{Owner: p.Scope, AllowServer: true}, host, AnyFamily)
 				}
 			} else {
 				endpoint, err = p.ResolveFirstHop(ctx, s, physical, candidate, host)
@@ -442,10 +442,10 @@ func (b Backend) openServer(ctx context.Context, s *Session, p Policy, c Candida
 
 // ResolveFirstHop resolves a server's physical entry with the policy's bootstrap rule.
 func (p Policy) ResolveFirstHop(ctx context.Context, s *Session, physical Path, candidate Candidate, host string) (Endpoint, error) {
-	return p.resolveAnchor(ctx, s, physical, candidate, host, false)
+	return p.resolveAnchor(ctx, s, physical, candidate, host, Scope{Owner: p.Scope, AllowServer: true})
 }
 
-func (p Policy) resolveAnchor(ctx context.Context, s *Session, physical Path, c Candidate, host string, local bool) (Endpoint, error) {
+func (p Policy) resolveAnchor(ctx context.Context, s *Session, physical Path, c Candidate, host string, scope Scope) (Endpoint, error) {
 	path := physical
 	if _, err := netip.ParseAddr(host); err != nil {
 		resolver, err := p.BootstrapResolver(c)
@@ -464,7 +464,7 @@ func (p Policy) resolveAnchor(ctx context.Context, s *Session, physical Path, c 
 	if p.Kind == Server {
 		path.bootstrap = anchorOf(c, host)
 	}
-	endpoint, err := s.Resolve(ctx, path, Scope{Owner: p.Scope, AllowLocal: local}, host, AnyFamily)
+	endpoint, err := s.Resolve(ctx, path, scope, host, AnyFamily)
 	if errors.Is(err, Destination) {
 		err = BootstrapRefused
 	}
