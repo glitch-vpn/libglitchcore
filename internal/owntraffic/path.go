@@ -58,10 +58,10 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 		if b.ActiveServer != nil {
 			if path, ok := b.ActiveServer(ctx, p); ok {
 				path, err := checkedPath(ctx, s, path, nil)
-				if err == nil {
-					path = p.serverDNS(s, path)
+				if err != nil {
+					return Path{}, err
 				}
-				return holdPath(path), err
+				return p.serverDNS(s, holdPath(path)), nil
 			}
 		}
 		if b.Server == nil || b.CandidateHost == nil {
@@ -90,9 +90,6 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 		path, err = p.proxy(ctx, s, physical)
 	case Server:
 		path, err = b.server(ctx, s, p, physical)
-		if err == nil {
-			path = p.serverDNS(s, path)
-		}
 	}
 	if err != nil {
 		release(physical)
@@ -109,7 +106,14 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 		release(physical)
 	}
 	path, err = checkedPath(ctx, s, path, nil)
-	return holdPath(path), err
+	if err != nil {
+		return Path{}, err
+	}
+	path = holdPath(path)
+	if p.Kind == Server {
+		path = p.serverDNS(s, path)
+	}
+	return path, nil
 }
 
 // Cache fills can outlive the lease whose resolver started them.
