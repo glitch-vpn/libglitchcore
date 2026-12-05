@@ -94,6 +94,43 @@ func TestEncryptedDNSDialsLiteralWithOriginalTLSName(t *testing.T) {
 	}
 }
 
+func TestVerifyPathNeedsAWorkingAuthenticatedCarrier(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	d := DNS{Transport: "doh", Address: "[3000::12]:443", TLSName: "resolver.example.com"}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := x509.NewCertPool()
+	pool.AddCert(server.Certificate())
+	config := &tls.Config{RootCAs: pool}
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network != "tcp" || addr != d.Address {
+			t.Errorf("proof socket = %s %s", network, addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	if err := d.verifyPath(ctx, dial, config); err != nil {
+		t.Fatal(err)
+	}
+	d.TLSName = "wrong.test"
+	if err := d.verifyPath(ctx, dial, config); err != Identity {
+		t.Fatalf("wrong identity = %v", err)
+	}
+	d.TLSName = "resolver.example.com"
+	lazy := func(context.Context, string, string) (net.Conn, error) {
+		client, remote := net.Pipe()
+		remote.Close()
+		return client, nil
+	}
+	if err := d.verifyPath(ctx, lazy, config); err == nil {
+		t.Fatal("pipe availability was accepted as route proof")
+	}
+	d.Address = "resolver.test:443"
+	if err := d.verifyPath(ctx, dial, config); err != NoEligibleRoute {
+		t.Fatalf("circular resolver proof = %v", err)
+	}
+}
+
 func TestDNSChecksTheQuestionAndFollowsOnlyItsAliases(t *testing.T) {
 	query := new(dns.Msg).SetQuestion("origin.test.", dns.TypeAAAA)
 	answer := new(dns.Msg).SetReply(query)

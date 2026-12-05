@@ -55,6 +55,33 @@ func (d DNS) Resolver(dial Dial, allowLocal bool) (Lookup, error) {
 	return d.resolver(dial, allowLocal, &tls.Config{})
 }
 
+// VerifyPath proves that a lazy carrier can reach the policy's resolver.
+func (d DNS) VerifyPath(ctx context.Context, dial Dial) error {
+	return d.verifyPath(ctx, dial, &tls.Config{})
+}
+
+func (d DNS) verifyPath(ctx context.Context, dial Dial, config *tls.Config) error {
+	if !d.eligible(false) || dial == nil {
+		return NoEligibleRoute
+	}
+	address, _ := d.literalAddress()
+	target := netip.AddrPortFrom(address.Addr().Unmap(), address.Port()).String()
+	raw, err := dial(ctx, "tcp", target)
+	if err != nil {
+		return tlsReason(err)
+	}
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	config = config.Clone()
+	config.ServerName = strings.TrimSuffix(d.TLSName, ".")
+	secured := tls.Client(raw, config)
+	if err := secured.HandshakeContext(ctx); err != nil {
+		return tlsReason(err)
+	}
+	return nil
+}
+
 func (d DNS) resolver(dial Dial, allowLocal bool, config *tls.Config) (Lookup, error) {
 	address, ok := d.literalAddress()
 	if !ok || dial == nil {

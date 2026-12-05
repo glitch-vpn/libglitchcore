@@ -192,6 +192,137 @@ func TestIdleSeedWithoutResolverIsNotReopened(t *testing.T) {
 	}
 }
 
+func TestRoutedEndpointRefreshRetainsOnlyItsOriginalResolver(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	now := time.Unix(100, 0)
+	session.now = func() time.Time { return now }
+	dial := (&net.Dialer{}).DialContext
+	closed := make(chan struct{})
+	var checked Endpoint
+	backend := Backend{
+		Physical: func(context.Context) (Path, error) {
+			return Path{ID: "physical", Dial: dial, Lookup: func(context.Context, string, Family) (Answers, error) {
+				t.Error("redial fell back to the physical resolver")
+				return Answers{}, Destination
+			}}, nil
+		},
+		CandidateHost: func(c Candidate) (string, error) { return c.Link, nil },
+		Server: func(_ context.Context, _ *Session, _ Policy, c Candidate, _ Path, endpoint Endpoint) (Path, error) {
+			if c.Link == "chosen.test" {
+				checked = endpoint
+				return Path{ID: "chosen", Dial: dial}, nil
+			}
+			return Path{ID: "seed", Dial: dial, ResolverID: "routed", Release: func() { close(closed) },
+				Lookup: func(_ context.Context, name string, family Family) (Answers, error) {
+					if name != "chosen.test" {
+						t.Errorf("routed resolver asked for %q", name)
+					}
+					select {
+					case <-closed:
+						t.Error("routed resolver used after release")
+					default:
+					}
+					if family == IPv4 {
+						return Answers{}, Destination
+					}
+					answer := testIP1
+					if now.After(time.Unix(100, 0)) {
+						answer = testIP2
+					}
+					return Answers{Addresses: []netip.Addr{answer}, TTLKnown: true, TTL: time.Second}, nil
+				}}, nil
+		},
+	}
+	p := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: Server,
+		Candidates: []Candidate{{Engine: "xray", Link: testIP1.String()}}}
+	seed, err := backend.Open(t.Context(), session, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Candidates = []Candidate{{Engine: "xray", Link: "chosen.test"}}
+	chosen, err := backend.Open(t.Context(), session, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(chosen)
+	if endpoint, ok := chosen.ServerEndpoint(p.Candidates[0], "chosen.test"); !ok || !slices.Equal(endpoint.Addresses, checked.Addresses) {
+		t.Fatalf("checked server endpoint = %v, %v", endpoint.Addresses, ok)
+	}
+	release(seed)
+	now = now.Add(2 * time.Second)
+	refreshed, err := session.CurrentEndpoint(t.Context(), checked)
+	if err != nil || !slices.Equal(refreshed.Addresses, []netip.Addr{testIP2}) {
+		t.Fatalf("refreshed endpoint = %v, %v", refreshed.Addresses, err)
+	}
+	release(chosen)
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("carrier outlived its last dependent route")
+	}
+}
+
+func TestServerReplacementsDoNotKeepRetiredCarriersAlive(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	dial := (&net.Dialer{}).DialContext
+	seedHost := testIP1.String()
+	closed := make(chan string, 4)
+	backend := Backend{
+		Physical: func(context.Context) (Path, error) {
+			return Path{ID: "physical", Dial: dial}, nil
+		},
+		CandidateHost: func(c Candidate) (string, error) { return c.Link, nil },
+		Server: func(_ context.Context, _ *Session, _ Policy, c Candidate, _ Path, _ Endpoint) (Path, error) {
+			return Path{ID: c.Link, Dial: dial, ResolverID: c.Link, Release: func() { closed <- c.Link },
+				Lookup: func(_ context.Context, _ string, family Family) (Answers, error) {
+					if c.Link != seedHost {
+						t.Errorf("replacement %q used as a resolver", c.Link)
+					}
+					if family == IPv4 {
+						return Answers{}, Destination
+					}
+					return Answers{Addresses: []netip.Addr{testIP2}}, nil
+				}}, nil
+		},
+	}
+	open := func(host string) Path {
+		t.Helper()
+		p := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: Server,
+			Candidates: []Candidate{{Engine: "xray", Link: host}}}
+		path, err := backend.Open(t.Context(), session, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { release(path) })
+		return path
+	}
+	seed := open(seedHost)
+	a := open("a.test")
+	release(seed)
+	expectClose := func(want string) {
+		t.Helper()
+		select {
+		case got := <-closed:
+			if got != want {
+				t.Fatalf("closed %q, want %q", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%q did not close", want)
+		}
+	}
+	b := open("b.test")
+	release(a)
+	expectClose("a.test")
+	c := open("c.test")
+	release(b)
+	expectClose("b.test")
+	release(c)
+	expectClose("c.test")
+	expectClose(seedHost)
+}
+
 func TestAnotherScopeResolvesItsCandidateThroughTheEstablishedServer(t *testing.T) {
 	for _, test := range []struct {
 		name   string

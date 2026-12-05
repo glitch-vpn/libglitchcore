@@ -45,6 +45,13 @@ type Path struct {
 	Release    func()
 	hold       func() (func(), bool)
 	bootstrap  firstHop
+	server     firstHop
+	endpoint   Endpoint
+}
+
+// ServerEndpoint returns the address set checked while opening this exact carrier.
+func (p Path) ServerEndpoint(candidate Candidate, host string) (Endpoint, bool) {
+	return p.endpoint, p.server != (firstHop{}) && p.server == anchorOf(candidate, host)
 }
 
 type Scope struct {
@@ -59,6 +66,34 @@ type Endpoint struct {
 	Addresses []netip.Addr
 	ExpiresAt time.Time
 	refs      []lookupRef
+	refresh   func(context.Context) (Endpoint, error)
+	hold      func() (func(), bool)
+}
+
+// CurrentEndpoint refreshes an expired answer only on the path that resolved it.
+func (s *Session) CurrentEndpoint(ctx context.Context, endpoint Endpoint) (Endpoint, error) {
+	if err := s.contextError(ctx); err != nil {
+		return Endpoint{}, err
+	}
+	if endpoint.ExpiresAt.IsZero() || s.now().Before(endpoint.ExpiresAt) {
+		return endpoint, nil
+	}
+	if endpoint.refresh == nil {
+		return Endpoint{}, Stale
+	}
+	return endpoint.refresh(ctx)
+}
+
+// RetryEndpoint drops the failed answers without changing their resolver.
+func (s *Session) RetryEndpoint(ctx context.Context, endpoint Endpoint) (Endpoint, error) {
+	if err := s.contextError(ctx); err != nil {
+		return Endpoint{}, err
+	}
+	if endpoint.refresh == nil {
+		return Endpoint{}, Unavailable
+	}
+	s.forget(endpoint.refs)
+	return endpoint.refresh(ctx)
 }
 
 type cacheKey struct {
@@ -145,9 +180,17 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 		return Endpoint{}, NoEligibleRoute
 	}
 	key := cacheKey{path: path.ID, resolver: path.ResolverID, name: name, scope: scope, family: family, bootstrap: path.bootstrap}
+	resolved := func(ips []netip.Addr, refs []lookupRef) Endpoint {
+		endpoint := makeEndpoint(host, ips, refs)
+		endpoint.hold = path.hold
+		endpoint.refresh = func(ctx context.Context) (Endpoint, error) {
+			return s.Resolve(ctx, path, scope, host, family)
+		}
+		return endpoint
+	}
 	if family != AnyFamily {
 		ips, ref, err := s.cached(ctx, key, path)
-		return makeEndpoint(host, ips, []lookupRef{ref}), err
+		return resolved(ips, []lookupRef{ref}), err
 	}
 
 	type lookupResult struct {
@@ -177,7 +220,7 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 	if len(ips) == 0 {
 		return Endpoint{}, preferredError(err4, r6.err)
 	}
-	return makeEndpoint(host, ips, []lookupRef{ref4, r6.ref}), nil
+	return resolved(ips, []lookupRef{ref4, r6.ref}), nil
 }
 
 func makeEndpoint(host string, ips []netip.Addr, refs []lookupRef) Endpoint {

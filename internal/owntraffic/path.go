@@ -10,7 +10,7 @@ import (
 )
 
 type Backend struct {
-	// Physical binds TCP and System DNS to the eligible non-VPN interface.
+	// Physical binds transport sockets and System DNS to the eligible non-VPN interface.
 	// System DNS must query the exact name, without a search list or multicast.
 	// The platform reports Offline only when it knows there is no network.
 	Physical func(context.Context) (Path, error)
@@ -31,7 +31,7 @@ type provenServer struct {
 	seed       Policy
 	host       string
 	seedLookup bool
-	latest     Path
+	resolver   Path
 }
 
 func anchorOf(c Candidate, host string) firstHop {
@@ -328,7 +328,7 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 					err = nil
 				}
 				if err == nil {
-					endpoint, err = s.Resolve(ctx, routed, Scope{Owner: p.Scope}, host, AnyFamily)
+					endpoint, err = s.Resolve(ctx, p.serverDNS(s, routed), Scope{Owner: p.Scope}, host, AnyFamily)
 				}
 			} else {
 				endpoint, err = p.ResolveFirstHop(ctx, s, physical, candidate, host)
@@ -345,7 +345,12 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 					if proof.anchor == anchor {
 						proof.seedLookup = path.Lookup != nil
 					}
-					proof.latest = path
+					if throughEstablished {
+						// A replacement must not keep every previous server alive.
+						proof.resolver = routed
+					} else {
+						proof.resolver = path
+					}
 					s.mu.Lock()
 					if s.ctx.Err() == nil {
 						s.proven[physical.ID] = proof
@@ -370,15 +375,15 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 
 // borrowServer reuses a live resolver, or reopens the one approved physical seed after idle expiry.
 func (b Backend) borrowServer(ctx context.Context, s *Session, p Policy, physical Path, proof provenServer, active Path) (Path, error) {
-	if path := proof.latest; path.hold != nil && p.canResolveOn(path.Lookup != nil) {
+	if path := proof.resolver; path.hold != nil && p.canResolveOn(path.Lookup != nil) {
 		if drop, ok := path.hold(); ok {
 			path.Release = drop
-			return p.serverDNS(s, path), nil
+			return path, nil
 		}
 	}
 	if active.ID != "" && p.canResolveOn(active.Lookup != nil) {
 		active.Release = nil
-		return p.serverDNS(s, active), nil
+		return active, nil
 	}
 	if proof.anchor == (firstHop{}) {
 		if active.ID != "" {
@@ -394,17 +399,22 @@ func (b Backend) borrowServer(ctx context.Context, s *Session, p Policy, physica
 	if err != nil {
 		return Path{}, err
 	}
-	path, err := b.openServer(ctx, s, proof.seed, candidate, physical, endpoint)
-	if err != nil {
-		return Path{}, err
-	}
-	return p.serverDNS(s, path), nil
+	return b.openServer(ctx, s, proof.seed, candidate, physical, endpoint)
 }
 
 func (b Backend) openServer(ctx context.Context, s *Session, p Policy, c Candidate, physical Path, endpoint Endpoint) (Path, error) {
+	dropResolver := func() {}
+	if endpoint.hold != nil {
+		var ok bool
+		dropResolver, ok = endpoint.hold()
+		if !ok {
+			return Path{}, Stale
+		}
+	}
 	path, err := b.Server(ctx, s, p, c, physical, endpoint)
 	path, err = checkedPath(ctx, s, path, err)
 	if err != nil {
+		dropResolver()
 		return Path{}, err
 	}
 	dropPhysical := func() {}
@@ -413,6 +423,7 @@ func (b Backend) openServer(ctx context.Context, s *Session, p Policy, c Candida
 		dropPhysical, ok = physical.hold()
 		if !ok {
 			release(path)
+			dropResolver()
 			return Path{}, Stale
 		}
 	}
@@ -421,8 +432,11 @@ func (b Backend) openServer(ctx context.Context, s *Session, p Policy, c Candida
 		if closeServer != nil {
 			closeServer()
 		}
+		dropResolver()
 		dropPhysical()
 	}
+	path.server = anchorOf(c, endpoint.Name)
+	path.endpoint = endpoint
 	return holdPath(path), nil
 }
 
