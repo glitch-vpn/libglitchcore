@@ -1,8 +1,14 @@
 package xrayconfig
 
 import (
+	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/reality"
+	"github.com/xtls/xray-core/transport/internet/splithttp"
 )
 
 const (
@@ -127,5 +133,136 @@ func TestStream_SecurityIsTrimmedBeforeItIsRead(t *testing.T) {
 	}
 	if _, err := BuildConfig([]string{vmessShared(t, map[string]any{"tls": " reality"})}, BalancerOptions{}, RoutingProfile{}, "none"); err == nil {
 		t.Fatal("vmess reality accepted")
+	}
+}
+
+func TestStream_XHTTPExtraDecodedOnceAndPreservesAllFields(t *testing.T) {
+	pubKey := strings.Repeat("A", 43)
+	extra := `{
+		"headers":{"X-Plus":"a+b=c","X-Pct":"50%off 100%25","X-Note":"привет-世界"},
+		"xPaddingBytes":"100-200",
+		"xPaddingObfsMode":true,
+		"xPaddingKey":"pad_k",
+		"xPaddingHeader":"X-Pad",
+		"xPaddingMethod":"repeat-x",
+		"xPaddingPlacement":"header",
+		"noGRPCHeader":true,
+		"scMaxEachPostBytes":"65536-131072",
+		"scMinPostsIntervalMs":"10-20",
+		"scMaxBufferedPosts":16,
+		"scStreamUpServerSecs":"25-50",
+		"xmux":{
+			"maxConcurrency":"4-8",
+			"cMaxReuseTimes":"16-32",
+			"hMaxRequestTimes":"100-200",
+			"hMaxReusableSecs":"60-120",
+			"hKeepAlivePeriod":30
+		},
+		"downloadSettings":{
+			"address":"dl.example.com",
+			"port":8443,
+			"network":"xhttp",
+			"security":"reality",
+			"realitySettings":{
+				"serverName":"dl-sni.example.com",
+				"fingerprint":"chrome",
+				"publicKey":"` + pubKey + `",
+				"shortId":"0123",
+				"spiderX":"/dl+spx"
+			},
+			"xhttpSettings":{"path":"/down","host":"dl-host.example.com"},
+			"sockopt":{"tcpKeepAliveInterval":25}
+		}
+	}`
+	link := testVLESSLink + "type=xhttp&security=tls&path=/up&mode=stream-up&extra=" + url.QueryEscape(extra)
+	res, err := BuildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+	if err != nil {
+		t.Fatalf("BuildConfig: %v", err)
+	}
+	gotExtra := res.Config.OutboundConfigs[0].StreamSetting.XHTTPSettings.Extra
+	if !json.Valid(gotExtra) || string(gotExtra) != extra {
+		t.Fatalf("Extra changed:\ngot:  %s\nwant: %s", gotExtra, extra)
+	}
+	built, err := res.Config.Build()
+	if err != nil {
+		t.Fatalf("xray Build: %v", err)
+	}
+	var sc *internet.StreamConfig
+	for _, ob := range built.Outbound {
+		if ob.Tag == OutboundTag {
+			sender, err := ob.SenderSettings.GetInstance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sc = sender.(interface{ GetStreamSettings() *internet.StreamConfig }).GetStreamSettings()
+		}
+	}
+	if sc == nil || len(sc.TransportSettings) == 0 {
+		t.Fatal("built outbound has no transport settings")
+	}
+	rawCfg, err := sc.TransportSettings[0].Settings.GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := rawCfg.(*splithttp.Config)
+	if cfg.Headers["X-Plus"] != "a+b=c" || cfg.Headers["X-Pct"] != "50%off 100%25" || cfg.Headers["X-Note"] != "привет-世界" {
+		t.Fatalf("headers = %#v", cfg.Headers)
+	}
+	if !cfg.XPaddingObfsMode || cfg.XPaddingKey != "pad_k" || cfg.XPaddingHeader != "X-Pad" ||
+		cfg.XPaddingMethod != "repeat-x" || cfg.XPaddingPlacement != "header" ||
+		cfg.XPaddingBytes.From != 100 || cfg.XPaddingBytes.To != 200 {
+		t.Fatalf("padding = %+v", cfg)
+	}
+	if !cfg.NoGRPCHeader || cfg.ScMaxBufferedPosts != 16 ||
+		cfg.ScMaxEachPostBytes.From != 65536 || cfg.ScMaxEachPostBytes.To != 131072 ||
+		cfg.ScMinPostsIntervalMs.From != 10 || cfg.ScMinPostsIntervalMs.To != 20 ||
+		cfg.ScStreamUpServerSecs.From != 25 || cfg.ScStreamUpServerSecs.To != 50 {
+		t.Fatalf("post settings = %+v", cfg)
+	}
+	if cfg.Xmux == nil || cfg.Xmux.MaxConcurrency.From != 4 || cfg.Xmux.MaxConcurrency.To != 8 ||
+		cfg.Xmux.CMaxReuseTimes.From != 16 || cfg.Xmux.CMaxReuseTimes.To != 32 ||
+		cfg.Xmux.HMaxRequestTimes.From != 100 || cfg.Xmux.HMaxRequestTimes.To != 200 ||
+		cfg.Xmux.HMaxReusableSecs.From != 60 || cfg.Xmux.HMaxReusableSecs.To != 120 ||
+		cfg.Xmux.HKeepAlivePeriod != 30 {
+		t.Fatalf("xmux = %+v", cfg.Xmux)
+	}
+	dl := cfg.DownloadSettings
+	if dl == nil || dl.Address.GetDomain() != "dl.example.com" || dl.Port != 8443 ||
+		dl.SocketSettings == nil || dl.SocketSettings.TcpKeepAliveInterval != 25 {
+		t.Fatalf("downloadSettings = %+v", dl)
+	}
+	if len(dl.SecuritySettings) == 0 {
+		t.Fatal("downloadSettings missing REALITY config")
+	}
+	secRaw, err := dl.SecuritySettings[0].GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := secRaw.(*reality.Config)
+	if rc.ServerName != "dl-sni.example.com" || rc.SpiderX != "/dl+spx" || rc.Fingerprint != "chrome" {
+		t.Fatalf("downloadSettings REALITY = %+v", rc)
+	}
+}
+
+func TestStream_XHTTPExtraAcceptsDoublyEncodedAndRejectsInvalidJSON(t *testing.T) {
+	raw := `{"noGRPCHeader":true,"headers":{"X-A":"1"}}`
+	doubly := testVLESSLink + "type=xhttp&security=tls&extra=" + url.QueryEscape(url.QueryEscape(raw))
+	res := buildLink(t, doubly)
+	if got := string(res.Config.OutboundConfigs[0].StreamSetting.XHTTPSettings.Extra); got != raw {
+		t.Fatalf("doubly encoded extra = %q, want %q", got, raw)
+	}
+
+	for name, bad := range map[string]string{
+		"truncated":  url.QueryEscape(`{"noGRPCHeader":`),
+		"bad_escape": url.QueryEscape(`%ZZnotjson`),
+		"plain_text": url.QueryEscape(`not-json`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			link := testVLESSLink + "type=xhttp&security=tls&extra=" + bad
+			_, err := BuildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+			if err == nil {
+				t.Fatalf("BuildConfig accepted invalid xhttp extra (%s)", name)
+			}
+		})
 	}
 }

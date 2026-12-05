@@ -350,10 +350,12 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			Path: q.Get("path"),
 			Mode: q.Get("mode"), // "packet-up", "stream-up", "auto"
 		}
-		if extra := q.Get("extra"); extra != "" {
-			if decodedExtra, err := url.QueryUnescape(extra); err == nil {
-				xhttp.Extra = json.RawMessage(decodedExtra)
+		if extra := strings.TrimSpace(q.Get("extra")); extra != "" {
+			parsed, perr := parseXHTTPExtra(extra)
+			if perr != nil {
+				return nil, nil, perr
 			}
+			xhttp.Extra = parsed
 		}
 		if h := q.Get("host"); h != "" {
 			xhttp.Host = h
@@ -432,6 +434,16 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		TCPKeepAliveInterval: 15,
 	}
 	return stream, gap, nil
+}
+
+func parseXHTTPExtra(raw string) (json.RawMessage, error) {
+	if json.Valid([]byte(raw)) {
+		return json.RawMessage(raw), nil
+	}
+	if decoded, err := url.QueryUnescape(raw); err == nil && json.Valid([]byte(decoded)) {
+		return json.RawMessage(decoded), nil
+	}
+	return nil, fmt.Errorf("invalid xhttp extra JSON")
 }
 
 // lookupIPv4 is the resolver preResolveIPv4 asks; tests replace it.
