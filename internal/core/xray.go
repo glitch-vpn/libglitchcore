@@ -490,6 +490,11 @@ func (c *xrayDialConn) Close() error {
 	return c.Conn.Close()
 }
 
+// Implement xray's finalmask.TcpMaskConn so XTLS Vision unwraps to the raw *net.TCPConn for splice.
+func (*xrayDialConn) TcpMaskConn()        {}
+func (c *xrayDialConn) RawConn() net.Conn { return c.Conn }
+func (*xrayDialConn) Splice() bool        { return true }
+
 // xrayLivenessTraffic is what the liveness loop reads: the user's own flows
 // through the main exit, never the core's probes.
 func (x *CoreController) xrayLivenessTraffic() (rx, tx uint64, ok bool) {

@@ -4,17 +4,23 @@ package xraydialer
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	xrayNet "github.com/xtls/xray-core/common/net"
+	xrayProxy "github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/stat"
+	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 )
 
 func TestManagedBindingRefusesBeforeActivation(t *testing.T) {
@@ -82,7 +88,7 @@ func TestManagedSocketReleaseCancelsPendingDialsAndClosesCarriers(t *testing.T) 
 		default:
 			return nil, owntraffic.AddressRejected
 		}
-	}, false)
+	}, socketPolicy{})
 	defer release()
 	opts := &internet.SocketConfig{Interface: marker}
 	dial := func(port xrayNet.Port) (net.Conn, error) {
@@ -126,7 +132,7 @@ func TestRawManagedSocketClosesWithItsCallingFlow(t *testing.T) {
 	defer remote.Close()
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return first, nil
-	}, true)
+	}, socketPolicy{closeWithCaller: true, replaceOnRetry: true})
 	defer release()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -140,4 +146,117 @@ func TestRawManagedSocketClosesWithItsCallingFlow(t *testing.T) {
 	if _, err := remote.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("socket survived a failed flow: %v", err)
 	}
+}
+
+func TestDialCheckedTimesOutBlackholedFirstAddressAndMovesToNext(t *testing.T) {
+	endpoint := owntraffic.Endpoint{Name: "entry.test", Addresses: []netip.Addr{
+		netip.MustParseAddr("3000::12"), netip.MustParseAddr("3000::13"),
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	var attempts []string
+	started := time.Now()
+	conn, err := DialChecked(ctx, endpoint, "tcp", "entry.test:443", func(actx context.Context, _, addr string) (net.Conn, error) {
+		attempts = append(attempts, addr)
+		if addr == "[3000::12]:443" {
+			<-actx.Done()
+			return nil, actx.Err()
+		}
+		local, remote := net.Pipe()
+		remote.Close()
+		return local, nil
+	})
+	if err != nil {
+		t.Fatalf("DialChecked failed instead of moving to second address: %v (attempts=%v)", err, attempts)
+	}
+	conn.Close()
+	if len(attempts) != 2 || attempts[0] != "[3000::12]:443" || attempts[1] != "[3000::13]:443" {
+		t.Fatalf("attempts = %v", attempts)
+	}
+	if elapsed := time.Since(started); elapsed >= 280*time.Millisecond {
+		t.Fatalf("blackholed first address spent %s of 300ms budget", elapsed)
+	}
+}
+
+func TestManagedSocketUnwrapsToRawTCPConnForVisionSplice(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			defer c.Close()
+			_, _ = io.Copy(io.Discard, c)
+		}
+	}()
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	wantTCP := raw.(*net.TCPConn)
+
+	// Wrap with attemptConn (multi-address DialChecked) -> socketConn -> xray TLS -> stat.CounterConnection.
+	wrapped := &attemptConn{Conn: wantTCP, release: func() {}}
+	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+		return wrapped, nil
+	}, socketPolicy{closeWithCaller: true, replaceOnRetry: true})
+	defer release()
+	managed, err := (&managedSystemDialer{}).Dial(t.Context(), nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), &internet.SocketConfig{Interface: marker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.Close()
+	tlsWrapped := xrayTLS.Client(managed, &tls.Config{ServerName: "entry.test"})
+	statWrapped := &stat.CounterConnection{Connection: tlsWrapped}
+
+	got, _, _ := xrayProxy.UnwrapRawConn(statWrapped)
+	if got != wantTCP {
+		t.Fatalf("UnwrapRawConn = %T (%p), want *net.TCPConn (%p)", got, got, wantTCP)
+	}
+}
+
+func TestManagedSocketRetriesReplacePreviousAndSubmitErrorClosesImmediately(t *testing.T) {
+	var open, maxOpen atomic.Int32
+	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+		c, peer := net.Pipe()
+		peer.Close()
+		cur := open.Add(1)
+		for {
+			prev := maxOpen.Load()
+			if cur <= prev || maxOpen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		return &countingCloseConn{Conn: c, onClose: func() { open.Add(-1) }}, nil
+	}, socketPolicy{closeWithCaller: true, replaceOnRetry: true})
+	defer release()
+
+	ctx, tracker := attachManagedError(t.Context())
+	defer tracker.finish()
+	opts := &internet.SocketConfig{Interface: marker}
+	for range 5 {
+		if _, err := (&managedSystemDialer{}).Dial(ctx, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if maxOpen.Load() != 1 || open.Load() != 1 {
+		t.Fatalf("retries accumulated sockets: open=%d maxOpen=%d, want 1", open.Load(), maxOpen.Load())
+	}
+	tracker.SubmitError(errors.New("x509: certificate signed by unknown authority"))
+	if open.Load() != 0 {
+		t.Fatalf("failed handshake left %d open sockets", open.Load())
+	}
+}
+
+type countingCloseConn struct {
+	net.Conn
+	once    sync.Once
+	onClose func()
+}
+
+func (c *countingCloseConn) Close() error {
+	c.once.Do(c.onClose)
+	return c.Conn.Close()
 }

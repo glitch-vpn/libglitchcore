@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 )
 
 // xrayUserTraffic counts the payload of the user's own flows at xray's
@@ -166,22 +167,26 @@ func (m *xrayExitManager) GetDefaultHandler() outbound.Handler {
 }
 
 func (m *xrayExitManager) announcing(handler outbound.Handler) outbound.Handler {
-	if handler == nil || !m.exit[handler.Tag()] {
-		return handler
+	if handler == nil {
+		return nil
 	}
-	return xrayExitHandler{Handler: handler}
+	return xrayExitHandler{Handler: handler, isExit: m.exit[handler.Tag()]}
 }
 
-// xrayExitHandler is an outbound of the main exit, taking the flow it is handed
-// as it is.
+// xrayExitHandler tracks managed flow cleanup and reports main-exit flows.
 type xrayExitHandler struct {
 	outbound.Handler
+	isExit bool
 }
 
 func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
-	if flow, ok := ctx.Value(xrayUserFlowKey{}).(*xrayUserFlow); ok {
-		flow.reachedExit()
+	if h.isExit {
+		if flow, ok := ctx.Value(xrayUserFlowKey{}).(*xrayUserFlow); ok {
+			flow.reachedExit()
+		}
 	}
+	ctx, finish := xraydialer.TrackFlow(ctx)
+	defer finish()
 	h.Handler.Dispatch(ctx, link)
 }
 

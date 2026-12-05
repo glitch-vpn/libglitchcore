@@ -7,14 +7,17 @@ import (
 	"crypto/rand"
 	"errors"
 	"net"
+	"net/http/httptrace"
 	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	xrayCtx "github.com/xtls/xray-core/common/ctx"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xraySession "github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -22,13 +25,32 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-const managedSocketPrefix = "glitch-own-traffic:"
+const (
+	managedSocketPrefix      = "glitch-own-traffic:"
+	defaultDialCheckedBudget = 15 * time.Second
+)
 
 var (
 	managedSocketID       atomic.Uint64
 	managedSockets        sync.Map
 	managedSocketsEnabled atomic.Bool
+	flowTrackers          sync.Map
 )
+
+func ManagedSocketsEnabled() bool { return managedSocketsEnabled.Load() }
+
+// OpenManagedSocketCount reports the number of currently open managed sockets.
+func OpenManagedSocketCount() int {
+	total := 0
+	managedSockets.Range(func(_, v any) bool {
+		s := v.(*managedSocket)
+		s.mu.Lock()
+		total += len(s.conns)
+		s.mu.Unlock()
+		return true
+	})
+	return total
+}
 
 // EnableManagedSockets must run during initialization, before xray can dial.
 var EnableManagedSockets = sync.OnceFunc(func() {
@@ -50,7 +72,7 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 		return nil, owntraffic.Unsupported
 	}
 	conn, err := socket.(*managedSocket).connect(ctx, dst.Network.SystemString(), dst.NetAddr())
-	if tracker, _ := ctx.Value(managedErrorKey{}).(*managedError); tracker != nil {
+	if tracker := flowTrackerFor(ctx); tracker != nil {
 		tracker.recordSocketAttempt(err)
 	}
 	if err == nil && dst.Network == xrayNet.Network_UDP {
@@ -60,11 +82,31 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 	return conn, err
 }
 
+type socketPolicy struct {
+	closeWithCaller    bool
+	replaceOnRetry     bool
+	requireHTTPGotConn bool
+}
+
+type attemptKey struct {
+	flow    any
+	network string
+}
+
 // The marker survives transport-owned redials that discard the caller's context.
-func registerManagedSocket(dial owntraffic.Dial, closeWithCaller bool) (string, func()) {
+func registerManagedSocket(dial owntraffic.Dial, policy socketPolicy) (string, func()) {
 	key := managedSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
 	ctx, cancel := context.WithCancel(context.Background())
-	socket := &managedSocket{dial: dial, closeWithCaller: closeWithCaller, ctx: ctx, cancel: cancel, conns: make(map[*socketConn]struct{})}
+	socket := &managedSocket{
+		dial:               dial,
+		closeWithCaller:    policy.closeWithCaller,
+		replaceOnRetry:     policy.replaceOnRetry,
+		requireHTTPGotConn: policy.requireHTTPGotConn,
+		ctx:                ctx,
+		cancel:             cancel,
+		conns:              make(map[*socketConn]struct{}),
+		inflight:           make(map[attemptKey]*socketConn),
+	}
 	managedSockets.Store(key, socket)
 	return key, func() {
 		managedSockets.Delete(key)
@@ -73,17 +115,53 @@ func registerManagedSocket(dial owntraffic.Dial, closeWithCaller bool) (string, 
 }
 
 type managedSocket struct {
-	dial            owntraffic.Dial
-	closeWithCaller bool
-	ctx             context.Context
-	cancel          context.CancelFunc
-	mu              sync.Mutex
-	conns           map[*socketConn]struct{}
+	dial               owntraffic.Dial
+	closeWithCaller    bool
+	replaceOnRetry     bool
+	requireHTTPGotConn bool
+	ctx                context.Context
+	cancel             context.CancelFunc
+	mu                 sync.Mutex
+	conns              map[*socketConn]struct{}
+	inflight           map[attemptKey]*socketConn
+}
+
+func flowTrackerFor(ctx context.Context) *managedError {
+	if tracker, _ := ctx.Value(managedErrorKey{}).(*managedError); tracker != nil {
+		return tracker
+	}
+	if id := xrayCtx.IDFromContext(ctx); id != 0 {
+		if v, ok := flowTrackers.Load(id); ok {
+			return v.(*managedError)
+		}
+	}
+	return nil
+}
+
+func flowAttemptKey(ctx context.Context, tracker *managedError, network string) (attemptKey, bool) {
+	if tracker != nil {
+		return attemptKey{flow: tracker, network: network}, true
+	}
+	if outbounds := xraySession.OutboundsFromContext(ctx); len(outbounds) > 0 {
+		return attemptKey{flow: outbounds[len(outbounds)-1], network: network}, true
+	}
+	return attemptKey{}, false
 }
 
 func (s *managedSocket) connect(caller context.Context, network, addr string) (*socketConn, error) {
 	if s.ctx.Err() != nil {
 		return nil, owntraffic.Stale
+	}
+	tracker := flowTrackerFor(caller)
+	akey, hasAttemptKey := flowAttemptKey(caller, tracker, network)
+	if s.replaceOnRetry && hasAttemptKey {
+		s.mu.Lock()
+		prev := s.inflight[akey]
+		delete(s.inflight, akey)
+		s.mu.Unlock()
+		if prev != nil {
+			_ = prev.Close()
+		}
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(caller))
 	stop := context.AfterFunc(s.ctx, cancel)
@@ -112,16 +190,33 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 		cancel()
 		s.mu.Lock()
 		delete(s.conns, conn)
+		if s.replaceOnRetry && hasAttemptKey && s.inflight[akey] == conn {
+			delete(s.inflight, akey)
+		}
 		stop := stopClose
 		s.mu.Unlock()
 		stop()
+		if tracker != nil {
+			tracker.removeSocket(conn)
+		}
 	})
+	var replaced *socketConn
 	s.conns[conn] = struct{}{}
+	if s.replaceOnRetry && hasAttemptKey {
+		replaced = s.inflight[akey]
+		s.inflight[akey] = conn
+	}
 	if s.closeWithCaller {
-		// xray's raw TLS dial does not close the socket on handshake failure.
+		// xray's per-flow transport dialers do not close sockets on handshake failure.
 		stopClose = context.AfterFunc(caller, func() { conn.Close() })
 	}
 	s.mu.Unlock()
+	if replaced != nil {
+		_ = replaced.Close()
+	}
+	if tracker != nil {
+		tracker.addSocket(conn, s.requireHTTPGotConn)
+	}
 	return conn, nil
 }
 
@@ -130,6 +225,7 @@ func (s *managedSocket) close() {
 	s.mu.Lock()
 	conns := s.conns
 	s.conns = nil
+	s.inflight = nil
 	s.mu.Unlock()
 	for conn := range conns {
 		conn.Close()
@@ -145,6 +241,11 @@ func (c *socketConn) Close() error {
 	c.release()
 	return c.Conn.Close()
 }
+
+// Implement xray's finalmask.TcpMaskConn so XTLS Vision unwraps to the raw *net.TCPConn for splice.
+func (*socketConn) TcpMaskConn()        {}
+func (c *socketConn) RawConn() net.Conn { return c.Conn }
+func (*socketConn) Splice() bool        { return true }
 
 type managedPacketConn struct {
 	*socketConn
@@ -200,7 +301,7 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 		failures[ob.Tag] = reason
 		failMarker, failDrop := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 			return nil, reason
-		}, false)
+		}, socketPolicy{})
 		releases = append(releases, failDrop)
 		xrayconfig.DisableManagedOutbound(ob, failMarker)
 	}
@@ -230,10 +331,24 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 				}
 				return checkedDial(ctx, network, net.JoinHostPort(target.Host, port))
 			}
+		} else if ob.Protocol == "socks" {
+			baseDial := dial
+			dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if network == "udp" {
+					if host, _, err := net.SplitHostPort(addr); err == nil {
+						if _, perr := netip.ParseAddr(host); perr == nil {
+							relayTarget := target
+							relayTarget.Host = host
+							relayTarget.Link = ""
+							return bind(relayTarget)(ctx, network, addr)
+						}
+					}
+				}
+				return baseDial(ctx, network, addr)
+			}
 		}
-		raw := ob.StreamSetting == nil || ob.StreamSetting.Network == nil ||
-			*ob.StreamSetting.Network == "raw" || *ob.StreamSetting.Network == "tcp"
-		marker, drop := registerManagedSocket(dial, raw)
+		policy := socketPolicyFor(ob)
+		marker, drop := registerManagedSocket(dial, policy)
 		var dlMarker string
 		var dlDrop func()
 		if hasDownload {
@@ -244,7 +359,7 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 					dlTarget.Link = ""
 				}
 			}
-			dlMarker, dlDrop = registerManagedSocket(bind(dlTarget), false)
+			dlMarker, dlDrop = registerManagedSocket(bind(dlTarget), socketPolicy{requireHTTPGotConn: true})
 		}
 		if err := xrayconfig.MarkManagedServerDial(ob, marker, dlMarker); err != nil {
 			drop()
@@ -262,6 +377,36 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 	return release, failures, nil
 }
 
+func socketPolicyFor(ob *xrayConf.OutboundDetourConfig) socketPolicy {
+	if ob.StreamSetting == nil || ob.StreamSetting.Network == nil {
+		return socketPolicy{closeWithCaller: true, replaceOnRetry: true}
+	}
+	switch string(*ob.StreamSetting.Network) {
+	case "tcp", "raw", "httpupgrade", "websocket":
+		return socketPolicy{closeWithCaller: true, replaceOnRetry: true}
+	case "grpc":
+		return socketPolicy{replaceOnRetry: true}
+	case "xhttp":
+		return socketPolicy{requireHTTPGotConn: true}
+	default:
+		return socketPolicy{}
+	}
+}
+
+type attemptConn struct {
+	net.Conn
+	release func()
+}
+
+func (c *attemptConn) Close() error {
+	c.release()
+	return c.Conn.Close()
+}
+
+func (*attemptConn) TcpMaskConn()        {}
+func (c *attemptConn) RawConn() net.Conn { return c.Conn }
+func (*attemptConn) Splice() bool        { return true }
+
 func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, addr string, dial owntraffic.Dial) (net.Conn, error) {
 	if network != "tcp" && network != "udp" {
 		return nil, owntraffic.Unsupported
@@ -274,16 +419,44 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 	if err != nil || port == 0 || len(endpoint.Addresses) == 0 {
 		return nil, owntraffic.AddressRejected
 	}
-	for _, ip := range endpoint.Addresses {
+	overallDeadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline && len(endpoint.Addresses) > 1 {
+		overallDeadline = time.Now().Add(defaultDialCheckedBudget)
+	}
+	for i, ip := range endpoint.Addresses {
 		if ctx.Err() != nil {
 			return nil, context.Cause(ctx)
 		}
-		conn, err := dial(ctx, network, netip.AddrPortFrom(ip, uint16(port)).String())
-		if err == nil && conn != nil {
+		attempt := ctx
+		cancelAttempt := func(error) {}
+		stopTimer := func() bool { return true }
+		if remaining := len(endpoint.Addresses) - i; remaining > 1 {
+			budget := time.Until(overallDeadline)
+			if budget <= 0 {
+				return nil, owntraffic.Unavailable
+			}
+			perAddr := budget / time.Duration(remaining)
+			if perAddr <= 0 {
+				perAddr = time.Millisecond
+			}
+			attempt, cancelAttempt = context.WithCancelCause(ctx)
+			timer := time.AfterFunc(perAddr, func() { cancelAttempt(owntraffic.Unavailable) })
+			stopTimer = timer.Stop
+		}
+		conn, err := dial(attempt, network, netip.AddrPortFrom(ip, uint16(port)).String())
+		timedOut := !stopTimer()
+		if err == nil && conn != nil && !timedOut {
+			if attempt != ctx {
+				return &attemptConn{Conn: conn, release: sync.OnceFunc(func() { cancelAttempt(nil) })}, nil
+			}
 			return conn, nil
 		}
 		if conn != nil {
 			conn.Close()
+		}
+		cancelAttempt(nil)
+		if timedOut || (ctx.Err() == nil && errors.Is(context.Cause(attempt), owntraffic.Unavailable)) {
+			err = owntraffic.Unavailable
 		}
 		var op *net.OpError
 		reason := owntraffic.Reason(err)
@@ -325,16 +498,104 @@ func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr str
 }
 
 type managedError struct {
-	mu       sync.Mutex
-	socket   error
-	terminal error
-	retried  atomic.Bool
+	mu            sync.Mutex
+	socket        error
+	terminal      error
+	failed        bool
+	httpConnected bool
+	sockets       map[*socketConn]bool
+	flowID        xrayCtx.ID
+	retried       atomic.Bool
 }
 
 type managedErrorKey struct{}
 
+func TrackFlow(ctx context.Context) (context.Context, func()) {
+	if !managedSocketsEnabled.Load() {
+		return ctx, func() {}
+	}
+	if _, ok := ctx.Value(managedErrorKey{}).(*managedError); ok {
+		return ctx, func() {}
+	}
+	ctx, tracker := attachManagedError(ctx)
+	return ctx, tracker.finish
+}
+
+func attachManagedError(ctx context.Context) (context.Context, *managedError) {
+	id := xrayCtx.IDFromContext(ctx)
+	if id == 0 {
+		id = xraySession.NewID()
+		ctx = xrayCtx.ContextWithID(ctx, id)
+	}
+	tracker := &managedError{flowID: id}
+	flowTrackers.Store(id, tracker)
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { tracker.markHTTPConnected() },
+	})
+	ctx = context.WithValue(ctx, managedErrorKey{}, tracker)
+	ctx = xraySession.TrackedConnectionError(ctx, tracker)
+	return ctx, tracker
+}
+
+func (e *managedError) markHTTPConnected() {
+	e.mu.Lock()
+	e.httpConnected = true
+	e.mu.Unlock()
+}
+
+func (e *managedError) finish() {
+	if e.flowID != 0 {
+		flowTrackers.Delete(e.flowID)
+	}
+	e.mu.Lock()
+	connected := e.httpConnected
+	var toClose []*socketConn
+	for conn, needsGotConn := range e.sockets {
+		if needsGotConn && !connected {
+			toClose = append(toClose, conn)
+		}
+	}
+	e.sockets = nil
+	e.mu.Unlock()
+	for _, conn := range toClose {
+		_ = conn.Close()
+	}
+}
+
+func (e *managedError) addSocket(conn *socketConn, requireHTTPGotConn bool) {
+	e.mu.Lock()
+	failed := e.failed
+	if !failed {
+		if e.sockets == nil {
+			e.sockets = make(map[*socketConn]bool)
+		}
+		e.sockets[conn] = requireHTTPGotConn
+	}
+	e.mu.Unlock()
+	if failed {
+		_ = conn.Close()
+	}
+}
+
+func (e *managedError) removeSocket(conn *socketConn) {
+	e.mu.Lock()
+	delete(e.sockets, conn)
+	e.mu.Unlock()
+}
+
+func (e *managedError) closeSockets() {
+	e.mu.Lock()
+	e.failed = true
+	sockets := e.sockets
+	e.sockets = nil
+	e.mu.Unlock()
+	for conn := range sockets {
+		_ = conn.Close()
+	}
+}
+
 func AllowEndpointRetry(ctx context.Context) bool {
-	tracker, _ := ctx.Value(managedErrorKey{}).(*managedError)
+	tracker := flowTrackerFor(ctx)
 	return tracker != nil && tracker.retried.CompareAndSwap(false, true)
 }
 
@@ -346,7 +607,6 @@ func (e *managedError) recordSocketAttempt(err error) {
 
 func (e *managedError) SubmitError(err error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	// Xray's retry error renders, but does not unwrap, the individual attempts.
 	text := err.Error()
 	switch {
@@ -362,11 +622,23 @@ func (e *managedError) SubmitError(err error) {
 			e.terminal = reason
 		}
 	}
+	e.failed = true
+	sockets := e.sockets
+	e.sockets = nil
+	e.mu.Unlock()
+	for conn := range sockets {
+		_ = conn.Close()
+	}
 }
 
 type managedConn struct {
 	net.Conn
 	tracker *managedError
+}
+
+func (c managedConn) Close() error {
+	c.tracker.finish()
+	return c.Conn.Close()
 }
 
 func (c managedConn) Read(p []byte) (int, error) {
@@ -391,10 +663,11 @@ func (c managedConn) checked(err error) error {
 }
 
 func DialManaged(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, addr string) (net.Conn, error) {
-	tracker := &managedError{}
-	ctx = context.WithValue(ctx, managedErrorKey{}, tracker)
-	conn, err := Dial(xraySession.TrackedConnectionError(ctx, tracker), inst, outboundTag, network, addr)
+	ctx, tracker := attachManagedError(ctx)
+	conn, err := Dial(ctx, inst, outboundTag, network, addr)
 	if err != nil {
+		tracker.closeSockets()
+		tracker.finish()
 		return nil, err
 	}
 	return managedConn{Conn: conn, tracker: tracker}, nil
