@@ -46,6 +46,9 @@ func (xrayEngine) Traffic(x *CoreController) (uint64, uint64, bool) {
 }
 
 func init() {
+	if ownTrafficV1Enabled {
+		xraydialer.EnableManagedSockets()
+	}
 	registerEngine(xrayEngine{})
 	registerEngineVersion("xray_core", func() string { return builtXrayCoreVersion })
 }
@@ -69,7 +72,6 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 		x.emitStatus(EngineError, fmt.Sprintf("[Xray] invalid opts: %v", err))
 		return glitchCoreResultError
 	}
-
 	mark, tun, done, err := x.beginStart(&x.xraySession, req.TunFD)
 	if err != nil {
 		x.emitStatus(EngineError, fmt.Sprintf("[Xray] Failed to start: %v", err))
@@ -165,9 +167,25 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		return fmt.Errorf("[Xray] invalid domainStrategy %q (want asis|ipifnonmatch|ipondemand)", routing.DomainStrategy)
 	}
 	routing.DomainStrategy = ds
-	res, err := xrayconfig.BuildConfig(links, xrayconfig.BalancerOptions{Strategy: o.strategy, ProbeURL: o.probeURL}, routing, xrayconfig.InstanceLogLevel)
+	build := xrayconfig.BuildConfig
+	if o.managedServerDNS {
+		build = xrayconfig.BuildConfigWithManagedServerDials
+	}
+	res, err := build(links, xrayconfig.BalancerOptions{Strategy: o.strategy, ProbeURL: o.probeURL}, routing, xrayconfig.InstanceLogLevel)
 	if err != nil {
 		return fmt.Errorf("[Xray] Link parse error: %w", err)
+	}
+	var managed *xrayManagedSession
+	if o.managedServerDNS {
+		managed, err = bindXrayManagedSession(res, appTraffic.route)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				managed.release()
+			}
+		}()
 	}
 	cfg = *res.Config
 
@@ -220,6 +238,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
+		x.attachXrayManagedSession(managed)
 		stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 		x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
 		x.xraySession.up(mark)
@@ -259,6 +278,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	if err != nil {
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
+	x.attachXrayManagedSession(managed)
 	stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 	x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
 
@@ -360,6 +380,18 @@ func (x *CoreController) endXrayLife() {
 	if x.xrayLifeCancel != nil {
 		x.xrayLifeCancel()
 		x.xrayLife, x.xrayLifeCancel = nil, nil
+	}
+}
+
+func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession) {
+	if managed == nil {
+		return
+	}
+	managed.instance.Store(x.xrayCoreInstance)
+	cancel := x.xrayLifeCancel
+	x.xrayLifeCancel = func() {
+		cancel()
+		managed.release()
 	}
 }
 

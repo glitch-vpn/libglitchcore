@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
@@ -173,7 +174,12 @@ func ApplyStatusVerbosity(level int) { applyStatusVerbosity(level) }
 
 func ApplyConnInspector(enabled bool) { applyConnInspector(enabled) }
 
-func SetEnv(key, value string) { setEnvVar(key, value) }
+func SetEnv(key, value string) {
+	if ownTrafficV1Enabled && (strings.EqualFold(key, "xray.browser.dialer") || strings.EqualFold(key, "XRAY_BROWSER_DIALER")) {
+		return
+	}
+	setEnvVar(key, value)
+}
 
 func ApplyTun2SocksConfig(mtu, udpTimeoutSec int) { applyTun2SocksConfig(mtu, udpTimeoutSec) }
 

@@ -11,7 +11,11 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
+	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
+
+// Keep disabled until both engine adapters and the bound platform transports are ready.
+const ownTrafficV1Enabled = false
 
 const (
 	ownTrafficOption                 = "ownTraffic"
@@ -34,8 +38,60 @@ type ownTrafficBroker struct {
 
 var appTraffic = ownTrafficBroker{onInvalidate: publishOwnTrafficInvalidation}
 
+type ownTrafficAdapter struct {
+	host  func(owntraffic.Candidate) (string, error)
+	open  func(context.Context, *owntraffic.Session, owntraffic.Policy, owntraffic.Candidate, owntraffic.Path, owntraffic.Endpoint) (owntraffic.Path, error)
+	probe func(ownTrafficRoute, string) (*pinger.Dialer, error)
+}
+
+type ownTrafficEngine interface {
+	ownTrafficAdapter() ownTrafficAdapter
+}
+
+func ownTrafficAdapterFor(id string) ownTrafficAdapter {
+	if ownTrafficV1Enabled {
+		if engine, ok := engineRegistry[id].(ownTrafficEngine); ok {
+			return engine.ownTrafficAdapter()
+		}
+	}
+	return ownTrafficAdapter{}
+}
+
+func ownTrafficAdaptersReady() bool {
+	if !ownTrafficV1Enabled || len(engineRegistry) == 0 {
+		return false
+	}
+	for id := range engineRegistry {
+		adapter := ownTrafficAdapterFor(id)
+		if adapter.host == nil || adapter.open == nil || adapter.probe == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // RegisterOwnTrafficBackend installs the transport owned by this process.
 func RegisterOwnTrafficBackend(backend owntraffic.Backend) {
+	if backend.Physical != nil && ownTrafficAdaptersReady() {
+		if backend.CandidateHost == nil {
+			backend.CandidateHost = func(candidate owntraffic.Candidate) (string, error) {
+				engine := ownTrafficAdapterFor(candidate.Engine)
+				if engine.host == nil {
+					return "", owntraffic.Unsupported
+				}
+				return engine.host(candidate)
+			}
+		}
+		if backend.Server == nil {
+			backend.Server = func(ctx context.Context, session *owntraffic.Session, policy owntraffic.Policy, candidate owntraffic.Candidate, previous owntraffic.Path, endpoint owntraffic.Endpoint) (owntraffic.Path, error) {
+				engine := ownTrafficAdapterFor(candidate.Engine)
+				if engine.open == nil {
+					return owntraffic.Path{}, owntraffic.Unsupported
+				}
+				return engine.open(ctx, session, policy, candidate, previous, endpoint)
+			}
+		}
+	}
 	appTraffic.mu.Lock()
 	defer appTraffic.mu.Unlock()
 	appTraffic.backend = backend
@@ -84,14 +140,52 @@ func CurrentOwnTraffic() (owntraffic.Policy, *owntraffic.Session, owntraffic.Res
 // OpenOwnTrafficPath borrows the current route for engine lookups. Use its
 // session to resolve or dial, and invoke Path.Release when finished.
 func OpenOwnTrafficPath(ctx context.Context) (owntraffic.Path, *owntraffic.Session, owntraffic.Policy, error) {
-	appTraffic.mu.Lock()
-	backend, session, policy := appTraffic.backend, appTraffic.session, appTraffic.policy.Clone()
-	appTraffic.mu.Unlock()
-	if session == nil {
-		return owntraffic.Path{}, nil, policy, owntraffic.Unsupported
+	route := appTraffic.route()
+	path, err := route.open(ctx)
+	return path, route.session, route.policy, err
+}
+
+type ownTrafficRoute struct {
+	backend owntraffic.Backend
+	session *owntraffic.Session
+	policy  owntraffic.Policy
+}
+
+func (b *ownTrafficBroker) route() ownTrafficRoute {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return ownTrafficRoute{b.backend, b.session, b.policy.Clone()}
+}
+
+func (r ownTrafficRoute) open(ctx context.Context) (owntraffic.Path, error) {
+	if r.session == nil {
+		return owntraffic.Path{}, owntraffic.Unsupported
 	}
-	path, err := backend.Open(ctx, session, policy)
-	return path, session, policy, err
+	return r.backend.Open(ctx, r.session, r.policy)
+}
+
+func MeasurePings(req pinger.Request) []pinger.Result {
+	if len(req.OwnTraffic) == 0 || !ownTrafficAdaptersReady() || !appTraffic.supported() {
+		return pinger.Measure(req)
+	}
+	policy, err := owntraffic.DecodePolicy(req.OwnTraffic)
+	var route ownTrafficRoute
+	if err == nil {
+		appTraffic.mu.Lock()
+		err = appTraffic.admitLocked(policy, false)
+		route = ownTrafficRoute{appTraffic.backend, appTraffic.session, policy}
+		appTraffic.mu.Unlock()
+	}
+	return pinger.MeasureWithManagedLinks(req, func(_ context.Context, engine, link string) (*pinger.Dialer, error) {
+		if err != nil {
+			return nil, owntraffic.Reason(err)
+		}
+		adapter := ownTrafficAdapterFor(engine)
+		if adapter.probe == nil {
+			return nil, owntraffic.Unsupported
+		}
+		return adapter.probe(route, link)
+	})
 }
 
 func (b *ownTrafficBroker) admitLocked(p owntraffic.Policy, install bool) error {

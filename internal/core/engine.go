@@ -72,10 +72,11 @@ func boolOpt(s string) bool {
 
 // engineOpts parsed from Opts; engines ignore unsupported fields.
 type engineOpts struct {
-	routing   routing.Profile
-	dns       dnsconfig.Config
-	strategy  string // balancer strategy ("" = engine default)
-	proxyPort int    // >0 = loopback proxy mode, no TUN
+	managedServerDNS bool
+	routing          routing.Profile
+	dns              dnsconfig.Config
+	strategy         string // balancer strategy ("" = engine default)
+	proxyPort        int    // >0 = loopback proxy mode, no TUN
 	// fake-IP->domain mapping is never disabled (fake-ip can't route without it).
 	sniffing bool
 	probeURL string
@@ -115,22 +116,23 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		return engineOpts{}, err
 	}
 	return engineOpts{
-		routing:         prof,
-		dns:             dns,
-		strategy:        o["balancerStrategy"],
-		proxyPort:       proxyPortFromOpts(o),
-		sniffing:        sniffing,
-		probeURL:        probeURLOpt(o["probeUrl"]),
-		liveness:        livenessTimingsFromOpts(o),
-		muxConcurrency:  intOpt(o["muxConcurrency"]),
-		xudpConcurrency: intOpt(o["xudpConcurrency"]),
-		fingerprint:     strings.TrimSpace(o["fingerprint"]),
-		geoAssetsDir:    geoAssetsDirOpt(o["geoAssetsDir"]),
-		proxyUser:       o["proxyUser"],
-		proxyPass:       o["proxyPass"],
-		resolveIP:       resolveIP,
-		ipEchoV4:        probeURLOpt(o["ipv4EchoUrl"]),
-		ipEchoV6:        probeURLOpt(o["ipv6EchoUrl"]),
+		managedServerDNS: ownTrafficV1Enabled && o[ownTrafficOption] != "",
+		routing:          prof,
+		dns:              dns,
+		strategy:         o["balancerStrategy"],
+		proxyPort:        proxyPortFromOpts(o),
+		sniffing:         sniffing,
+		probeURL:         probeURLOpt(o["probeUrl"]),
+		liveness:         livenessTimingsFromOpts(o),
+		muxConcurrency:   intOpt(o["muxConcurrency"]),
+		xudpConcurrency:  intOpt(o["xudpConcurrency"]),
+		fingerprint:      strings.TrimSpace(o["fingerprint"]),
+		geoAssetsDir:     geoAssetsDirOpt(o["geoAssetsDir"]),
+		proxyUser:        o["proxyUser"],
+		proxyPass:        o["proxyPass"],
+		resolveIP:        resolveIP,
+		ipEchoV4:         probeURLOpt(o["ipv4EchoUrl"]),
+		ipEchoV6:         probeURLOpt(o["ipv6EchoUrl"]),
 	}, nil
 }
 
@@ -373,7 +375,7 @@ func coreCapabilities() string {
 	sort.Strings(ids)
 
 	features := []string{"serverEvent", "ipEvent", "routeTargets", "linkRelay"}
-	if appTraffic.supported() {
+	if ownTrafficAdaptersReady() && appTraffic.supported() {
 		features = append(features, "ownTrafficV1")
 	}
 	if hotspotSupported {

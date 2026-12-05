@@ -4,6 +4,7 @@ package pinger
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
 
 const (
@@ -29,11 +31,12 @@ const (
 // link is measured on it alone, and a link it cannot carry is reported
 // unreachable, never on another engine. Empty keeps the per-link choice.
 type Request struct {
-	Engine      string   `json:"engine,omitempty"`
-	Links       []string `json:"links"`
-	ProbeURL    string   `json:"probeUrl"`
-	TimeoutMs   int      `json:"timeoutMs"`
-	Concurrency int      `json:"concurrency"`
+	Engine      string          `json:"engine,omitempty"`
+	Links       []string        `json:"links"`
+	ProbeURL    string          `json:"probeUrl"`
+	TimeoutMs   int             `json:"timeoutMs"`
+	Concurrency int             `json:"concurrency"`
+	OwnTraffic  json.RawMessage `json:"ownTraffic,omitempty"`
 }
 
 type Result struct {
@@ -157,6 +160,10 @@ func NewDialer(pinned, link string) (*Dialer, error) {
 
 // Measure: results are index-aligned; a dead link sets Alive=false, doesn't fail the batch.
 func Measure(req Request) []Result {
+	return MeasureWithManagedLinks(req, nil)
+}
+
+func MeasureWithManagedLinks(req Request, open func(context.Context, string, string) (*Dialer, error)) []Result {
 	probeURL := strings.TrimSpace(req.ProbeURL)
 	if probeURL == "" {
 		probeURL = defaultProbeURL
@@ -184,7 +191,29 @@ func Measure(req Request) []Result {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 
-			engine, dial, release, err := dialFor(req.Engine, link, false)
+			var engine string
+			var dial dialFunc
+			var release func()
+			var err error
+			if len(req.OwnTraffic) == 0 {
+				engine, dial, release, err = dialFor(req.Engine, link, false)
+			} else {
+				engine = strings.TrimSpace(req.Engine)
+				if engine == "" {
+					if chosen := lookup(link); chosen != nil {
+						engine = chosen.engine
+					}
+				}
+				if open == nil || engine == "" {
+					err = owntraffic.Unsupported
+				} else {
+					var managed *Dialer
+					managed, err = open(ctx, engine, link)
+					if err == nil {
+						dial, release = managed.Dial, managed.Release
+					}
+				}
+			}
 			results[i] = Result{Index: i, Engine: engine}
 			var delay time.Duration
 			if err == nil {

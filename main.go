@@ -120,7 +120,7 @@ func MeasurePings(cRequestJSON *C.char) *C.char {
 	if err := json.Unmarshal([]byte(C.GoString(cRequestJSON)), &req); err != nil {
 		return errorResult(err)
 	}
-	data, err := json.Marshal(pinger.Measure(req))
+	data, err := json.Marshal(core.MeasurePings(req))
 	if err != nil {
 		return errorResult(err)
 	}
