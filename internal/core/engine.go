@@ -310,8 +310,7 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		err = installOwnTrafficPolicy(policy)
 	}
 	if err != nil {
-		x.emitStatus(EngineError, fmt.Sprintf("[%s] Own traffic policy refused: %v", engineDisplayName(id), err))
-		return glitchCoreResultError
+		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
 	}
 	return e.Start(x, req)
 }

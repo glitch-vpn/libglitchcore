@@ -52,6 +52,10 @@ func (b *ownTrafficBroker) invalidateLocked() {
 	b.session = owntraffic.NewSession()
 	b.state = owntraffic.Result{Revision: b.policy.Revision, Generation: b.state.Generation + 1, Phase: owntraffic.Waiting}
 	b.stateOwner = ""
+	if b.policy.Kind == owntraffic.UnavailableWay {
+		b.state = b.state.Failed(b.policy.Reason)
+		b.stateOwner = b.policy.Scope
+	}
 	clear(b.paths)
 	emitOwnTraffic(b.state)
 }
@@ -67,6 +71,19 @@ func CurrentOwnTraffic() (owntraffic.Policy, *owntraffic.Session, owntraffic.Res
 	appTraffic.mu.Lock()
 	defer appTraffic.mu.Unlock()
 	return cloneOwnTraffic(appTraffic.policy), appTraffic.session, appTraffic.state
+}
+
+// OpenOwnTrafficPath borrows the current route for engine lookups. Use its
+// session to resolve or dial, and invoke Path.Release when finished.
+func OpenOwnTrafficPath(ctx context.Context) (owntraffic.Path, *owntraffic.Session, owntraffic.Policy, error) {
+	appTraffic.mu.Lock()
+	backend, session, policy := appTraffic.backend, appTraffic.session, cloneOwnTraffic(appTraffic.policy)
+	appTraffic.mu.Unlock()
+	if session == nil {
+		return owntraffic.Path{}, nil, policy, owntraffic.Unsupported
+	}
+	path, err := backend.Open(ctx, session, policy)
+	return path, session, policy, err
 }
 
 func cloneOwnTraffic(p owntraffic.Policy) owntraffic.Policy {
@@ -102,6 +119,14 @@ func (b *ownTrafficBroker) admitLocked(p owntraffic.Policy, install bool) error 
 		}
 		if install {
 			b.policy = cloneOwnTraffic(p)
+			if p.Kind == owntraffic.UnavailableWay {
+				next := b.state.Failed(p.Reason)
+				b.stateOwner = p.Scope
+				if b.state != next {
+					b.state = next
+					emitOwnTraffic(next)
+				}
+			}
 		}
 	} else {
 		b.policy = cloneOwnTraffic(p)
@@ -157,7 +182,7 @@ func (b *ownTrafficBroker) report(session *owntraffic.Session, scope string, rea
 	emitOwnTraffic(next)
 }
 
-func (b *ownTrafficBroker) open(p owntraffic.Policy) ownTrafficReply {
+func (b *ownTrafficBroker) open(ctx context.Context, p owntraffic.Policy) ownTrafficReply {
 	b.mu.Lock()
 	if err := b.admitLocked(p, false); err != nil {
 		state := b.state
@@ -177,7 +202,7 @@ func (b *ownTrafficBroker) open(p owntraffic.Policy) ownTrafficReply {
 		b.mu.Unlock()
 	}()
 
-	ctx, cancel := context.WithTimeout(session.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	path, err := backend.Open(ctx, session, p)
 	if err != nil {
@@ -209,7 +234,8 @@ func (b *ownTrafficBroker) open(p owntraffic.Policy) ownTrafficReply {
 	}
 	info, err := linkrelay.OpenOwnTraffic(session, path, owntraffic.Scope{Owner: p.Scope, LocalHost: p.LocalHost}, func(reason owntraffic.Failure) {
 		switch reason {
-		case "", owntraffic.Unavailable, owntraffic.Offline, owntraffic.NoEligibleRoute, owntraffic.Unsupported:
+		case "", owntraffic.Unavailable, owntraffic.Offline, owntraffic.NoEligibleRoute, owntraffic.Unsupported,
+			owntraffic.BootstrapRefused, owntraffic.Identity:
 			b.report(session, p.Scope, reason)
 		}
 	})
@@ -278,7 +304,7 @@ func (b *ownTrafficBroker) command(data []byte) ownTrafficReply {
 			return bad
 		}
 		if req.Command == "open" {
-			return b.open(*req.Policy)
+			return b.open(context.Background(), *req.Policy)
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
