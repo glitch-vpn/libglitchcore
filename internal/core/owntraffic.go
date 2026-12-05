@@ -13,7 +13,10 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
 
-const ownTrafficOption = "ownTraffic"
+const (
+	ownTrafficOption           = "ownTraffic"
+	ownTrafficInvalidationType = "own_traffic_invalidated"
+)
 
 type ownTrafficBroker struct {
 	mu         sync.Mutex
@@ -31,6 +34,9 @@ var appTraffic ownTrafficBroker
 
 // RegisterOwnTrafficBackend installs the transport owned by this process.
 func RegisterOwnTrafficBackend(backend owntraffic.Backend) {
+	if useServiceIPC && backend.Physical != nil {
+		ensureServiceIPC()
+	}
 	appTraffic.mu.Lock()
 	defer appTraffic.mu.Unlock()
 	appTraffic.backend = backend
@@ -45,6 +51,9 @@ func InvalidateOwnTraffic() {
 }
 
 func (b *ownTrafficBroker) invalidateLocked() {
+	if b == &appTraffic {
+		publishOwnTrafficInvalidation()
+	}
 	if b.session == nil {
 		return
 	}
@@ -70,35 +79,20 @@ func (b *ownTrafficBroker) supported() bool {
 func CurrentOwnTraffic() (owntraffic.Policy, *owntraffic.Session, owntraffic.Result) {
 	appTraffic.mu.Lock()
 	defer appTraffic.mu.Unlock()
-	return cloneOwnTraffic(appTraffic.policy), appTraffic.session, appTraffic.state
+	return appTraffic.policy.Clone(), appTraffic.session, appTraffic.state
 }
 
 // OpenOwnTrafficPath borrows the current route for engine lookups. Use its
 // session to resolve or dial, and invoke Path.Release when finished.
 func OpenOwnTrafficPath(ctx context.Context) (owntraffic.Path, *owntraffic.Session, owntraffic.Policy, error) {
 	appTraffic.mu.Lock()
-	backend, session, policy := appTraffic.backend, appTraffic.session, cloneOwnTraffic(appTraffic.policy)
+	backend, session, policy := appTraffic.backend, appTraffic.session, appTraffic.policy.Clone()
 	appTraffic.mu.Unlock()
 	if session == nil {
 		return owntraffic.Path{}, nil, policy, owntraffic.Unsupported
 	}
 	path, err := backend.Open(ctx, session, policy)
 	return path, session, policy, err
-}
-
-func cloneOwnTraffic(p owntraffic.Policy) owntraffic.Policy {
-	if p.DNS != nil {
-		dns := *p.DNS
-		p.DNS = &dns
-	}
-	p.Candidates = append([]owntraffic.Candidate(nil), p.Candidates...)
-	for i := range p.Candidates {
-		if dns := p.Candidates[i].BootstrapDNS; dns != nil {
-			clone := *dns
-			p.Candidates[i].BootstrapDNS = &clone
-		}
-	}
-	return p
 }
 
 func (b *ownTrafficBroker) admitLocked(p owntraffic.Policy, install bool) error {
@@ -118,7 +112,7 @@ func (b *ownTrafficBroker) admitLocked(p owntraffic.Policy, install bool) error 
 			return owntraffic.Stale
 		}
 		if install {
-			b.policy = cloneOwnTraffic(p)
+			b.policy = p.Clone()
 			if p.Kind == owntraffic.UnavailableWay {
 				next := b.state.Failed(p.Reason)
 				b.stateOwner = p.Scope
@@ -129,7 +123,7 @@ func (b *ownTrafficBroker) admitLocked(p owntraffic.Policy, install bool) error 
 			}
 		}
 	} else {
-		b.policy = cloneOwnTraffic(p)
+		b.policy = p.Clone()
 		b.scopes = make(map[string][sha256.Size]byte)
 		if b.session == nil {
 			b.session = owntraffic.NewSession()

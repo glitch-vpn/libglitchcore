@@ -5,3 +5,5 @@ package core
 const buildModeService = false
 
 func runServiceMain() {}
+
+func publishOwnTrafficInvalidation() {}

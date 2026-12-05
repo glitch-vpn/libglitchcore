@@ -295,7 +295,15 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		return glitchCoreResultError
 	}
 	x.proxySession.Store(proxyPortFromOpts(req.Opts) > 0)
+	policy, err := ownTrafficFromRequest(req)
+	if err == nil {
+		err = installOwnTrafficPolicy(policy)
+	}
+	if err != nil {
+		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
+	}
 	if useServiceIPC && proxyPortFromOpts(req.Opts) <= 0 {
+		InvalidateOwnTraffic()
 		if err := serviceEngineStart(id, req); err != nil {
 			logfmt.Errorf("[Engine] service start failed for %q: %v", id, err)
 			if x != nil {
@@ -304,13 +312,6 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 			return glitchCoreResultError
 		}
 		return glitchCoreResultSuccess
-	}
-	policy, err := ownTrafficFromRequest(req)
-	if err == nil {
-		err = installOwnTrafficPolicy(policy)
-	}
-	if err != nil {
-		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
 	}
 	return e.Start(x, req)
 }
@@ -324,6 +325,7 @@ func (x *CoreController) engineStop(id string) int32 {
 		return glitchCoreResultError
 	}
 	if useServiceIPC && !x.localEngineRunning(e) {
+		InvalidateOwnTraffic()
 		if err := serviceEngineStop(id); err != nil {
 			logfmt.Errorf("[Engine] service stop failed for %q: %v", id, err)
 			return glitchCoreResultError

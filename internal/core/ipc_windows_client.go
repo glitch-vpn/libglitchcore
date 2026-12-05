@@ -49,7 +49,7 @@ func ensureServiceIPC() {
 }
 
 func serviceEventLoop() {
-	runServiceEventLoop(func() (net.Conn, error) { return dialService(eventPipeValueName, 2*time.Second) }, time.Second, nil)
+	runServiceEventLoop(func() (net.Conn, error) { return dialService(eventPipeValueName, 2*time.Second) }, time.Second, nil, InvalidateOwnTraffic)
 }
 
 // runServiceEventLoop relays the service's events until quit closes (never, in
@@ -57,7 +57,7 @@ func serviceEventLoop() {
 // ServiceReattached once: a restarted service has none of what the client set
 // on it, and whoever set it has to set it again. The first subscription says
 // nothing, since the client has set nothing yet.
-func runServiceEventLoop(dial func() (net.Conn, error), retryDelay time.Duration, quit <-chan struct{}) {
+func runServiceEventLoop(dial func() (net.Conn, error), retryDelay time.Duration, quit <-chan struct{}, invalidate func()) {
 	pause := func() bool {
 		select {
 		case <-quit:
@@ -103,6 +103,14 @@ func runServiceEventLoop(dial func() (net.Conn, error), retryDelay time.Duration
 				logfmt.Warnf("[IPC] parse event failed: %v", err)
 				continue
 			}
+			if evt.Type == ownTrafficInvalidationType {
+				invalidate()
+				continue
+			}
+			// The client owns leases and their public generation counter.
+			if evt.Code == OwnTrafficEvent {
+				continue
+			}
 			if ctl := globalController.Load(); ctl != nil && relayedLogPasses(evt.Code, evt.Message) {
 				ctl.emitStatus(evt.Code, evt.Message)
 			}
@@ -111,6 +119,7 @@ func runServiceEventLoop(dial func() (net.Conn, error), retryDelay time.Duration
 			logfmt.Warnf("[IPC] event pipe read error: %v", err)
 		}
 		_ = conn.Close()
+		invalidate()
 		if !pause() {
 			return
 		}
