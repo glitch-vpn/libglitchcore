@@ -26,6 +26,13 @@ type firstHop struct {
 	engine, link, host string
 }
 
+type provenServer struct {
+	anchor firstHop
+	seed   Policy
+	host   string
+	latest Path
+}
+
 func anchorOf(c Candidate, host string) firstHop {
 	return firstHop{c.Engine, c.Link, normalizeName(host)}
 }
@@ -61,6 +68,12 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 				if err != nil {
 					return Path{}, err
 				}
+				s.mu.Lock()
+				if s.ctx.Err() == nil {
+					snapshot := p.Clone()
+					s.activePolicy = &snapshot
+				}
+				s.mu.Unlock()
 				return p.serverDNS(s, holdPath(path)), nil
 			}
 		}
@@ -80,6 +93,10 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 		return Path{}, err
 	}
 	physical = holdPath(physical)
+	if p.Kind == Server {
+		defer release(physical)
+		return b.server(ctx, s, p, physical)
+	}
 	var path Path
 	switch p.Kind {
 	case PhysicalDirect:
@@ -88,8 +105,6 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 		path, err = p.pathDNS(s, path, true)
 	case ExternalProxy:
 		path, err = p.proxy(ctx, s, physical)
-	case Server:
-		path, err = b.server(ctx, s, p, physical)
 	}
 	if err != nil {
 		release(physical)
@@ -109,11 +124,7 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 	if err != nil {
 		return Path{}, err
 	}
-	path = holdPath(path)
-	if p.Kind == Server {
-		path = p.serverDNS(s, path)
-	}
-	return path, nil
+	return holdPath(path), nil
 }
 
 // Cache fills can outlive the lease whose resolver started them.
@@ -243,6 +254,12 @@ func resolverKey(dns DNS, local bool) string {
 }
 
 func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path) (Path, error) {
+	s.mu.Lock()
+	proof, proven := s.proven[physical.ID]
+	active := s.activePolicy
+	s.mu.Unlock()
+	var routed Path
+	defer func() { release(routed) }()
 	last := error(NoEligibleRoute)
 	hosts := make([]string, len(p.Candidates))
 	for i, candidate := range p.Candidates {
@@ -263,19 +280,39 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 			if (err == nil) != literalFirst {
 				continue
 			}
-			endpoint, err := p.ResolveFirstHop(ctx, s, physical, candidate, host)
-			if err == nil {
-				path, openErr := b.Server(ctx, s, p, candidate, physical, endpoint)
-				path, err = checkedPath(ctx, s, path, openErr)
+			anchor := anchorOf(candidate, host)
+			throughEstablished := !literalFirst && (proven && anchor != proof.anchor || !proven && active != nil)
+			var endpoint Endpoint
+			if throughEstablished {
+				if routed.ID == "" {
+					routed, err = b.borrowServer(ctx, s, p, physical, proof, active)
+				} else {
+					err = nil
+				}
 				if err == nil {
+					endpoint, err = s.Resolve(ctx, routed, Scope{Owner: p.Scope}, host, AnyFamily)
+				}
+			} else {
+				endpoint, err = p.ResolveFirstHop(ctx, s, physical, candidate, host)
+			}
+			if err == nil {
+				var path Path
+				path, err = b.openServer(ctx, s, p, candidate, physical, endpoint)
+				if err == nil {
+					if proof.anchor == (firstHop{}) && !throughEstablished {
+						seed := p
+						seed.Candidates = []Candidate{candidate}
+						proof.anchor, proof.seed, proof.host = anchor, seed.Clone(), host
+					}
+					proof.latest = path
 					s.mu.Lock()
 					if s.ctx.Err() == nil {
-						s.proven[physical.ID] = anchorOf(candidate, host)
+						s.proven[physical.ID] = proof
 					}
 					s.mu.Unlock()
-					return path, nil
+					return p.serverDNS(s, path), nil
 				}
-				if !literalFirst {
+				if !literalFirst && !proven && active == nil {
 					return Path{}, err
 				}
 			}
@@ -288,6 +325,63 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 		}
 	}
 	return Path{}, last
+}
+
+// borrowServer reuses a live resolver, or reopens the one approved physical seed after idle expiry.
+func (b Backend) borrowServer(ctx context.Context, s *Session, p Policy, physical Path, proof provenServer, active *Policy) (Path, error) {
+	if path := proof.latest; path.hold != nil && (path.Lookup != nil || p.DNS != nil) {
+		if drop, ok := path.hold(); ok {
+			path.Release = drop
+			return p.serverDNS(s, path), nil
+		}
+	}
+	if active != nil && b.ActiveServer != nil {
+		if path, ok := b.ActiveServer(ctx, *active); ok {
+			path, err := checkedPath(ctx, s, path, nil)
+			if err != nil {
+				return Path{}, err
+			}
+			return p.serverDNS(s, holdPath(path)), nil
+		}
+	}
+	if proof.anchor == (firstHop{}) {
+		return Path{}, BootstrapRefused
+	}
+	candidate := proof.seed.Candidates[0]
+	endpoint, err := proof.seed.ResolveFirstHop(ctx, s, physical, candidate, proof.host)
+	if err != nil {
+		return Path{}, err
+	}
+	path, err := b.openServer(ctx, s, proof.seed, candidate, physical, endpoint)
+	if err != nil {
+		return Path{}, err
+	}
+	return p.serverDNS(s, path), nil
+}
+
+func (b Backend) openServer(ctx context.Context, s *Session, p Policy, c Candidate, physical Path, endpoint Endpoint) (Path, error) {
+	path, err := b.Server(ctx, s, p, c, physical, endpoint)
+	path, err = checkedPath(ctx, s, path, err)
+	if err != nil {
+		return Path{}, err
+	}
+	dropPhysical := func() {}
+	if physical.hold != nil {
+		var ok bool
+		dropPhysical, ok = physical.hold()
+		if !ok {
+			release(path)
+			return Path{}, Stale
+		}
+	}
+	closeServer := path.Release
+	path.Release = func() {
+		if closeServer != nil {
+			closeServer()
+		}
+		dropPhysical()
+	}
+	return holdPath(path), nil
 }
 
 // ResolveFirstHop resolves a server's physical entry with the policy's bootstrap rule.

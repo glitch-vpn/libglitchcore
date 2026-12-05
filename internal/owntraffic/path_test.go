@@ -112,8 +112,113 @@ func TestEstablishedServerRefreshesOnlyItsProvenFirstHop(t *testing.T) {
 	}
 	release(path)
 	policy.Candidates[0].Link = "unrelated.test"
-	if _, err := backend.Open(t.Context(), session, policy); err != BootstrapRefused {
-		t.Fatalf("unrelated bootstrap = %v", err)
+	if _, err := backend.Open(t.Context(), session, policy); err != NoEligibleRoute {
+		t.Fatalf("unrelated name without an in-path resolver = %v", err)
+	}
+}
+
+func TestAnotherScopeResolvesItsCandidateThroughTheEstablishedServer(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		closed bool
+		active bool
+	}{
+		{name: "live relay"},
+		{name: "closed relay", closed: true},
+		{name: "active tunnel", active: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := NewSession()
+			defer session.Close()
+			var seeds, physicalQueries, routedQueries atomic.Int32
+			var triedLiteral bool
+			routedLookup := func(_ context.Context, name string, family Family) (Answers, error) {
+				if name != "chosen.test" {
+					t.Errorf("routed DNS asked for %s", name)
+				}
+				routedQueries.Add(1)
+				if family == IPv4 {
+					return Answers{}, Destination
+				}
+				return Answers{Addresses: []netip.Addr{testIP2}}, nil
+			}
+			backend := Backend{
+				ActiveServer: func(_ context.Context, p Policy) (Path, bool) {
+					if test.active && p.Scope == "first" {
+						return Path{ID: "seed", Dial: (&net.Dialer{}).DialContext, Lookup: routedLookup}, true
+					}
+					return Path{}, false
+				},
+				CandidateHost: func(candidate Candidate) (string, error) { return candidate.Link, nil },
+				Physical: func(context.Context) (Path, error) {
+					return Path{ID: "physical", Dial: (&net.Dialer{}).DialContext,
+						Lookup: func(_ context.Context, name string, family Family) (Answers, error) {
+							physicalQueries.Add(1)
+							if name != "seed.test" {
+								t.Errorf("physical DNS asked for %s", name)
+							}
+							if family == IPv4 {
+								return Answers{}, Destination
+							}
+							return Answers{Addresses: []netip.Addr{testIP1}}, nil
+						}}, nil
+				},
+				Server: func(_ context.Context, _ *Session, _ Policy, candidate Candidate, previous Path, endpoint Endpoint) (Path, error) {
+					if previous.ID != "physical" || endpoint.Name != candidate.Link {
+						t.Errorf("server setup did not retain the first-hop transport and identity")
+					}
+					switch candidate.Link {
+					case "3000::3":
+						triedLiteral = true
+						return Path{}, Unavailable
+					case "seed.test":
+						seeds.Add(1)
+						return Path{ID: "seed", Dial: previous.Dial, Lookup: routedLookup}, nil
+					}
+					if !slices.Equal(endpoint.Addresses, []netip.Addr{testIP2}) {
+						t.Errorf("chosen server endpoints = %v", endpoint.Addresses)
+					}
+					return Path{ID: "chosen", Dial: previous.Dial}, nil
+				},
+			}
+			policy := Policy{Version: Version, Revision: 1, Scope: "first", Kind: Server, SystemDNS: true,
+				Candidates: []Candidate{{Engine: "xray", Link: "seed.test"}}}
+			seed, err := backend.Open(t.Context(), session, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release(seed)
+			if test.closed {
+				release(seed)
+			}
+			policy.Scope = "second"
+			policy.Candidates = []Candidate{{Engine: "xray", Link: "chosen.test"}, {Engine: "xray", Link: "3000::3"}}
+			if test.active {
+				physical, err := backend.Physical(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := policy.ResolveFirstHop(t.Context(), session, physical, policy.Candidates[0], "chosen.test"); err != BootstrapRefused {
+					t.Fatalf("active tunnel allowed a new physical seed: %v", err)
+				}
+			}
+			chosen, err := backend.Open(t.Context(), session, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release(chosen)
+			wantSeeds, wantPhysicalQueries := int32(1), int32(2)
+			if test.closed {
+				wantSeeds++
+			}
+			if test.active {
+				wantSeeds, wantPhysicalQueries = 0, 0
+			}
+			if chosen.ID != "chosen" || !triedLiteral || seeds.Load() != wantSeeds || physicalQueries.Load() != wantPhysicalQueries || routedQueries.Load() != 2 {
+				t.Fatalf("route = %s, tried literal = %t, seed opens = %d, physical queries = %d, routed queries = %d",
+					chosen.ID, triedLiteral, seeds.Load(), physicalQueries.Load(), routedQueries.Load())
+			}
+		})
 	}
 }
 
