@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -255,6 +256,108 @@ func TestServerPolicyDNSUsesTheSelectedServerPath(t *testing.T) {
 		}
 		release(path)
 		session.Close()
+	}
+}
+
+func TestNamedServerDNSRetainsCarrierDuringCanceledLookup(t *testing.T) {
+	for _, mode := range []string{"active", "standalone"} {
+		t.Run(mode, func(t *testing.T) {
+			session := NewSession()
+			defer session.Close()
+			started, canceled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			stopped, released := make(chan struct{}), make(chan struct{})
+			finishLookup := sync.OnceFunc(func() { close(finish) })
+			defer finishLookup()
+			carrier := Path{
+				ID: "carrier",
+				Lookup: func(ctx context.Context, _ string, family Family) (Answers, error) {
+					if family == IPv4 {
+						return Answers{}, Destination
+					}
+					select {
+					case <-stopped:
+						t.Error("carrier lookup started again after release")
+						return Answers{}, Stale
+					default:
+					}
+					close(started)
+					defer close(stopped)
+					<-ctx.Done()
+					close(canceled)
+					<-finish
+					return Answers{}, ctx.Err()
+				},
+				Dial: func(context.Context, string, string) (net.Conn, error) {
+					t.Error("canceled DNS lookup opened a connection")
+					return nil, Unavailable
+				},
+				Release: func() {
+					select {
+					case <-stopped:
+					default:
+						t.Error("carrier released with its DNS lookup still running")
+					}
+					close(released)
+				},
+			}
+			backend := Backend{
+				ActiveServer:  func(context.Context, Policy) (Path, bool) { return carrier, mode == "active" },
+				CandidateHost: func(Candidate) (string, error) { return "3000::1", nil },
+				Physical: func(context.Context) (Path, error) {
+					return Path{ID: "physical", Dial: (&net.Dialer{}).DialContext}, nil
+				},
+				Server: func(context.Context, *Session, Policy, Candidate, Path, Endpoint) (Path, error) {
+					return carrier, nil
+				},
+			}
+			policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: Server,
+				DNS:        &DNS{Transport: "dot", Address: "resolver.test:853", TLSName: "resolver.test"},
+				Candidates: []Candidate{{Engine: "xray", Link: "fixture"}}}
+			testCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stop()
+			path, err := backend.Open(testCtx, session, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer path.Release()
+			lookupCtx, cancel := context.WithCancel(testCtx)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				_, err := path.Lookup(lookupCtx, "origin.test", IPv6)
+				result <- err
+			}()
+			wait := func(done <-chan struct{}, what string) {
+				t.Helper()
+				select {
+				case <-done:
+				case <-testCtx.Done():
+					t.Fatalf("timed out waiting for %s", what)
+				}
+			}
+			wait(started, "carrier DNS start")
+			cancel()
+			select {
+			case err := <-result:
+				if err != Stale {
+					t.Fatalf("canceled lookup = %v", err)
+				}
+			case <-testCtx.Done():
+				t.Fatal("canceled lookup did not return")
+			}
+			wait(canceled, "carrier DNS cancellation")
+			path.Release()
+			select {
+			case <-released:
+				t.Fatal("release did not wait for the carrier lookup to stop")
+			default:
+			}
+			finishLookup()
+			wait(released, "carrier release")
+			if _, err := path.Lookup(testCtx, "later.test", IPv6); err != Stale {
+				t.Fatalf("released path lookup = %v", err)
+			}
+		})
 	}
 }
 
