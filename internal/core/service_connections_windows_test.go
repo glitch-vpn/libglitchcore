@@ -245,6 +245,43 @@ func TestDroppedEventSubscriberThatNeverReadsLosesItsConnection(t *testing.T) {
 	waitForSubscribers(t, service.hub, 0)
 }
 
+func TestServiceOwnTrafficInvalidationsReachAnIdleSubscriber(t *testing.T) {
+	hub := newServiceEventHub()
+	prior := serviceOwnTrafficHub.Swap(hub)
+	defer serviceOwnTrafficHub.Store(prior)
+	server, client := net.Pipe()
+	defer client.Close()
+	hub.Subscribe(t.Context(), server)
+	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	reader := bufio.NewReader(client)
+	for i := range 3 {
+		if i != 0 {
+			// A tunnel transition must notify the client even without a service-side policy.
+			InvalidateOwnTraffic()
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil || line != ownTrafficInvalidationFrame+"\n" {
+			t.Fatalf("invalidation %d = %q, %v", i, line, err)
+		}
+	}
+}
+
+func TestServiceOwnTrafficInvalidationDisconnectsABackloggedSubscriber(t *testing.T) {
+	hub := newServiceEventHub()
+	server, client := net.Pipe()
+	defer client.Close()
+	hub.Subscribe(t.Context(), server)
+	for range 128 {
+		hub.Publish("event")
+	}
+	hub.publish(ownTrafficInvalidationFrame, true)
+	waitForSubscribers(t, hub, 0)
+	_ = client.SetReadDeadline(time.Now().Add(time.Second))
+	if n, err := client.Read(make([]byte, 1)); n != 0 || err == nil {
+		t.Fatalf("backlogged connection survived the invalidation: %d bytes, %v", n, err)
+	}
+}
+
 func waitForSubscribers(t *testing.T, hub *serviceEventHub, want int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

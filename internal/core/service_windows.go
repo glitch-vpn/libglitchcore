@@ -47,44 +47,68 @@ const (
 type serviceEventHub struct {
 	mu          sync.RWMutex
 	nextID      int
-	subscribers map[int]chan string
+	subscribers map[int]serviceEventSubscriber
+}
+
+type serviceEventSubscriber struct {
+	messages chan string
+	cancel   context.CancelFunc
+}
+
+const ownTrafficInvalidationFrame = `{"type":"` + ownTrafficInvalidationType + `"}`
+
+var serviceOwnTrafficHub atomic.Pointer[serviceEventHub]
+
+func publishOwnTrafficInvalidation() {
+	if hub := serviceOwnTrafficHub.Load(); hub != nil {
+		hub.publish(ownTrafficInvalidationFrame, true)
+	}
 }
 
 func newServiceEventHub() *serviceEventHub {
 	return &serviceEventHub{
-		subscribers: make(map[int]chan string),
+		subscribers: make(map[int]serviceEventSubscriber),
 	}
 }
 
-func (h *serviceEventHub) addSubscriber() (int, chan string) {
+func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc) (int, chan string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	id := h.nextID
 	h.nextID++
 	messages := make(chan string, 64)
-	h.subscribers[id] = messages
+	messages <- ownTrafficInvalidationFrame
+	h.subscribers[id] = serviceEventSubscriber{messages: messages, cancel: cancel}
 	return id, messages
 }
 
 func (h *serviceEventHub) removeSubscriber(id int) {
 	h.mu.Lock()
-	messages, ok := h.subscribers[id]
+	subscriber, ok := h.subscribers[id]
 	if ok {
 		delete(h.subscribers, id)
 	}
 	h.mu.Unlock()
 	if ok {
-		close(messages)
+		close(subscriber.messages)
 	}
 }
 
 func (h *serviceEventHub) Publish(msg string) {
+	h.publish(msg, false)
+}
+
+func (h *serviceEventHub) publish(msg string, mustDeliver bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for _, messages := range h.subscribers {
+	for _, subscriber := range h.subscribers {
 		select {
-		case messages <- msg:
+		case subscriber.messages <- msg:
 		default:
+			// Losing an invalidation must tear down the stream, which retires client leases.
+			if mustDeliver {
+				subscriber.cancel()
+			}
 		}
 	}
 }
@@ -92,13 +116,15 @@ func (h *serviceEventHub) Publish(msg string) {
 // Subscribe ends with the connection: closing it is how a subscriber is
 // dropped, with whatever was queued for it.
 func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn) {
-	id, messages := h.addSubscriber()
+	ctx, cancel := context.WithCancel(ctx)
+	id, messages := h.addSubscriber(cancel)
 	go func() {
 		<-ctx.Done()
 		conn.Close()
 	}()
 	go func() {
 		defer func() {
+			cancel()
 			h.removeSubscriber(id)
 			conn.Close()
 		}()
@@ -169,6 +195,8 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	serviceOwnTrafficHub.Store(s.hub)
+	defer serviceOwnTrafficHub.CompareAndSwap(s.hub, nil)
 	Initialize()
 	KeepDesktopAdapter()
 	defer func() {
@@ -179,6 +207,9 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 		CloseDesktopAdapter()
 	}()
 	setStatusSink(func(code int32, message string) {
+		if code == OwnTrafficEvent {
+			return
+		}
 		evt := serviceStatusEvent{
 			Type:      "status",
 			Code:      code,

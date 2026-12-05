@@ -3,16 +3,21 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -196,7 +201,7 @@ func TestServiceEventLoopSaysReattachedOncePerResubscription(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runServiceEventLoop(dial, time.Millisecond, quit)
+		runServiceEventLoop(dial, time.Millisecond, quit, InvalidateOwnTraffic)
 	}()
 	select {
 	case <-done:
@@ -212,5 +217,106 @@ func TestServiceEventLoopSaysReattachedOncePerResubscription(t *testing.T) {
 	}
 	if fmt.Sprint(reattached) != "[[service] Reattached [service] Reattached]" {
 		t.Errorf("messages = %q", reattached)
+	}
+}
+
+func TestServiceInvalidatesTheClientLeaseBroker(t *testing.T) {
+	replaceController(t, &CoreController{})
+	events := make(chan int32, 8)
+	setStatusSink(func(code int32, _ string) { events <- code })
+	t.Cleanup(func() { setStatusSink(nil) })
+
+	broker := ownTrafficBroker{backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
+		return owntraffic.Path{ID: "physical", Dial: (&net.Dialer{}).DialContext}, nil
+	}}}
+	policy := owntraffic.Policy{Version: 1, Revision: 1, Scope: "owner", Kind: owntraffic.PhysicalDirect}
+	opened := broker.open(t.Context(), policy)
+	if opened.Lease == nil {
+		t.Fatalf("open = %+v", opened.Result)
+	}
+	defer linkrelay.Close(opened.Lease.ID)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(opened.Lease.Port))
+	local, err := net.DialTimeout("tcp4", addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	_ = local.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = local.Write([]byte{5, 1, 2})
+	if _, err := io.ReadFull(local, make([]byte, 2)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-events: // The client's policy install.
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing local policy event")
+	}
+
+	client, service := net.Pipe()
+	defer service.Close()
+	_ = service.SetDeadline(time.Now().Add(5 * time.Second))
+	quit := make(chan struct{})
+	done := make(chan struct{})
+	next := client
+	go func() {
+		defer close(done)
+		runServiceEventLoop(func() (net.Conn, error) {
+			if next != nil {
+				conn := next
+				next = nil
+				return conn, nil
+			}
+			close(quit)
+			return nil, errors.New("fixture disconnected")
+		}, time.Millisecond, quit, func() {
+			broker.mu.Lock()
+			defer broker.mu.Unlock()
+			broker.invalidateLocked()
+		})
+	}()
+	t.Cleanup(func() {
+		service.Close()
+		<-done
+		broker.session.Close()
+	})
+	if _, err := io.ReadFull(service, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	// The service's own state must never replace the client's generation.
+	for _, frame := range []string{
+		`{"type":"status","code":304,"message":"remote generation"}`,
+		`{"type":"own_traffic_invalidated"}`,
+		`{"type":"status","code":501,"message":"fixture connected"}`,
+	} {
+		if _, err := io.WriteString(service, frame+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case code := <-events:
+		if code != OwnTrafficEvent || broker.status().Generation != opened.Generation+1 {
+			t.Fatalf("event = %d, client generation = %d", code, broker.status().Generation)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing client invalidation")
+	}
+	if _, err := local.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the first generation's lease survived")
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("the first generation's lease stayed open")
+	}
+	reopened := broker.open(t.Context(), policy)
+	if reopened.Lease == nil || reopened.Generation != opened.Generation+1 {
+		t.Fatalf("reopened lease = %+v", reopened.Result)
+	}
+	defer linkrelay.Close(reopened.Lease.ID)
+	service.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("event loop did not finish")
+	}
+	if state := broker.status(); state.Generation != reopened.Generation+1 {
+		t.Fatalf("event pipe loss did not retire the second lease: %+v", state)
 	}
 }
