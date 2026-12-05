@@ -3,17 +3,250 @@
 package smoke
 
 import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/core"
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
+	"github.com/glitch-vpn/libglitchcore/internal/pinger"
+	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 	"github.com/xtls/xray-core/common/geodata"
 	xrayCore "github.com/xtls/xray-core/core"
 )
+
+func init() { xraydialer.EnableManagedSockets() }
+
+func assertManagedXrayExit(t *testing.T, link string, port int, wantErr error) {
+	t.Helper()
+	assertManagedXrayExitWithSNI(t, link, port, "", wantErr)
+}
+
+func assertManagedXrayExitWithSNI(t *testing.T, link string, port int, wantSNI string, wantErr error) {
+	t.Helper()
+	const body = "managed exit"
+	echo := echoBody(t, body)
+	var sockets atomic.Int32
+	var sniMu sync.Mutex
+	var seenSNI string
+	dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+		endpoint := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return xraydialer.DialChecked(ctx, endpoint, network, addr, func(ctx context.Context, network, checked string) (net.Conn, error) {
+				if checked != net.JoinHostPort("3000::12", strconv.Itoa(port)) {
+					t.Errorf("physical dial received %q", checked)
+					return nil, owntraffic.AddressRejected
+				}
+				sockets.Add(1)
+				raw, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+				if err != nil || wantSNI == "" {
+					return raw, err
+				}
+				return &sniSniffConn{Conn: raw, onSNI: func(name string) {
+					sniMu.Lock()
+					seenSNI = name
+					sniMu.Unlock()
+				}}, nil
+			})
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Release()
+	transport := &http.Transport{DialContext: dialer.Dial, DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	response, err := client.Get(echo.URL)
+	if response != nil {
+		defer response.Body.Close()
+	}
+	if wantErr != nil {
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("managed exit error = %v, want %v", err, wantErr)
+		}
+	} else {
+		if err != nil {
+			t.Fatalf("managed exit did not answer: %v", err)
+		}
+		if got, err := io.ReadAll(response.Body); err != nil || string(got) != body {
+			t.Fatalf("managed exit body = %q, %v", got, err)
+		}
+	}
+	if sockets.Load() == 0 {
+		t.Fatal("xray never reached the checked socket")
+	}
+	if wantSNI != "" {
+		sniMu.Lock()
+		got := seenSNI
+		sniMu.Unlock()
+		if got != wantSNI {
+			t.Fatalf("TLS SNI = %q, want %q", got, wantSNI)
+		}
+	}
+}
+
+type sniSniffConn struct {
+	net.Conn
+	once  sync.Once
+	onSNI func(string)
+}
+
+func (c *sniSniffConn) Write(p []byte) (int, error) {
+	c.once.Do(func() {
+		if name := clientHelloSNI(p); name != "" {
+			c.onSNI(name)
+		}
+	})
+	return c.Conn.Write(p)
+}
+
+func clientHelloSNI(hello []byte) string {
+	var name string
+	_ = tls.Server(readOnlyConn{r: bytes.NewReader(hello)}, &tls.Config{
+		GetConfigForClient: func(info *tls.ClientHelloInfo) (*tls.Config, error) {
+			name = info.ServerName
+			return nil, io.EOF
+		},
+	}).Handshake()
+	return name
+}
+
+type readOnlyConn struct {
+	net.Conn
+	r *bytes.Reader
+}
+
+func (c readOnlyConn) Read(p []byte) (int, error)       { return c.r.Read(p) }
+func (c readOnlyConn) Write(p []byte) (int, error)      { return len(p), nil }
+func (c readOnlyConn) Close() error                     { return nil }
+func (c readOnlyConn) SetDeadline(time.Time) error      { return nil }
+func (c readOnlyConn) SetReadDeadline(time.Time) error  { return nil }
+func (c readOnlyConn) SetWriteDeadline(time.Time) error { return nil }
+
+func managedSelfSignedCert(t *testing.T, names ...string) (certPEM, keyPEM, pin string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: names[0]},
+		DNSNames:     names,
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(der)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
+		hex.EncodeToString(sum[:])
+}
+
+func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) int {
+	t.Helper()
+	port := freePort(t)
+	cfg := fmt.Sprintf(`{
+		"log":{"loglevel":"none"},
+		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s,"streamSettings":%s}],
+		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]
+	}`, port, protocol, settings, stream)
+	inst, err := xrayCore.StartInstance("json", []byte(cfg))
+	if err != nil {
+		t.Fatalf("%s server: %v", protocol, err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	return port
+}
+
+func TestSmoke_XrayManagedServerSockets(t *testing.T) {
+	t.Run("vless", func(t *testing.T) {
+		decryption, encryption := vlessEncryptionPair(t, false, "native", "600s", "0rtt")
+		port := startVlessServerTo(t, decryption, "")
+		link := fmt.Sprintf("vless://%s@entry.test:%d?encryption=%s", testUUID, port, encryption)
+		assertManagedXrayExit(t, link, port, nil)
+	})
+	t.Run("vless TLS identities", func(t *testing.T) {
+		cert, key, pin := managedSelfSignedCert(t, "entry.test", "cert.test")
+		stream := fmt.Sprintf(`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
+		settings := fmt.Sprintf(`{"clients":[{"id":%q}],"decryption":"none"}`, testUUID)
+		port := startXrayManagedInbound(t, "vless", settings, stream)
+		base := fmt.Sprintf("vless://%s@entry.test:%d?security=tls&pcs=", testUUID, port)
+		assertManagedXrayExitWithSNI(t, base+pin, port, "entry.test", nil)
+		assertManagedXrayExitWithSNI(t, base+pin+"&sni=cert.test", port, "cert.test", nil)
+		assertManagedXrayExitWithSNI(t, base+strings.Repeat("0", len(pin)), port, "entry.test", owntraffic.Identity)
+	})
+	t.Run("vmess WebSocket TLS authority", func(t *testing.T) {
+		cert, key, pin := managedSelfSignedCert(t, "edge.test")
+		stream := fmt.Sprintf(`{"network":"ws","wsSettings":{"path":"/vm","host":"edge.test"},"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
+		settings := fmt.Sprintf(`{"clients":[{"id":%q}]}`, testUUID)
+		port := startXrayManagedInbound(t, "vmess", settings, stream)
+		base := fmt.Sprintf("vmess://%s@entry.test:%d?type=ws&path=%s&host=edge.test&security=tls&encryption=aes-128-gcm&pcs=",
+			testUUID, port, url.QueryEscape("/vm?ed=2048"))
+		assertManagedXrayExitWithSNI(t, base+pin, port, "edge.test", nil)
+		assertManagedXrayExitWithSNI(t, base+strings.Repeat("0", len(pin)), port, "edge.test", owntraffic.Identity)
+	})
+	t.Run("vless REALITY", func(t *testing.T) {
+		decoy := httptest.NewTLSServer(http.NotFoundHandler())
+		defer decoy.Close()
+		key, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrongKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		priv := base64.RawURLEncoding.EncodeToString(key.Bytes())
+		pub := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+		wrongPub := base64.RawURLEncoding.EncodeToString(wrongKey.PublicKey().Bytes())
+		stream := fmt.Sprintf(`{"network":"tcp","security":"reality","realitySettings":{"dest":%q,"serverNames":["reality.test"],"privateKey":%q,"shortIds":[""]}}`,
+			decoy.Listener.Addr().String(), priv)
+		settings := fmt.Sprintf(`{"clients":[{"id":%q}],"decryption":"none"}`, testUUID)
+		port := startXrayManagedInbound(t, "vless", settings, stream)
+		base := fmt.Sprintf("vless://%s@entry.test:%d?security=reality&sni=reality.test&fp=chrome&pbk=", testUUID, port)
+		assertManagedXrayExitWithSNI(t, base+pub, port, "reality.test", nil)
+		assertManagedXrayExitWithSNI(t, base+wrongPub, port, "reality.test", owntraffic.Identity)
+	})
+}
 
 func startVlessServerTo(t *testing.T, decryption, redirect string) int {
 	t.Helper()
