@@ -74,23 +74,16 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 	named := map[string]target{}
 	var groupSelectors []string
 
-	// An outbound the client dials itself resolves its host and is pinned off
-	// the tunnel; a later hop of a chain keeps its name for the hop before.
-	dial := func(id, tag, link string, direct bool) (*xrayConf.OutboundDetourConfig, error) {
+	dial := func(id, tag, link, via string) (*xrayConf.OutboundDetourConfig, error) {
 		resolve := keepHost
-		if direct {
+		if via == "" && res.ServerDials == nil {
 			resolve = preResolveIPv4
 		}
 		ob, server, dialIP, err := outboundFromLink(link, tag, resolve)
 		if err != nil {
 			return nil, fmt.Errorf("target %q: %w", id, err)
 		}
-		if direct {
-			bindServerDial(ob, server, p.DirectInterface)
-			if dialIP != "" {
-				res.DialIPv4s = append(res.DialIPv4s, dialIP)
-			}
-		}
+		res.recordServerDial(ob, link, server, dialIP, p.DirectInterface, via)
 		return ob, nil
 	}
 
@@ -99,7 +92,7 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 		switch kind {
 		case routing.KindServerTarget:
 			tag := serverTagPrefix + id
-			ob, err := dial(id, tag, p.Targets.Link(id), true)
+			ob, err := dial(id, tag, p.Targets.Link(id), "")
 			if err != nil {
 				return nil, err
 			}
@@ -114,7 +107,7 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 			}
 			for i, member := range group.Servers {
 				tag := fmt.Sprintf("%s%d", groupMemberSelector(id), i)
-				ob, err := dial(id, tag, p.Targets.Link(member), true)
+				ob, err := dial(id, tag, p.Targets.Link(member), "")
 				if err != nil {
 					return nil, err
 				}
@@ -149,15 +142,15 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 					return nil, fmt.Errorf("target %q: xray chains vless, vmess, ss and trojan servers, not %s", id, protocol)
 				}
 				tag := fmt.Sprintf("%s%s-%d", chainHopTagPrefix, id, i)
-				ob, err := dial(id, tag, link, i == 0)
+				ob, err := dial(id, tag, link, previous)
 				if err != nil {
 					return nil, err
 				}
-				if i > 0 {
+				if i > 0 && res.ServerDials == nil {
 					if err := setDialerProxy(ob, previous); err != nil {
 						return nil, fmt.Errorf("target %q: hop %d: %w", id, i+1, err)
 					}
-				} else {
+				} else if i == 0 {
 					res.TrafficTags = append(res.TrafficTags, tag)
 				}
 				cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)

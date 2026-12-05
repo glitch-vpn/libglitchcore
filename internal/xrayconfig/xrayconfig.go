@@ -83,6 +83,7 @@ type BuildResult struct {
 	// TrafficTags are the tags stats sum: the pool and every named outbound the
 	// client dials itself, so a chain counts once, at its entry hop.
 	TrafficTags []string
+	ServerDials map[string]ServerDialTarget
 }
 
 // Vision flow ↔ TCP mux are mutually exclusive.
@@ -111,7 +112,17 @@ func BuildConfigResolvingAtDial(link string) (*BuildResult, error) {
 	return res, nil
 }
 
+// BuildConfigWithManagedServerDials leaves identities intact and omits the
+// legacy system lookup and Windows host routes.
+func BuildConfigWithManagedServerDials(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string) (*BuildResult, error) {
+	return buildConfigMode(links, opts, routing, logLevel, keepHost, true)
+}
+
 func buildConfig(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, resolve dialResolver) (*BuildResult, error) {
+	return buildConfigMode(links, opts, routing, xrayLogLevel, resolve, false)
+}
+
+func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, resolve dialResolver, managed bool) (*BuildResult, error) {
 	clean := make([]string, 0, len(links))
 	for _, l := range links {
 		if t := strings.TrimSpace(l); t != "" {
@@ -131,19 +142,19 @@ func buildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 		},
 	}
 	res := &BuildResult{Config: cfg, VisionTags: map[string]bool{}}
+	if managed {
+		res.ServerDials = make(map[string]ServerDialTarget)
+	}
 
 	if len(clean) == 1 {
 		ob, server, dialIP, err := outboundFromLink(clean[0], OutboundTag, resolve)
 		if err != nil {
 			return nil, err
 		}
-		bindServerDial(ob, server, routing.DirectInterface)
+		res.recordServerDial(ob, clean[0], server, dialIP, routing.DirectInterface, "")
 		cfg.OutboundConfigs = []xrayConf.OutboundDetourConfig{*ob}
 		res.OutboundTags = []string{OutboundTag}
 		res.Servers = []string{server}
-		if dialIP != "" {
-			res.DialIPv4s = []string{dialIP}
-		}
 		if linkHasVision(clean[0]) {
 			res.VisionTags[OutboundTag] = true
 		}
@@ -167,13 +178,10 @@ func buildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 		if berr != nil {
 			return nil, fmt.Errorf("link %d: %w", i, berr)
 		}
-		bindServerDial(ob, server, routing.DirectInterface)
+		res.recordServerDial(ob, link, server, dialIP, routing.DirectInterface, "")
 		cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
 		res.OutboundTags = append(res.OutboundTags, tag)
 		res.Servers = append(res.Servers, server)
-		if dialIP != "" {
-			res.DialIPv4s = append(res.DialIPv4s, dialIP)
-		}
 		if linkHasVision(link) {
 			res.VisionTags[tag] = true
 		}
