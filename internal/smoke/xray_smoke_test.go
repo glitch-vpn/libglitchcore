@@ -43,6 +43,7 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
+// Unmarked dials fall through to DefaultSystemDialer, so legacy tests stay equivalent.
 func init() { xraydialer.EnableManagedSockets() }
 
 func assertManagedXrayExit(t *testing.T, link string, port int, wantErr error) {
@@ -245,6 +246,106 @@ func TestSmoke_XrayManagedServerSockets(t *testing.T) {
 		base := fmt.Sprintf("vless://%s@entry.test:%d?security=reality&sni=reality.test&fp=chrome&pbk=", testUUID, port)
 		assertManagedXrayExitWithSNI(t, base+pub, port, "reality.test", nil)
 		assertManagedXrayExitWithSNI(t, base+wrongPub, port, "reality.test", owntraffic.Identity)
+	})
+	t.Run("shadowsocks", func(t *testing.T) {
+		const password = "managed-ss-fixture-password"
+		settings := fmt.Sprintf(`{"method":"chacha20-ietf-poly1305","password":%q,"network":"tcp"}`, password)
+		port := startXrayManagedInbound(t, "shadowsocks", settings, `{}`)
+		link := fmt.Sprintf("ss://chacha20-ietf-poly1305:%s@entry.test:%d", password, port)
+		assertManagedXrayExit(t, link, port, nil)
+	})
+	t.Run("trojan", func(t *testing.T) {
+		const password = "managed-trojan-fixture-password"
+		cert, key, pin := managedSelfSignedCert(t, "entry.test", "cert.test")
+		stream := fmt.Sprintf(`{"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
+		settings := fmt.Sprintf(`{"clients":[{"password":%q}]}`, password)
+		port := startXrayManagedInbound(t, "trojan", settings, stream)
+		link := fmt.Sprintf("trojan://%s@entry.test:%d?pcs=", password, port)
+		assertManagedXrayExitWithSNI(t, link+pin, port, "entry.test", nil)
+		assertManagedXrayExitWithSNI(t, link+pin+"&sni=cert.test", port, "cert.test", nil)
+		assertManagedXrayExitWithSNI(t, link+strings.Repeat("0", len(pin)), port, "entry.test", owntraffic.Identity)
+	})
+	t.Run("managed start", func(t *testing.T) {
+		core.Initialize()
+		restore := core.EnableOwnTrafficForIntegrationTest()
+		t.Cleanup(restore)
+
+		ev := captureEvents(t)
+		upstream := startVlessServer(t)
+		echo := echoBody(t, "198.51.100.49")
+
+		var lookups, dials atomic.Int32
+		checkedIP := netip.MustParseAddr("3000::12")
+		core.RegisterOwnTrafficBackend(owntraffic.Backend{
+			Physical: func(context.Context) (owntraffic.Path, error) {
+				return owntraffic.Path{
+					ID: "smoke-underlay", ResolverID: "smoke-dns",
+					Lookup: func(_ context.Context, host string, family owntraffic.Family) (owntraffic.Answers, error) {
+						if host != "entry.test" {
+							t.Errorf("managed start lookup = %q, want entry.test", host)
+						}
+						lookups.Add(1)
+						if family != owntraffic.IPv6 {
+							return owntraffic.Answers{}, owntraffic.Destination
+						}
+						return owntraffic.Answers{Addresses: []netip.Addr{checkedIP}}, nil
+					},
+					Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						if addr != netip.AddrPortFrom(checkedIP, uint16(upstream)).String() {
+							t.Errorf("managed start physical dial = %q", addr)
+							return nil, owntraffic.AddressRejected
+						}
+						dials.Add(1)
+						return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(upstream)))
+					},
+				}, nil
+			},
+		})
+
+		_, _, current := core.CurrentOwnTraffic()
+		policyJSON, err := json.Marshal(owntraffic.Policy{
+			Version: owntraffic.Version, Revision: current.Revision + 1,
+			Scope: "smoke-start", Kind: owntraffic.PhysicalDirect,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := fmt.Sprintf("vless://%s@entry.test:%d?security=none&type=tcp#Managed%%20Start", testUUID, upstream)
+		startProxyEngine(t, link, map[string]string{
+			"ownTraffic":  string(policyJSON),
+			"probeUrl":    echo.URL,
+			"ipv4EchoUrl": echo.URL,
+			"disableIPv6": "1",
+		})
+		ev.waitFor(t, core.EngineConnected, 30*time.Second)
+
+		var sel struct {
+			Engine   string `json:"engine"`
+			Selected *struct {
+				Name string `json:"name"`
+				Host string `json:"host"`
+				Port int    `json:"port"`
+			} `json:"selected"`
+		}
+		if err := json.Unmarshal([]byte(ev.waitFor(t, core.ServerEvent, 15*time.Second)), &sel); err != nil {
+			t.Fatalf("ServerEvent JSON: %v", err)
+		}
+		if sel.Engine != "xray" || sel.Selected == nil || sel.Selected.Host != "entry.test" || sel.Selected.Port != upstream || sel.Selected.Name != "Managed Start" {
+			t.Fatalf("selection = %+v, selected = %+v", sel, sel.Selected)
+		}
+		var ip struct {
+			IPv4      string `json:"ipv4"`
+			IPv4Error string `json:"ipv4Error"`
+		}
+		if err := json.Unmarshal([]byte(ev.waitFor(t, core.IPEvent, 30*time.Second)), &ip); err != nil {
+			t.Fatalf("IPEvent JSON: %v", err)
+		}
+		if ip.IPv4 != "198.51.100.49" {
+			t.Fatalf("ipv4 = %q (err %q)", ip.IPv4, ip.IPv4Error)
+		}
+		if lookups.Load() == 0 || dials.Load() == 0 {
+			t.Fatalf("managed start did not use own-traffic path: lookups=%d dials=%d", lookups.Load(), dials.Load())
+		}
 	})
 }
 

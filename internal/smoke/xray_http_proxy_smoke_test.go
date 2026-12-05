@@ -3,14 +3,12 @@
 package smoke
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
-	xrayCore "github.com/xtls/xray-core/core"
 )
 
 func TestSmoke_HTTPProxy(t *testing.T) {
@@ -49,40 +47,6 @@ func TestSmoke_XrayManagedProxySockets(t *testing.T) {
 		link := "https://" + testProxyUser + ":" + testProtocolPassword + "@entry.test:" + strconv.Itoa(port) + "?sni=localhost&pcs="
 		assertManagedXrayExit(t, link+pin, port, nil)
 		assertManagedXrayExit(t, link+strings.Repeat("0", len(pin)), port, owntraffic.Identity)
-	})
-}
-
-func TestSmoke_XrayManagedShadowsocksAndTrojan(t *testing.T) {
-	start := func(t *testing.T, protocol, settings, stream string) int {
-		t.Helper()
-		port := freePort(t)
-		config := fmt.Sprintf(`{
-			"log":{"loglevel":"none"},
-			"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s,"streamSettings":%s}],
-			"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]
-		}`, port, protocol, settings, stream)
-		inst, err := xrayCore.StartInstance("json", []byte(config))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = inst.Close() })
-		return port
-	}
-	t.Run("Shadowsocks", func(t *testing.T) {
-		settings := fmt.Sprintf(`{"method":"chacha20-ietf-poly1305","password":%q,"network":"tcp"}`, testProtocolPassword)
-		port := start(t, "shadowsocks", settings, `{}`)
-		link := fmt.Sprintf("ss://chacha20-ietf-poly1305:%s@entry.test:%d", testProtocolPassword, port)
-		assertManagedXrayExit(t, link, port, nil)
-	})
-	t.Run("Trojan", func(t *testing.T) {
-		cert, key, pin := managedSelfSignedCert(t, "entry.test", "cert.test")
-		stream := fmt.Sprintf(`{"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
-		settings := fmt.Sprintf(`{"clients":[{"password":%q}]}`, testProtocolPassword)
-		port := start(t, "trojan", settings, stream)
-		link := fmt.Sprintf("trojan://%s@entry.test:%d?pcs=", testProtocolPassword, port)
-		assertManagedXrayExitWithSNI(t, link+pin, port, "entry.test", nil)
-		assertManagedXrayExitWithSNI(t, link+pin+"&sni=cert.test", port, "cert.test", nil)
-		assertManagedXrayExitWithSNI(t, link+strings.Repeat("0", len(pin)), port, "entry.test", owntraffic.Identity)
 	})
 }
 

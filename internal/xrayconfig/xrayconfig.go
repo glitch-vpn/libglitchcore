@@ -112,8 +112,8 @@ func BuildConfigResolvingAtDial(link string) (*BuildResult, error) {
 	return res, nil
 }
 
-// BuildConfigWithManagedServerDials leaves identities intact and omits the
-// legacy system lookup and Windows host routes.
+// BuildConfigWithManagedServerDials leaves server identities intact and omits
+// preResolveIPv4 and Windows host route pins.
 func BuildConfigWithManagedServerDials(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string) (*BuildResult, error) {
 	return buildConfigMode(links, opts, routing, logLevel, keepHost, true)
 }

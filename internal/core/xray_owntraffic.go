@@ -168,10 +168,10 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 	if err != nil {
 		return nil, err
 	}
-	managed.release = func() {
+	managed.release = sync.OnceFunc(func() {
 		managed.instance.Store(nil)
 		release()
-	}
+	})
 	return managed, nil
 }
 
@@ -344,7 +344,7 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 		}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	budget := time.AfterFunc(15*time.Second, func() { cancel(owntraffic.Unavailable) })
+	budget := time.AfterFunc(ownTrafficSetupBudget, func() { cancel(owntraffic.Unavailable) })
 	retire := func() bool { return true }
 	if !isLiteral && r.session != nil {
 		retire = context.AfterFunc(r.session.Context(), func() { cancel(owntraffic.Stale) })

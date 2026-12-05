@@ -115,8 +115,11 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 	if err != nil {
 		return engineOpts{}, err
 	}
+	policy, policyErr := ownTrafficFromRequest(req)
+	managedServerDNS := ownTrafficEnabled() && ownTrafficAdapterFor(engine).open != nil &&
+		policyErr == nil && policy != nil && appTraffic.hasSession()
 	return engineOpts{
-		managedServerDNS: ownTrafficV1Enabled && o[ownTrafficOption] != "",
+		managedServerDNS: managedServerDNS,
 		routing:          prof,
 		dns:              dns,
 		strategy:         o["balancerStrategy"],
@@ -375,7 +378,7 @@ func coreCapabilities() string {
 	sort.Strings(ids)
 
 	features := []string{"serverEvent", "ipEvent", "routeTargets", "linkRelay"}
-	if ownTrafficAdaptersReady() && appTraffic.supported() {
+	if ownTrafficEnabled() {
 		features = append(features, "ownTrafficV1")
 	}
 	if hotspotSupported {

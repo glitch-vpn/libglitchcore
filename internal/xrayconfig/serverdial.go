@@ -12,7 +12,9 @@ import (
 )
 
 type ServerDialTarget struct {
-	Link, Host, Via string
+	Link string
+	Host string
+	Via  string // previous hop's outbound tag; "" = dial from the device
 }
 
 func (res *BuildResult) recordServerDial(ob *xrayConf.OutboundDetourConfig, link, host, dialIP, physicalInterface, via string) {

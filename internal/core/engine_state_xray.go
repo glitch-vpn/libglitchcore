@@ -16,6 +16,7 @@ type xrayState struct {
 	// was handed when it is cancelled, which closing the instance does not do.
 	xrayLife       context.Context
 	xrayLifeCancel context.CancelFunc
+	xrayManaged    *xrayManagedSession
 	// Read without coreMutex, which a start or a stop holds for its whole run;
 	// the manager's counters are atomics.
 	xrayTraffic atomic.Pointer[xrayTrafficSource]

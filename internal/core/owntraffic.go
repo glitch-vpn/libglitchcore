@@ -15,12 +15,16 @@ import (
 )
 
 // Keep disabled until both engine adapters and the bound platform transports are ready.
-const ownTrafficV1Enabled = false
+var (
+	ownTrafficV1Enabled            = false
+	ownTrafficAllowPartialAdapters = false
+)
 
 const (
 	ownTrafficOption                 = "ownTraffic"
 	ownTrafficInvalidationType       = "own_traffic_invalidated"
 	ownTrafficEventSubscription byte = 1
+	ownTrafficSetupBudget            = 15 * time.Second
 )
 
 type ownTrafficBroker struct {
@@ -61,6 +65,9 @@ func ownTrafficAdaptersReady() bool {
 	if !ownTrafficV1Enabled || len(engineRegistry) == 0 {
 		return false
 	}
+	if ownTrafficAllowPartialAdapters {
+		return true
+	}
 	for id := range engineRegistry {
 		adapter := ownTrafficAdapterFor(id)
 		if adapter.host == nil || adapter.open == nil || adapter.probe == nil {
@@ -68,6 +75,10 @@ func ownTrafficAdaptersReady() bool {
 		}
 	}
 	return true
+}
+
+func ownTrafficEnabled() bool {
+	return ownTrafficAdaptersReady() && appTraffic.supported()
 }
 
 // RegisterOwnTrafficBackend installs the transport owned by this process.
@@ -130,6 +141,12 @@ func (b *ownTrafficBroker) supported() bool {
 	return b.backend.Physical != nil && b.backend.Server != nil && b.backend.CandidateHost != nil
 }
 
+func (b *ownTrafficBroker) hasSession() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.session != nil
+}
+
 // CurrentOwnTraffic snapshots the installed policy for engine-managed lookups.
 func CurrentOwnTraffic() (owntraffic.Policy, *owntraffic.Session, owntraffic.Result) {
 	appTraffic.mu.Lock()
@@ -165,7 +182,7 @@ func (r ownTrafficRoute) open(ctx context.Context) (owntraffic.Path, error) {
 }
 
 func MeasurePings(req pinger.Request) []pinger.Result {
-	if len(req.OwnTraffic) == 0 || !ownTrafficAdaptersReady() || !appTraffic.supported() {
+	if len(req.OwnTraffic) == 0 || !ownTrafficEnabled() {
 		return pinger.Measure(req)
 	}
 	policy, err := owntraffic.DecodePolicy(req.OwnTraffic)
@@ -289,7 +306,7 @@ func (b *ownTrafficBroker) open(ctx context.Context, p owntraffic.Policy) ownTra
 		b.mu.Unlock()
 	}()
 
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, ownTrafficSetupBudget)
 	defer cancel()
 	path, err := backend.Open(ctx, session, p)
 	if err != nil {

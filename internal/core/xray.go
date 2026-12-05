@@ -387,10 +387,13 @@ func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession) {
 		return
 	}
 	managed.instance.Store(x.xrayCoreInstance)
-	cancel := x.xrayLifeCancel
-	x.xrayLifeCancel = func() {
-		cancel()
-		managed.release()
+	x.xrayManaged = managed
+}
+
+func (x *CoreController) releaseXrayManaged() {
+	if x.xrayManaged != nil {
+		x.xrayManaged.release()
+		x.xrayManaged = nil
 	}
 }
 
@@ -400,6 +403,7 @@ func (x *CoreController) xrayRollback() {
 	x.xrayTraffic.Store(nil)
 	x.xrayUserTraffic.Store(nil)
 	x.endXrayLife()
+	x.releaseXrayManaged()
 	if x.xrayCoreInstance != nil {
 		xraydialer.EndSession(x.xrayCoreInstance)
 		_ = x.xrayCoreInstance.Close()
@@ -417,6 +421,7 @@ func (x *CoreController) xrayStop(stopGen int64) error {
 func (x *CoreController) xrayStopLocked() {
 	x.stopXrayTunLayer()
 	x.endXrayLife()
+	x.releaseXrayManaged()
 
 	if x.xraySession.running.Load() {
 		xraydialer.EndSession(x.xrayCoreInstance)

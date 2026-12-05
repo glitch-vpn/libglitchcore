@@ -26,6 +26,7 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
+// Unmarked dials fall through to DefaultSystemDialer, so legacy tests stay equivalent.
 func init() { xraydialer.EnableManagedSockets() }
 
 func TestXrayManagedFirstHopRedialsUnderTheCurrentGeneration(t *testing.T) {
@@ -401,19 +402,16 @@ func TestXrayOwnTrafficCandidateVerifiesPathAndCarriesCheckedTraffic(t *testing.
 		}
 	}
 
-	// Missing DNS cannot prove reachability.
 	noDNS := owntraffic.Policy{Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.Server}
 	if _, err := openXrayOwnTrafficCandidate(t.Context(), session, noDNS, owntraffic.Candidate{Engine: "xray", Link: liveLink}, physicalFor(port, firstIP), owntraffic.Endpoint{Name: "entry.test", Addresses: []netip.Addr{firstIP}}); !errors.Is(err, owntraffic.NoEligibleRoute) {
 		t.Fatalf("missing DNS = %v, want NoEligibleRoute", err)
 	}
 
-	// Dead server fails path verification rather than succeeding lazily.
 	policy := owntraffic.Policy{Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.Server, DNS: dns}
 	if _, err := openXrayOwnTrafficCandidate(t.Context(), session, policy, owntraffic.Candidate{Engine: "xray", Link: deadLink}, physicalFor(deadPort, firstIP), owntraffic.Endpoint{Name: "entry.test", Addresses: []netip.Addr{firstIP}}); !errors.Is(err, owntraffic.Unavailable) {
 		t.Fatalf("dead candidate = %v, want Unavailable", err)
 	}
 
-	// Working server verifies path, rejects non-TCP/non-literal targets, carries traffic, and keeps a stable Path.ID across IP rotation.
 	p1, err := openXrayOwnTrafficCandidate(t.Context(), session, policy, owntraffic.Candidate{Engine: "xray", Link: liveLink}, physicalFor(port, firstIP), owntraffic.Endpoint{Name: "entry.test", Addresses: []netip.Addr{firstIP}})
 	if err != nil {
 		t.Fatal(err)
@@ -834,5 +832,99 @@ func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
 	}
 	if elapsed >= 500*time.Millisecond {
 		t.Fatalf("self-recursive lookup stalled for %s instead of failing fast", elapsed)
+	}
+}
+
+func TestManagedServerDNSRequiresCapabilityAndAcceptedPolicy(t *testing.T) {
+	prevEnabled := ownTrafficV1Enabled
+	prevPartial := ownTrafficAllowPartialAdapters
+	appTraffic.mu.Lock()
+	prevPolicy, prevSession, prevState := appTraffic.policy, appTraffic.session, appTraffic.state
+	prevOwner, prevScopes, prevPaths := appTraffic.stateOwner, appTraffic.scopes, appTraffic.paths
+	prevBackend := appTraffic.backend
+	appTraffic.policy = owntraffic.Policy{}
+	appTraffic.session = nil
+	appTraffic.state = owntraffic.Result{}
+	appTraffic.stateOwner = ""
+	appTraffic.scopes = nil
+	appTraffic.paths = nil
+	appTraffic.backend = owntraffic.Backend{}
+	appTraffic.mu.Unlock()
+	t.Cleanup(func() {
+		ownTrafficV1Enabled = prevEnabled
+		ownTrafficAllowPartialAdapters = prevPartial
+		appTraffic.mu.Lock()
+		if appTraffic.session != nil {
+			appTraffic.session.Close()
+		}
+		appTraffic.policy, appTraffic.session, appTraffic.state = prevPolicy, prevSession, prevState
+		appTraffic.stateOwner, appTraffic.scopes, appTraffic.paths = prevOwner, prevScopes, prevPaths
+		appTraffic.backend = prevBackend
+		appTraffic.mu.Unlock()
+	})
+
+	validOpt := `{"version":1,"revision":1,"scope":"fixture","kind":"physicalDirect"}`
+	reqWith := func(raw string) EngineStartRequest {
+		if raw == "" {
+			return EngineStartRequest{}
+		}
+		return EngineStartRequest{Opts: map[string]string{ownTrafficOption: raw}}
+	}
+	managed := func(req EngineStartRequest) bool {
+		t.Helper()
+		o, err := optsFromRequest(req, "xray")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o.managedServerDNS
+	}
+
+	ownTrafficV1Enabled = false
+	ownTrafficAllowPartialAdapters = true
+	if managed(reqWith(validOpt)) {
+		t.Fatal("managedServerDNS turned on while capability was disabled")
+	}
+
+	ownTrafficV1Enabled = true
+	if managed(reqWith(validOpt)) {
+		t.Fatal("managedServerDNS turned on without a registered backend")
+	}
+
+	RegisterOwnTrafficBackend(owntraffic.Backend{
+		Physical: func(context.Context) (owntraffic.Path, error) {
+			return owntraffic.Path{ID: "underlay", Dial: (&net.Dialer{}).DialContext}, nil
+		},
+	})
+	if managed(reqWith("")) {
+		t.Fatal("managedServerDNS turned on without an ownTraffic option")
+	}
+	if managed(reqWith("{malformed")) {
+		t.Fatal("managedServerDNS turned on for a malformed ownTraffic option")
+	}
+	if managed(reqWith(validOpt)) {
+		t.Fatal("managedServerDNS turned on before any policy was installed")
+	}
+
+	p, err := ownTrafficFromRequest(reqWith(validOpt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installOwnTrafficPolicy(p); err != nil {
+		t.Fatal(err)
+	}
+	if managed(reqWith("{malformed")) {
+		t.Fatal("managedServerDNS turned on for a malformed seed even with a prior session")
+	}
+	if !managed(reqWith(validOpt)) {
+		t.Fatal("managedServerDNS stayed off when capability was on and policy was installed")
+	}
+
+	// Registering an engine without an own-traffic adapter turns the capability back off.
+	ownTrafficAllowPartialAdapters = false
+	stub := ownTrafficStartEngine{}
+	registerEngine(stub)
+	defer delete(engineRegistry, stub.ID())
+	if managed(reqWith(validOpt)) {
+		t.Fatal("managedServerDNS turned on while a linked engine lacked an own-traffic adapter")
 	}
 }
