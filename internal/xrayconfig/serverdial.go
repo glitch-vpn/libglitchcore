@@ -30,7 +30,84 @@ func (res *BuildResult) recordServerDial(ob *xrayConf.OutboundDetourConfig, link
 	}
 }
 
-func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker string) error {
+func XHTTPDownloadHost(ob *xrayConf.OutboundDetourConfig) (host string, hasDownload bool, err error) {
+	if ob.StreamSetting == nil || ob.StreamSetting.Network == nil || string(*ob.StreamSetting.Network) != "xhttp" {
+		return "", false, nil
+	}
+	if ob.StreamSetting.XHTTPSettings == nil || len(ob.StreamSetting.XHTTPSettings.Extra) == 0 {
+		return "", false, nil
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(ob.StreamSetting.XHTTPSettings.Extra, &doc); err != nil {
+		return "", false, owntraffic.Unsupported
+	}
+	rawDownload, ok := doc["downloadSettings"]
+	if !ok || strings.TrimSpace(string(rawDownload)) == "null" {
+		return "", false, nil
+	}
+	var download map[string]json.RawMessage
+	if err := json.Unmarshal(rawDownload, &download); err != nil {
+		return "", true, owntraffic.Unsupported
+	}
+	if tls, ok := download["tlsSettings"]; ok && strings.TrimSpace(string(tls)) != "null" {
+		var settings struct {
+			ECHConfigList string `json:"echConfigList"`
+		}
+		if json.Unmarshal(tls, &settings) == nil && echQueries(settings.ECHConfigList) {
+			return "", true, owntraffic.Unsupported
+		}
+	}
+	if rawAddr, ok := download["address"]; ok && strings.TrimSpace(string(rawAddr)) != "null" {
+		var addr string
+		if err := json.Unmarshal(rawAddr, &addr); err != nil {
+			return "", true, owntraffic.Unsupported
+		}
+		return strings.TrimSpace(addr), true, nil
+	}
+	return "", true, nil
+}
+
+func markManagedXHTTPExtra(extra json.RawMessage, downloadMarker string) (json.RawMessage, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(extra, &doc); err != nil {
+		return nil, owntraffic.Unsupported
+	}
+	rawDownload, ok := doc["downloadSettings"]
+	if !ok || strings.TrimSpace(string(rawDownload)) == "null" {
+		return extra, nil
+	}
+	var download map[string]json.RawMessage
+	if err := json.Unmarshal(rawDownload, &download); err != nil {
+		return nil, owntraffic.Unsupported
+	}
+	if tls, ok := download["tlsSettings"]; ok && strings.TrimSpace(string(tls)) != "null" {
+		var settings struct {
+			ECHConfigList string `json:"echConfigList"`
+		}
+		if json.Unmarshal(tls, &settings) == nil && echQueries(settings.ECHConfigList) {
+			return nil, owntraffic.Unsupported
+		}
+	}
+	if downloadMarker == "" {
+		return extra, nil
+	}
+	sockopt := map[string]json.RawMessage{}
+	if raw, ok := download["sockopt"]; ok && strings.TrimSpace(string(raw)) != "null" {
+		if err := json.Unmarshal(raw, &sockopt); err != nil {
+			return nil, owntraffic.Unsupported
+		}
+	}
+	delete(sockopt, "dialerProxy")
+	delete(sockopt, "domainStrategy")
+	delete(sockopt, "addressPortStrategy")
+	delete(sockopt, "penetrate")
+	sockopt["interface"], _ = json.Marshal(downloadMarker)
+	download["sockopt"], _ = json.Marshal(sockopt)
+	doc["downloadSettings"], _ = json.Marshal(download)
+	return json.Marshal(doc)
+}
+
+func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker string, downloadMarker ...string) error {
 	if ob.StreamSetting == nil {
 		ob.StreamSetting = &xrayConf.StreamConfig{}
 	}
@@ -49,15 +126,19 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker string) err
 				return owntraffic.Unsupported
 			}
 		case "xhttp":
-			if browser() || stream.XHTTPSettings == nil || len(stream.XHTTPSettings.Extra) != 0 {
+			if browser() || stream.XHTTPSettings == nil {
 				return owntraffic.Unsupported
 			}
-			if tls := stream.TLSSettings; tls != nil && tls.ALPN != nil {
-				for _, proto := range *tls.ALPN {
-					if strings.EqualFold(proto, "h3") {
-						return owntraffic.Unsupported
-					}
+			if len(stream.XHTTPSettings.Extra) != 0 {
+				dlMarker := ""
+				if len(downloadMarker) > 0 {
+					dlMarker = downloadMarker[0]
 				}
+				extra, err := markManagedXHTTPExtra(stream.XHTTPSettings.Extra, dlMarker)
+				if err != nil {
+					return err
+				}
+				stream.XHTTPSettings.Extra = extra
 			}
 		default:
 			return owntraffic.Unsupported
@@ -70,7 +151,19 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker string) err
 	stream.SocketSettings.DialerProxy = ""
 	stream.SocketSettings.DomainStrategy = ""
 	stream.SocketSettings.AddressPortStrategy = ""
+	stream.SocketSettings.Penetrate = false
 	return nil
+}
+
+// DisableManagedOutbound replaces an unmanageable outbound in place so it fails
+// closed through marker without doing DNS, TLS, or ECH lookups.
+func DisableManagedOutbound(ob *xrayConf.OutboundDetourConfig, marker string) {
+	settings := json.RawMessage(`{"address":"127.0.0.1","port":1}`)
+	ob.Protocol = "socks"
+	ob.Settings = &settings
+	ob.StreamSetting = &xrayConf.StreamConfig{
+		SocketSettings: &xrayConf.SocketConfig{Interface: marker},
+	}
 }
 
 // IsolateManagedHTTPProxy prevents cache hits in xray's destination-keyed HTTP/2 pool.

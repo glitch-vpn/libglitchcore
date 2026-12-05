@@ -342,3 +342,94 @@ func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
 		t.Fatalf("chained UDP reply = %q, want %q", buf[:n], "udp-echo:hello-udp")
 	}
 }
+
+func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T) {
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	port := startLocalVMessServer(t, id, "")
+	goodLink := fmt.Sprintf("vmess://%s@good.test:%d", id, port)
+	echLink := fmt.Sprintf("vmess://%s@ech.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
+
+	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{goodLink, echLink}, xrayconfig.BalancerOptions{}, routing.Profile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkedIP := netip.MustParseAddr("3000::12")
+	r := ownTrafficRoute{
+		session: owntraffic.NewSession(),
+		policy:  owntraffic.Policy{Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.PhysicalDirect},
+		backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
+			return owntraffic.Path{
+				ID: "underlay", ResolverID: "system",
+				Lookup: func(_ context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
+					if name != "good.test" {
+						t.Errorf("unmanageable outbound triggered lookup for %q", name)
+						return owntraffic.Answers{}, owntraffic.AddressRejected
+					}
+					if family != owntraffic.IPv6 {
+						return owntraffic.Answers{}, owntraffic.Destination
+					}
+					return owntraffic.Answers{Addresses: []netip.Addr{checkedIP}}, nil
+				},
+				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if addr != net.JoinHostPort("3000::12", strconv.Itoa(port)) {
+						t.Errorf("unexpected physical dial to %q", addr)
+						return nil, owntraffic.AddressRejected
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+				},
+			}, nil
+		}},
+	}
+	defer r.session.Close()
+	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return r })
+	if err != nil {
+		t.Fatalf("bindXrayManagedSession failed whole start: %v", err)
+	}
+	defer managed.release()
+	if !errors.Is(managed.unmanaged["proxy-1"], owntraffic.Unsupported) {
+		t.Fatalf("unmanaged = %+v, want proxy-1 Unsupported", managed.unmanaged)
+	}
+	built, err := res.Config.Build()
+	if err != nil {
+		t.Fatalf("xray Build = %v", err)
+	}
+	inst, err := xraydialer.NewProbe(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	managed.instance.Store(inst)
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "good-outbound")
+	}))
+	defer origin.Close()
+
+	goodTr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return xraydialer.DialManagedTCP(ctx, inst, "proxy-0", addr)
+	}, DisableKeepAlives: true}
+	defer goodTr.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: goodTr, Timeout: 5 * time.Second}).Get(origin.URL)
+	if err != nil {
+		t.Fatalf("good outbound failed: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || string(body) != "good-outbound" {
+		t.Fatalf("good outbound body = %q, %v", body, err)
+	}
+
+	badTr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return xraydialer.DialManagedTCP(ctx, inst, "proxy-1", addr)
+	}, DisableKeepAlives: true}
+	defer badTr.CloseIdleConnections()
+	if resp, err := (&http.Client{Transport: badTr, Timeout: 5 * time.Second}).Get(origin.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("disabled dynamic-ECH outbound unexpectedly connected")
+	} else if !errors.Is(err, owntraffic.Unsupported) {
+		t.Fatalf("disabled outbound error = %v, want Unsupported", err)
+	}
+}

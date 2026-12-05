@@ -78,9 +78,15 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 	if err != nil {
 		return nil, owntraffic.Unsupported
 	}
-	releaseSocket, err := xraydialer.BindManagedSockets(res, bind)
+	releaseSocket, failures, err := xraydialer.BindManagedSockets(res, bind)
 	if err != nil {
 		return nil, err
+	}
+	if len(failures) > 0 {
+		releaseSocket()
+		for _, ferr := range failures {
+			return nil, ferr
+		}
 	}
 	dial, release, err := openXrayConfig(res)
 	if err != nil {

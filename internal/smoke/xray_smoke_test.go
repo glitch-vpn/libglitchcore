@@ -265,6 +265,121 @@ func TestSmoke_XrayManagedServerSockets(t *testing.T) {
 		assertManagedXrayExitWithSNI(t, link+pin+"&sni=cert.test", port, "cert.test", nil)
 		assertManagedXrayExitWithSNI(t, link+strings.Repeat("0", len(pin)), port, "entry.test", owntraffic.Identity)
 	})
+	t.Run("xhttp extra and downloadSettings", func(t *testing.T) {
+		decoy := httptest.NewTLSServer(http.NotFoundHandler())
+		defer decoy.Close()
+		key, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		priv := base64.RawURLEncoding.EncodeToString(key.Bytes())
+		pub := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+		stream := fmt.Sprintf(`{"network":"xhttp","xhttpSettings":{"path":"/xh","mode":"stream-up"},"security":"reality","realitySettings":{"dest":%q,"serverNames":["up-sni.test","dl-sni.test"],"privateKey":%q,"shortIds":[""]}}`,
+			decoy.Listener.Addr().String(), priv)
+		settings := fmt.Sprintf(`{"clients":[{"id":%q}],"decryption":"none"}`, testUUID)
+		port := startXrayManagedInbound(t, "vless", settings, stream)
+		extra := fmt.Sprintf(`{"headers":{"X-Sig":"a+b%%25c"},"noGRPCHeader":true,"xPaddingBytes":"100-200","xmux":{"maxConcurrency":"1-2"},"downloadSettings":{"address":"dl.test","port":%d,"network":"xhttp","security":"reality","realitySettings":{"serverName":"dl-sni.test","fingerprint":"chrome","publicKey":%q,"shortId":""},"xhttpSettings":{"path":"/xh"}}}`, port, pub)
+		link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/xh&mode=stream-up&security=reality&sni=up-sni.test&fp=chrome&pbk=%s&extra=%s",
+			testUUID, port, pub, url.QueryEscape(extra))
+
+		const body = "managed xhttp split"
+		echo := echoBody(t, body)
+		upIP := netip.MustParseAddr("3000::12")
+		dlIP := netip.MustParseAddr("3000::13")
+		var mu sync.Mutex
+		snis := map[string]string{}
+		dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+			ip := upIP
+			if target.Host == "dl.test" {
+				ip = dlIP
+			}
+			endpoint := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{ip}}
+			return func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return xraydialer.DialChecked(ctx, endpoint, network, addr, func(ctx context.Context, network, checked string) (net.Conn, error) {
+					want := netip.AddrPortFrom(ip, uint16(port)).String()
+					if checked != want {
+						t.Errorf("%s dialed %q, want %q", target.Host, checked, want)
+						return nil, owntraffic.AddressRejected
+					}
+					raw, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+					if err != nil {
+						return nil, err
+					}
+					return &sniSniffConn{Conn: raw, onSNI: func(name string) {
+						mu.Lock()
+						snis[target.Host] = name
+						mu.Unlock()
+					}}, nil
+				})
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dialer.Release()
+		tr := &http.Transport{DialContext: dialer.Dial, DisableKeepAlives: true}
+		defer tr.CloseIdleConnections()
+		resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Get(echo.URL)
+		if err != nil {
+			t.Fatalf("managed xhttp split failed: %v", err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(got) != body {
+			t.Fatalf("managed xhttp split body = %q, %v", got, err)
+		}
+		mu.Lock()
+		upSNI, dlSNI := snis["entry.test"], snis["dl.test"]
+		mu.Unlock()
+		if upSNI != "up-sni.test" || dlSNI != "dl-sni.test" {
+			t.Fatalf("xhttp split SNIs = upload:%q download:%q, want up-sni.test and dl-sni.test", upSNI, dlSNI)
+		}
+	})
+	t.Run("xhttp over h3", func(t *testing.T) {
+		cert, key, pin := managedSelfSignedCert(t, "entry.test")
+		stream := fmt.Sprintf(`{"network":"xhttp","xhttpSettings":{"path":"/h3"},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
+		settings := fmt.Sprintf(`{"clients":[{"id":%q}],"decryption":"none"}`, testUUID)
+		port := startXrayManagedInbound(t, "vless", settings, stream)
+		link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/h3&security=tls&alpn=h3&pcs=%s", testUUID, port, pin)
+
+		const body = "managed xhttp h3"
+		echo := echoBody(t, body)
+		var udpDials atomic.Int32
+		dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+			endpoint := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
+			return func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return xraydialer.DialChecked(ctx, endpoint, network, addr, func(ctx context.Context, network, checked string) (net.Conn, error) {
+					if network != "udp" {
+						t.Errorf("xhttp h3 dialed %q, want udp", network)
+					}
+					if checked != net.JoinHostPort("3000::12", strconv.Itoa(port)) {
+						t.Errorf("xhttp h3 dialed %q", checked)
+						return nil, owntraffic.AddressRejected
+					}
+					udpDials.Add(1)
+					return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+				})
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dialer.Release()
+		tr := &http.Transport{DialContext: dialer.Dial, DisableKeepAlives: true}
+		defer tr.CloseIdleConnections()
+		resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Get(echo.URL)
+		if err != nil {
+			t.Fatalf("managed xhttp h3 failed: %v", err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(got) != body {
+			t.Fatalf("managed xhttp h3 body = %q, %v", got, err)
+		}
+		if udpDials.Load() == 0 {
+			t.Fatal("xhttp h3 never reached managed UDP dial")
+		}
+	})
 	t.Run("managed start", func(t *testing.T) {
 		core.Initialize()
 		restore := core.EnableOwnTrafficForIntegrationTest()

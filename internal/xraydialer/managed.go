@@ -18,6 +18,7 @@ import (
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xraySession "github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -52,6 +53,10 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 	if tracker, _ := ctx.Value(managedErrorKey{}).(*managedError); tracker != nil {
 		tracker.recordSocketAttempt(err)
 	}
+	if err == nil && dst.Network == xrayNet.Network_UDP {
+		pkt := newManagedPacketConn(conn, dst.NetAddr())
+		return &xrayNet.PacketConnWrapper{PacketConn: pkt, Dest: pkt.remote}, nil
+	}
 	return conn, err
 }
 
@@ -76,7 +81,7 @@ type managedSocket struct {
 	conns           map[*socketConn]struct{}
 }
 
-func (s *managedSocket) connect(caller context.Context, network, addr string) (net.Conn, error) {
+func (s *managedSocket) connect(caller context.Context, network, addr string) (*socketConn, error) {
 	if s.ctx.Err() != nil {
 		return nil, owntraffic.Stale
 	}
@@ -141,9 +146,44 @@ func (c *socketConn) Close() error {
 	return c.Conn.Close()
 }
 
-func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.ServerDialTarget) owntraffic.Dial) (func(), error) {
+type managedPacketConn struct {
+	*socketConn
+	local  *net.UDPAddr
+	remote *net.UDPAddr
+}
+
+func newManagedPacketConn(conn *socketConn, fallback string) *managedPacketConn {
+	return &managedPacketConn{
+		socketConn: conn,
+		local:      udpAddrOf(conn.LocalAddr(), ""),
+		remote:     udpAddrOf(conn.RemoteAddr(), fallback),
+	}
+}
+
+func udpAddrOf(addr net.Addr, fallback string) *net.UDPAddr {
+	if u, ok := addr.(*net.UDPAddr); ok && u != nil {
+		return u
+	}
+	if ap, err := netip.ParseAddrPort(fallback); err == nil {
+		return net.UDPAddrFromAddrPort(ap)
+	}
+	return &net.UDPAddr{IP: net.IPv4zero}
+}
+
+func (c *managedPacketConn) LocalAddr() net.Addr { return c.local }
+
+func (c *managedPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, err := c.socketConn.Read(p)
+	return n, c.remote, err
+}
+
+func (c *managedPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	return c.socketConn.Write(p)
+}
+
+func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.ServerDialTarget) owntraffic.Dial) (func(), map[string]error, error) {
 	if !managedSocketsEnabled.Load() {
-		return nil, owntraffic.Unsupported
+		return nil, nil, owntraffic.Unsupported
 	}
 	var releases []func()
 	release := sync.OnceFunc(func() {
@@ -151,18 +191,36 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 			drop()
 		}
 	})
+	var failures map[string]error
+	disable := func(ob *xrayConf.OutboundDetourConfig, err error) {
+		reason := owntraffic.Reason(err)
+		if failures == nil {
+			failures = make(map[string]error)
+		}
+		failures[ob.Tag] = reason
+		failMarker, failDrop := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+			return nil, reason
+		}, false)
+		releases = append(releases, failDrop)
+		xrayconfig.DisableManagedOutbound(ob, failMarker)
+	}
 	for i := range res.Config.OutboundConfigs {
 		ob := &res.Config.OutboundConfigs[i]
 		target, ok := res.ServerDials[ob.Tag]
 		if !ok {
 			continue
 		}
+		dlHost, hasDownload, dlErr := xrayconfig.XHTTPDownloadHost(ob)
+		if dlErr != nil {
+			disable(ob, dlErr)
+			continue
+		}
 		dial := bind(target)
 		if ob.Protocol == "http" {
 			alias := strings.ToLower(rand.Text()) + ".invalid"
 			if err := xrayconfig.IsolateManagedHTTPProxy(ob, target.Host, alias); err != nil {
-				release()
-				return nil, err
+				disable(ob, err)
+				continue
 			}
 			checkedDial := dial
 			dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -176,13 +234,32 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 		raw := ob.StreamSetting == nil || ob.StreamSetting.Network == nil ||
 			*ob.StreamSetting.Network == "raw" || *ob.StreamSetting.Network == "tcp"
 		marker, drop := registerManagedSocket(dial, raw)
+		var dlMarker string
+		var dlDrop func()
+		if hasDownload {
+			dlTarget := target
+			if dlHost != "" {
+				dlTarget.Host = dlHost
+				if !owntraffic.SameHost(dlHost, target.Host) {
+					dlTarget.Link = ""
+				}
+			}
+			dlMarker, dlDrop = registerManagedSocket(bind(dlTarget), false)
+		}
+		if err := xrayconfig.MarkManagedServerDial(ob, marker, dlMarker); err != nil {
+			drop()
+			if dlDrop != nil {
+				dlDrop()
+			}
+			disable(ob, err)
+			continue
+		}
 		releases = append(releases, drop)
-		if err := xrayconfig.MarkManagedServerDial(ob, marker); err != nil {
-			release()
-			return nil, err
+		if dlDrop != nil {
+			releases = append(releases, dlDrop)
 		}
 	}
-	return release, nil
+	return release, failures, nil
 }
 
 func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, addr string, dial owntraffic.Dial) (net.Conn, error) {

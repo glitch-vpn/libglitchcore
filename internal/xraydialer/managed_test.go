@@ -22,7 +22,7 @@ func TestManagedBindingRefusesBeforeActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = BindManagedSockets(res, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
+	_, _, err = BindManagedSockets(res, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
 		t.Fatal("bound a socket while the managed system dialer was disabled")
 		return nil
 	})

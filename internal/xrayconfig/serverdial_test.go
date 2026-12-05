@@ -2,6 +2,7 @@ package xrayconfig
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/url"
@@ -74,6 +75,88 @@ func TestManagedServerDialsPreserveProtocolIdentityWithoutSystemDNS(t *testing.T
 	}
 	if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture"); !errors.Is(err, owntraffic.Unsupported) {
 		t.Fatalf("dynamic ECH = %v", err)
+	}
+}
+
+func TestManagedXHTTPPreservesExtraMarksDownloadSettingsAndAllowsAllTransports(t *testing.T) {
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	pubKey := strings.Repeat("A", 43)
+	for _, link := range []string{
+		"vless://" + id + "@entry.test:443?type=tcp&security=tls",
+		"vless://" + id + "@entry.test:443?type=raw&security=tls",
+		"vless://" + id + "@entry.test:443?type=ws&security=tls&path=/w",
+		"vless://" + id + "@entry.test:443?type=grpc&security=tls&serviceName=s",
+		"vless://" + id + "@entry.test:443?type=httpupgrade&security=tls&path=/u",
+		"vless://" + id + "@entry.test:443?type=xhttp&security=tls&path=/x",
+		"vless://" + id + "@entry.test:443?type=xhttp&security=tls&alpn=h3&path=/h3",
+	} {
+		res, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, routing.Profile{}, "none")
+		if err != nil {
+			t.Fatalf("%s: %v", link, err)
+		}
+		if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture"); err != nil {
+			t.Fatalf("%s: MarkManagedServerDial = %v", link, err)
+		}
+		if _, err := res.Config.Build(); err != nil {
+			t.Fatalf("%s: xray Build = %v", link, err)
+		}
+	}
+
+	extra := `{"headers":{"X-Tok":"a+b%25c"},"noGRPCHeader":true,"xPaddingBytes":"100-200","xmux":{"maxConcurrency":"2-4"},"downloadSettings":{"address":"dl.test","port":8443,"network":"xhttp","security":"reality","realitySettings":{"serverName":"dl-sni.test","fingerprint":"chrome","publicKey":"` + pubKey + `","shortId":"0123"},"xhttpSettings":{"path":"/down"},"sockopt":{"domainStrategy":"UseIP","addressPortStrategy":"SrvPortOnly","dialerProxy":"other","tcpKeepAliveInterval":20}}}`
+	link := "vless://" + id + "@entry.test:443?type=xhttp&security=tls&path=/up&mode=stream-up&extra=" + url.QueryEscape(extra)
+	res, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, routing.Profile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ob := &res.Config.OutboundConfigs[0]
+	dlHost, hasDL, err := XHTTPDownloadHost(ob)
+	if err != nil || !hasDL || dlHost != "dl.test" {
+		t.Fatalf("XHTTPDownloadHost = %q, %v, %v", dlHost, hasDL, err)
+	}
+	if err := MarkManagedServerDial(ob, "up-marker", "dl-marker"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := res.Config.Build(); err != nil {
+		t.Fatalf("xray Build = %v", err)
+	}
+	var got struct {
+		Headers          map[string]string `json:"headers"`
+		NoGRPCHeader     bool              `json:"noGRPCHeader"`
+		XPaddingBytes    string            `json:"xPaddingBytes"`
+		DownloadSettings struct {
+			Address         string            `json:"address"`
+			Security        string            `json:"security"`
+			RealitySettings map[string]string `json:"realitySettings"`
+			Sockopt         map[string]any    `json:"sockopt"`
+		} `json:"downloadSettings"`
+	}
+	if err := json.Unmarshal(ob.StreamSetting.XHTTPSettings.Extra, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Headers["X-Tok"] != "a+b%25c" || !got.NoGRPCHeader || got.XPaddingBytes != "100-200" {
+		t.Fatalf("extra fields lost: %+v", got)
+	}
+	dl := got.DownloadSettings
+	if dl.Address != "dl.test" || dl.Security != "reality" || dl.RealitySettings["serverName"] != "dl-sni.test" {
+		t.Fatalf("downloadSettings identity changed: %+v", dl)
+	}
+	if dl.Sockopt["interface"] != "dl-marker" || dl.Sockopt["dialerProxy"] != nil ||
+		dl.Sockopt["domainStrategy"] != nil || dl.Sockopt["addressPortStrategy"] != nil ||
+		dl.Sockopt["tcpKeepAliveInterval"] != float64(20) {
+		t.Fatalf("downloadSettings sockopt = %+v", dl.Sockopt)
+	}
+
+	dlECH := `{"downloadSettings":{"address":"dl.test","port":443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"dl.test","echConfigList":"https://resolver.test/dns-query"}}}`
+	echLink := "vless://" + id + "@entry.test:443?type=xhttp&security=tls&extra=" + url.QueryEscape(dlECH)
+	resECH, err := BuildConfigWithManagedServerDials([]string{echLink}, BalancerOptions{}, routing.Profile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := XHTTPDownloadHost(&resECH.Config.OutboundConfigs[0]); !errors.Is(err, owntraffic.Unsupported) {
+		t.Fatalf("downloadSettings dynamic ECH = %v, want Unsupported", err)
+	}
+	if err := MarkManagedServerDial(&resECH.Config.OutboundConfigs[0], "up", "dl"); !errors.Is(err, owntraffic.Unsupported) {
+		t.Fatalf("MarkManagedServerDial downloadSettings dynamic ECH = %v, want Unsupported", err)
 	}
 }
 

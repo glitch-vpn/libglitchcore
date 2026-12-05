@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
@@ -77,10 +78,15 @@ func openXrayOwnTrafficCandidate(ctx context.Context, session *owntraffic.Sessio
 	if p.DNS == nil {
 		return owntraffic.Path{}, owntraffic.NoEligibleRoute
 	}
-	dialer, err := pinger.OpenXrayManagedDialer(c.Link, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
+	dialer, err := pinger.OpenXrayManagedDialer(c.Link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
 		return func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if network != "tcp" {
+			if network != "tcp" && network != "udp" {
 				return nil, owntraffic.Unsupported
+			}
+			if lit, isLiteral, litErr := owntraffic.ServerLiteralEndpoint(target.Host); litErr != nil {
+				return nil, litErr
+			} else if isLiteral {
+				return xraydialer.DialChecked(ctx, lit, network, addr, previous.Dial)
 			}
 			checked, err := session.CurrentEndpoint(ctx, endpoint)
 			if err != nil {
@@ -125,8 +131,9 @@ func openXrayOwnTrafficCandidate(ctx context.Context, session *owntraffic.Sessio
 }
 
 type xrayManagedSession struct {
-	instance atomic.Pointer[xrayCore.Instance]
-	release  func()
+	instance  atomic.Pointer[xrayCore.Instance]
+	release   func()
+	unmanaged map[string]error
 }
 
 var chainHopID atomic.Uint64
@@ -137,7 +144,7 @@ var chainHopDNSPath = func(session *owntraffic.Session, policy owntraffic.Policy
 
 func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTrafficRoute) (*xrayManagedSession, error) {
 	managed := &xrayManagedSession{}
-	release, err := xraydialer.BindManagedSockets(res, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+	release, failures, err := xraydialer.BindManagedSockets(res, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
 		var order chainAddressOrder
 		var hopID string
 		if target.Via != "" {
@@ -167,6 +174,10 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 	})
 	if err != nil {
 		return nil, err
+	}
+	managed.unmanaged = failures
+	for tag, ferr := range failures {
+		logfmt.Warnf("[Xray] outbound %s cannot be managed: %v", tag, owntraffic.Reason(ferr))
 	}
 	managed.release = sync.OnceFunc(func() {
 		managed.instance.Store(nil)
