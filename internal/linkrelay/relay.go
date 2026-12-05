@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
 
@@ -28,6 +29,7 @@ const (
 	defaultDialTimeout = 15 * time.Second
 	maxDialTimeout     = 2 * time.Minute
 	handshakeTimeout   = 10 * time.Second
+	maxManagedClients  = 16
 )
 
 var (
@@ -107,6 +109,25 @@ func Close(id string) {
 }
 
 func start(dialer *pinger.Dialer, req Request) (Info, error) {
+	return startRelay(context.Background(), dialer, req, nil)
+}
+
+// OpenOwnTraffic takes ownership of the path, including when the listener fails.
+func OpenOwnTraffic(session *owntraffic.Session, path owntraffic.Path, scope owntraffic.Scope, observe func(owntraffic.Failure)) (Info, error) {
+	release := path.Release
+	if release == nil {
+		release = func() {}
+	}
+	return startRelay(session.Context(), &pinger.Dialer{
+		Engine: "ownTraffic",
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return session.Dial(ctx, path, scope, network, address)
+		},
+		Release: release,
+	}, Request{}, observe)
+}
+
+func startRelay(parent context.Context, dialer *pinger.Dialer, req Request, observe func(owntraffic.Failure)) (Info, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		dialer.Release()
@@ -115,16 +136,16 @@ func start(dialer *pinger.Dialer, req Request) (Info, error) {
 
 	dialTimeout := defaultDialTimeout
 	if req.TimeoutMs > 0 {
-		dialTimeout = min(time.Duration(req.TimeoutMs)*time.Millisecond, maxDialTimeout)
+		dialTimeout = time.Duration(min(req.TimeoutMs, int(maxDialTimeout/time.Millisecond))) * time.Millisecond
 	}
 	idleSec := req.IdleSec
 	if idleSec <= 0 {
 		idleSec = defaultIdleSec
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	r := &relay{
-		id:          randomHex(8),
+		id:          randomHex(16),
 		listener:    listener,
 		dialer:      dialer,
 		user:        randomHex(12),
@@ -136,6 +157,7 @@ func start(dialer *pinger.Dialer, req Request) (Info, error) {
 		openConns:   map[net.Conn]struct{}{},
 		serveDone:   make(chan struct{}),
 		stopped:     make(chan struct{}),
+		observe:     observe,
 	}
 	registryMu.Lock()
 	if len(relays) >= maxRelays {
@@ -148,12 +170,17 @@ func start(dialer *pinger.Dialer, req Request) (Info, error) {
 	relays[r.id] = r
 	registryMu.Unlock()
 
-	go r.serve()
 	r.mu.Lock()
+	if parent.Done() != nil {
+		r.stopParent = context.AfterFunc(parent, func() { closeRelay(r) })
+	}
 	r.armIdleTimerLocked()
 	r.mu.Unlock()
+	go r.serve()
 
-	log.Printf("[relay] open on %s", dialer.Engine)
+	if observe == nil {
+		log.Printf("[relay] open on %s", dialer.Engine)
+	}
 	return Info{
 		ID:       r.id,
 		Port:     listener.Addr().(*net.TCPAddr).Port,
@@ -184,14 +211,18 @@ type relay struct {
 	idleTimeout time.Duration
 
 	// ctx ends when the relay does, so a dial in flight does not outlive it.
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx        context.Context
+	cancel     context.CancelFunc
+	observe    func(owntraffic.Failure)
+	stopParent func() bool
 
 	mu          sync.Mutex
 	openConns   map[net.Conn]struct{} // client and outbound connections alike
 	clientCount int
+	activeCount int
 	closed      bool
 	idleTimer   *time.Timer
+	idleAt      time.Time
 
 	serveDone chan struct{}
 	handlers  sync.WaitGroup
@@ -219,36 +250,64 @@ func (r *relay) serve() {
 
 // armIdleTimerLocked starts the countdown to closing an unused relay.
 func (r *relay) armIdleTimerLocked() {
-	if r.closed || r.clientCount > 0 {
+	if r.closed || r.activeCount > 0 {
 		return
 	}
+	r.idleAt = time.Now().Add(r.idleTimeout)
 	if r.idleTimer == nil {
-		r.idleTimer = time.AfterFunc(r.idleTimeout, func() { closeRelay(r) })
+		r.idleTimer = time.AfterFunc(r.idleTimeout, r.expireIdle)
 		return
 	}
 	r.idleTimer.Reset(r.idleTimeout)
 }
 
+func (r *relay) expireIdle() {
+	r.mu.Lock()
+	if r.closed || r.activeCount > 0 || r.idleAt.IsZero() {
+		r.mu.Unlock()
+		return
+	}
+	if left := time.Until(r.idleAt); left > 0 {
+		r.idleTimer.Reset(left)
+		r.mu.Unlock()
+		return
+	}
+	r.cancel()
+	r.mu.Unlock()
+	closeRelay(r)
+}
+
 func (r *relay) begin(client net.Conn) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.ctx.Err() != nil || r.observe != nil && r.clientCount >= maxManagedClients {
 		return false
 	}
 	r.openConns[client] = struct{}{}
 	r.clientCount++
-	if r.idleTimer != nil {
-		r.idleTimer.Stop()
+	if r.observe == nil {
+		r.activateLocked()
 	}
 	r.handlers.Add(1)
 	return true
 }
 
-func (r *relay) end(client net.Conn) {
+func (r *relay) activateLocked() {
+	r.activeCount++
+	r.idleAt = time.Time{}
+	if r.idleTimer != nil {
+		r.idleTimer.Stop()
+	}
+}
+
+func (r *relay) end(client net.Conn, active bool) {
 	r.mu.Lock()
 	delete(r.openConns, client)
 	r.clientCount--
-	r.armIdleTimerLocked()
+	if active {
+		r.activeCount--
+		r.armIdleTimerLocked()
+	}
 	r.mu.Unlock()
 	_ = client.Close()
 	r.handlers.Done()
@@ -272,18 +331,35 @@ func (r *relay) untrack(conn net.Conn) {
 }
 
 func (r *relay) handle(client net.Conn) {
-	defer r.end(client)
+	active := r.observe == nil
+	defer func() { r.end(client, active) }()
 
 	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
 	target, err := r.negotiate(client)
 	if err != nil {
 		return
 	}
+	if !active {
+		r.mu.Lock()
+		if r.closed || r.ctx.Err() != nil {
+			r.mu.Unlock()
+			return
+		}
+		r.activateLocked()
+		r.mu.Unlock()
+		active = true
+	}
 	_ = client.SetDeadline(time.Time{})
 
 	outbound, err := r.dialWithin(target)
 	if err != nil {
-		reply(client, replyFor(err))
+		code := replyFor(err)
+		if r.observe != nil {
+			reason := owntraffic.Reason(err)
+			r.observe(reason)
+			code = ownTrafficReply(reason)
+		}
+		reply(client, code)
 		return
 	}
 	if !r.track(outbound) {
@@ -293,7 +369,18 @@ func (r *relay) handle(client net.Conn) {
 	defer r.untrack(outbound)
 
 	reply(client, replySucceeded)
-	carry(client, outbound)
+	if r.observe == nil {
+		carry(client, outbound)
+		return
+	}
+	touch := func() {
+		deadline := time.Now().Add(r.idleTimeout)
+		_ = client.SetDeadline(deadline)
+		_ = outbound.SetDeadline(deadline)
+	}
+	touch()
+	seen := sync.OnceFunc(func() { r.observe("") })
+	carryWithActivity(client, outbound, touch, seen)
 }
 
 // dialWithin dials target and bounds the dial by dialTimeout. A connection
@@ -347,18 +434,28 @@ func closeWrite(conn net.Conn) error {
 // carry copies both directions until each has finished. Once one has, the
 // other is closed after lingerTimeout without a byte in either direction.
 func carry(client, outbound net.Conn) {
+	carryWithActivity(client, outbound, func() {}, func() {})
+}
+
+func carryWithActivity(client, outbound net.Conn, activity, answered func()) {
 	var lastByteAt atomic.Int64
-	touch := func() { lastByteAt.Store(time.Now().UnixNano()) }
+	touch := func() {
+		lastByteAt.Store(time.Now().UnixNano())
+		activity()
+	}
 	touch()
 
 	done := make(chan struct{}, 2)
-	pipe := func(dst, src net.Conn) {
-		_, _ = io.Copy(activityWriter{Conn: dst, touch: touch}, src)
+	pipe := func(dst, src net.Conn, onWrite func()) {
+		_, _ = io.Copy(activityWriter{Conn: dst, touch: onWrite}, src)
 		_ = closeWrite(dst)
 		done <- struct{}{}
 	}
-	go pipe(outbound, client)
-	go pipe(client, outbound)
+	go pipe(outbound, client, touch)
+	go pipe(client, outbound, func() {
+		touch()
+		answered()
+	})
 
 	<-done
 	for {
@@ -406,6 +503,9 @@ func (r *relay) shutdown() {
 	r.mu.Unlock()
 
 	r.cancel()
+	if r.stopParent != nil {
+		r.stopParent()
+	}
 	_ = r.listener.Close()
 	for _, conn := range open {
 		_ = conn.Close()
@@ -413,7 +513,9 @@ func (r *relay) shutdown() {
 	<-r.serveDone
 	r.handlers.Wait()
 	r.dialer.Release()
-	log.Printf("[relay] closed on %s", r.dialer.Engine)
+	if r.observe == nil {
+		log.Printf("[relay] closed on %s", r.dialer.Engine)
+	}
 	close(r.stopped)
 }
 
