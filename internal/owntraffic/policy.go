@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,6 +49,21 @@ type Candidate struct {
 	Engine       string `json:"engine"`
 	Link         string `json:"link"`
 	BootstrapDNS *DNS   `json:"bootstrapDNS,omitempty"`
+}
+
+func (p Policy) Clone() Policy {
+	if p.DNS != nil {
+		dns := *p.DNS
+		p.DNS = &dns
+	}
+	p.Candidates = slices.Clone(p.Candidates)
+	for i, candidate := range p.Candidates {
+		if candidate.BootstrapDNS != nil {
+			dns := *candidate.BootstrapDNS
+			p.Candidates[i].BootstrapDNS = &dns
+		}
+	}
+	return p
 }
 
 // DecodeStrict also refuses duplicate fields, including case aliases accepted by encoding/json.

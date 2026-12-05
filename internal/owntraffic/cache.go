@@ -88,14 +88,15 @@ type Session struct {
 	now          func() time.Time
 	mu           sync.Mutex
 	entries      map[cacheKey]*cacheEntry
-	proven       map[string]firstHop
+	proven       map[string]provenServer
+	activePolicy *Policy
 	selectServer chan struct{}
 }
 
 func NewSession() *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{ctx: ctx, cancel: cancel, now: time.Now, entries: make(map[cacheKey]*cacheEntry),
-		proven: make(map[string]firstHop), selectServer: make(chan struct{}, 1)}
+		proven: make(map[string]provenServer), selectServer: make(chan struct{}, 1)}
 }
 
 func (s *Session) Context() context.Context { return s.ctx }
@@ -115,6 +116,7 @@ func (s *Session) Close() {
 	s.mu.Lock()
 	clear(s.entries)
 	clear(s.proven)
+	s.activePolicy = nil
 	s.mu.Unlock()
 }
 
@@ -207,9 +209,12 @@ func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.
 	}
 	entry := s.entries[key]
 	if entry == nil || (!entry.expires.IsZero() && !s.now().Before(entry.expires)) {
-		if anchor, proven := s.proven[key.path]; key.bootstrap != (firstHop{}) && proven && anchor != key.bootstrap {
-			s.mu.Unlock()
-			return nil, lookupRef{}, BootstrapRefused
+		if key.bootstrap != (firstHop{}) {
+			proof, proven := s.proven[key.path]
+			if proven && proof.anchor != key.bootstrap || !proven && s.activePolicy != nil {
+				s.mu.Unlock()
+				return nil, lookupRef{}, BootstrapRefused
+			}
 		}
 		if len(s.entries) >= maxEntries && !s.evict() {
 			s.mu.Unlock()
