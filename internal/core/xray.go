@@ -18,7 +18,6 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 	"github.com/xtls/xray-core/common/geodata"
-	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayStats "github.com/xtls/xray-core/features/stats"
@@ -456,20 +455,12 @@ func (x *CoreController) xrayTunnelDial(inst *xrayCore.Instance, tag string, mar
 		if x.sessionGen.Load() != mark {
 			return nil, errSessionEnded
 		}
-		host, portStr, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		port, err := xrayNet.PortFromString(portStr)
-		if err != nil {
-			return nil, err
-		}
 		ctx = session.ContextWithInbound(ctx, &session.Inbound{Tag: tag})
 		// xray ends the flow when its context is cancelled: the caller's, or
 		// the instance's with the session.
 		ctx, cancel := context.WithCancel(ctx)
 		endWithInstance := context.AfterFunc(life, cancel)
-		conn, err := xrayCore.Dial(ctx, inst, xrayNet.TCPDestination(xrayNet.ParseAddress(host), port))
+		conn, err := xraydialer.DialTCP(ctx, inst, "", addr)
 		if err != nil {
 			endWithInstance()
 			cancel()

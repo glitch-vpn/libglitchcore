@@ -76,7 +76,7 @@ func (b Backend) Open(ctx context.Context, s *Session, p Policy) (Path, error) {
 					s.activePolicy = &snapshot
 				}
 				s.mu.Unlock()
-				return p.serverDNS(s, holdPath(path)), nil
+				return p.ServerDNS(s, holdPath(path)), nil
 			}
 		}
 		if b.Server == nil || b.CandidateHost == nil {
@@ -234,7 +234,8 @@ func (p Policy) pathDNS(s *Session, path Path, allowLocalLiteral bool) (Path, er
 	return path, nil
 }
 
-func (p Policy) serverDNS(s *Session, path Path) Path {
+// ServerDNS binds the policy's in-path DNS resolver onto path without falling back to System DNS.
+func (p Policy) ServerDNS(s *Session, path Path) Path {
 	configured, err := p.pathDNS(s, path, false)
 	if err == nil {
 		return configured
@@ -329,7 +330,7 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 					err = nil
 				}
 				if err == nil {
-					endpoint, err = s.Resolve(ctx, p.serverDNS(s, routed), Scope{Owner: p.Scope, AllowServer: true}, host, AnyFamily)
+					endpoint, err = s.Resolve(ctx, p.ServerDNS(s, routed), Scope{Owner: p.Scope, AllowServer: true}, host, AnyFamily)
 				}
 			} else {
 				endpoint, err = p.ResolveFirstHop(ctx, s, physical, candidate, host)
@@ -340,7 +341,7 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 					if drop, ok := proof.resolver.hold(); ok {
 						reused := proof.resolver
 						reused.Release = drop
-						return p.serverDNS(s, reused), nil
+						return p.ServerDNS(s, reused), nil
 					}
 				}
 				var path Path
@@ -365,7 +366,7 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 						s.proven[physical.ID] = proof
 					}
 					s.mu.Unlock()
-					return p.serverDNS(s, path), nil
+					return p.ServerDNS(s, path), nil
 				}
 				if !literalFirst && !proven && active.ID == "" {
 					return Path{}, err

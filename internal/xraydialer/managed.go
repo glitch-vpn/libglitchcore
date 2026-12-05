@@ -217,7 +217,7 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 	return nil, owntraffic.Unavailable
 }
 
-func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr string) (net.Conn, error) {
+func Dial(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, addr string) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, owntraffic.AddressRejected
@@ -226,12 +226,25 @@ func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr str
 	if err != nil || port == 0 {
 		return nil, owntraffic.AddressRejected
 	}
+	var dest xrayNet.Destination
+	switch network {
+	case "tcp":
+		dest = xrayNet.TCPDestination(xrayNet.ParseAddress(host), port)
+	case "udp":
+		dest = xrayNet.UDPDestination(xrayNet.ParseAddress(host), port)
+	default:
+		return nil, owntraffic.Unsupported
+	}
 	if outboundTag != "" {
 		ctx = xraySession.ContextWithOutbounds(ctx, nil)
 		ctx = xraySession.ContextWithContent(ctx, &xraySession.Content{SkipDNSResolve: true})
 		ctx = xraySession.SetForcedOutboundTagToContext(ctx, outboundTag)
 	}
-	return xrayCore.Dial(ctx, inst, xrayNet.TCPDestination(xrayNet.ParseAddress(host), port))
+	return xrayCore.Dial(ctx, inst, dest)
+}
+
+func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr string) (net.Conn, error) {
+	return Dial(ctx, inst, outboundTag, "tcp", addr)
 }
 
 type managedError struct {
@@ -300,12 +313,16 @@ func (c managedConn) checked(err error) error {
 	return err
 }
 
-func DialManagedTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr string) (net.Conn, error) {
+func DialManaged(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, addr string) (net.Conn, error) {
 	tracker := &managedError{}
 	ctx = context.WithValue(ctx, managedErrorKey{}, tracker)
-	conn, err := DialTCP(xraySession.TrackedConnectionError(ctx, tracker), inst, outboundTag, addr)
+	conn, err := Dial(xraySession.TrackedConnectionError(ctx, tracker), inst, outboundTag, network, addr)
 	if err != nil {
 		return nil, err
 	}
 	return managedConn{Conn: conn, tracker: tracker}, nil
+}
+
+func DialManagedTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr string) (net.Conn, error) {
+	return DialManaged(ctx, inst, outboundTag, "tcp", addr)
 }
