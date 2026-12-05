@@ -14,29 +14,28 @@ import (
 )
 
 const (
-	ownTrafficOption           = "ownTraffic"
-	ownTrafficInvalidationType = "own_traffic_invalidated"
+	ownTrafficOption                 = "ownTraffic"
+	ownTrafficInvalidationType       = "own_traffic_invalidated"
+	ownTrafficEventSubscription byte = 1
 )
 
 type ownTrafficBroker struct {
-	mu         sync.Mutex
-	backend    owntraffic.Backend
-	policy     owntraffic.Policy
-	session    *owntraffic.Session
-	state      owntraffic.Result
-	stateOwner string
-	pending    int
-	scopes     map[string][sha256.Size]byte
-	paths      map[string][2]string
+	mu           sync.Mutex
+	backend      owntraffic.Backend
+	policy       owntraffic.Policy
+	session      *owntraffic.Session
+	state        owntraffic.Result
+	stateOwner   string
+	pending      int
+	scopes       map[string][sha256.Size]byte
+	paths        map[string][2]string
+	onInvalidate func()
 }
 
-var appTraffic ownTrafficBroker
+var appTraffic = ownTrafficBroker{onInvalidate: publishOwnTrafficInvalidation}
 
 // RegisterOwnTrafficBackend installs the transport owned by this process.
 func RegisterOwnTrafficBackend(backend owntraffic.Backend) {
-	if useServiceIPC && backend.Physical != nil {
-		ensureServiceIPC()
-	}
 	appTraffic.mu.Lock()
 	defer appTraffic.mu.Unlock()
 	appTraffic.backend = backend
@@ -51,8 +50,8 @@ func InvalidateOwnTraffic() {
 }
 
 func (b *ownTrafficBroker) invalidateLocked() {
-	if b == &appTraffic {
-		publishOwnTrafficInvalidation()
+	if b.onInvalidate != nil {
+		b.onInvalidate()
 	}
 	if b.session == nil {
 		return

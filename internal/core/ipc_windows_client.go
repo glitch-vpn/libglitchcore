@@ -22,8 +22,6 @@ import (
 )
 
 var (
-	serviceIPCOnce sync.Once
-
 	errNotTheServicePipe        = errors.New("the pipe is not the service's")
 	errServicePipesNotPublished = errors.New("the service has published no pipes; it is not running")
 	errServiceNotRunning        = errors.New("the service is not running")
@@ -42,11 +40,7 @@ type serviceStatusEvent struct {
 	Timestamp string `json:"ts"`
 }
 
-func ensureServiceIPC() {
-	serviceIPCOnce.Do(func() {
-		go serviceEventLoop()
-	})
-}
+var ensureServiceIPC = sync.OnceFunc(func() { go serviceEventLoop() })
 
 func serviceEventLoop() {
 	runServiceEventLoop(func() (net.Conn, error) { return dialService(eventPipeValueName, 2*time.Second) }, time.Second, nil, InvalidateOwnTraffic)
@@ -82,7 +76,7 @@ func runServiceEventLoop(dial func() (net.Conn, error), retryDelay time.Duration
 			continue
 		}
 		// The service reads who subscribes once a byte has arrived.
-		if _, err := conn.Write([]byte{'\n'}); err != nil {
+		if _, err := conn.Write([]byte{ownTrafficEventSubscription}); err != nil {
 			logfmt.Warnf("[IPC] event pipe write error: %v", err)
 			_ = conn.Close()
 			if !pause() {

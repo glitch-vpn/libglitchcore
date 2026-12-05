@@ -279,8 +279,9 @@ func TestServiceInvalidatesTheClientLeaseBroker(t *testing.T) {
 		<-done
 		broker.session.Close()
 	})
-	if _, err := io.ReadFull(service, make([]byte, 1)); err != nil {
-		t.Fatal(err)
+	var subscription [1]byte
+	if _, err := io.ReadFull(service, subscription[:]); err != nil || subscription[0] != ownTrafficEventSubscription {
+		t.Fatalf("own traffic subscription = %v, %v", subscription, err)
 	}
 	// The service's own state must never replace the client's generation.
 	for _, frame := range []string{
@@ -318,5 +319,29 @@ func TestServiceInvalidatesTheClientLeaseBroker(t *testing.T) {
 	}
 	if state := broker.status(); state.Generation != reopened.Generation+1 {
 		t.Fatalf("event pipe loss did not retire the second lease: %+v", state)
+	}
+}
+
+func TestRegisterOwnTrafficBackendDoesNotStartServiceIPC(t *testing.T) {
+	previousIPC, previousStart := useServiceIPC, ensureServiceIPC
+	appTraffic.mu.Lock()
+	previousBackend, previousSession := appTraffic.backend, appTraffic.session
+	appTraffic.session = nil
+	appTraffic.mu.Unlock()
+	SetServiceIPC(true)
+	starts := 0
+	ensureServiceIPC = func() { starts++ }
+	t.Cleanup(func() {
+		SetServiceIPC(previousIPC)
+		ensureServiceIPC = previousStart
+		appTraffic.mu.Lock()
+		appTraffic.backend, appTraffic.session = previousBackend, previousSession
+		appTraffic.mu.Unlock()
+	})
+	RegisterOwnTrafficBackend(owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
+		return owntraffic.Path{}, owntraffic.Offline
+	}})
+	if starts != 0 {
+		t.Fatalf("backend registration started IPC %d times", starts)
 	}
 }

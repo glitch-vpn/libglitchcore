@@ -245,23 +245,37 @@ func TestDroppedEventSubscriberThatNeverReadsLosesItsConnection(t *testing.T) {
 	waitForSubscribers(t, service.hub, 0)
 }
 
+func TestLegacyEventSubscriberDoesNotReceiveOwnTrafficFrames(t *testing.T) {
+	user := madeUpUserSID(t, "1001")
+	service := servedService(t, user)
+	client := startEventPipe(t, service.hub, service.access, service.eventConnections, injectIdentities(t), pipeCaller{user: user})
+	client.subscribe(t)
+	waitForSubscribers(t, service.hub, 1)
+	service.hub.publish(ownTrafficInvalidationFrame, true)
+	const status = `{"type":"status","code":501,"message":"connected"}`
+	service.hub.Publish(status)
+	if !client.lines.Scan() || client.lines.Text() != status {
+		t.Fatalf("legacy subscriber's first frame = %q, %v", client.lines.Text(), client.lines.Err())
+	}
+}
+
 func TestServiceOwnTrafficInvalidationsReachAnIdleSubscriber(t *testing.T) {
-	hub := newServiceEventHub()
-	prior := serviceOwnTrafficHub.Swap(hub)
+	user := madeUpUserSID(t, "1001")
+	service := servedService(t, user)
+	prior := serviceOwnTrafficHub.Swap(service.hub)
 	defer serviceOwnTrafficHub.Store(prior)
-	server, client := net.Pipe()
-	defer client.Close()
-	hub.Subscribe(t.Context(), server)
-	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
-	reader := bufio.NewReader(client)
+	client := startEventPipe(t, service.hub, service.access, service.eventConnections, injectIdentities(t), pipeCaller{user: user})
+	_ = client.conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.conn.Write([]byte{ownTrafficEventSubscription}); err != nil {
+		t.Fatal(err)
+	}
 	for i := range 3 {
 		if i != 0 {
 			// A tunnel transition must notify the client even without a service-side policy.
 			InvalidateOwnTraffic()
 		}
-		line, err := reader.ReadString('\n')
-		if err != nil || line != ownTrafficInvalidationFrame+"\n" {
-			t.Fatalf("invalidation %d = %q, %v", i, line, err)
+		if !client.lines.Scan() || client.lines.Text() != ownTrafficInvalidationFrame {
+			t.Fatalf("invalidation %d = %q, %v", i, client.lines.Text(), client.lines.Err())
 		}
 	}
 }
@@ -270,7 +284,7 @@ func TestServiceOwnTrafficInvalidationDisconnectsABackloggedSubscriber(t *testin
 	hub := newServiceEventHub()
 	server, client := net.Pipe()
 	defer client.Close()
-	hub.Subscribe(t.Context(), server)
+	hub.Subscribe(t.Context(), server, true)
 	for range 128 {
 		hub.Publish("event")
 	}
