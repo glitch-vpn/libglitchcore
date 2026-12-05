@@ -98,7 +98,7 @@ func TestSmoke_OwnTrafficServerRelayKeepsOriginIdentity(t *testing.T) {
 					return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 				}}, nil
 		},
-		Server: func(_ context.Context, _ *owntraffic.Session, _ owntraffic.Scope, _ owntraffic.Candidate, physical owntraffic.Path, anchor owntraffic.Endpoint) (owntraffic.Path, error) {
+		Server: func(_ context.Context, _ *owntraffic.Session, _ owntraffic.Policy, _ owntraffic.Candidate, physical owntraffic.Path, anchor owntraffic.Endpoint) (owntraffic.Path, error) {
 			if anchor.Name != "anchor.test" || len(anchor.Addresses) != 1 || anchor.Addresses[0] != anchorIP {
 				return owntraffic.Path{}, owntraffic.AddressRejected
 			}

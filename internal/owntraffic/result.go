@@ -3,6 +3,7 @@ package owntraffic
 import (
 	"context"
 	"errors"
+	"net"
 )
 
 type Failure string
@@ -34,6 +35,10 @@ func Reason(err error) Failure {
 	}
 	if errors.Is(err, context.Canceled) {
 		return Stale
+	}
+	var timeout net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+		return Unavailable
 	}
 	return Destination
 }
