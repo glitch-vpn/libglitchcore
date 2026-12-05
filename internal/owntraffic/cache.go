@@ -131,12 +131,26 @@ type cacheEntry struct {
 	err     error
 }
 
+type resolvedKey struct {
+	key  string
+	name string
+}
+
+type resolvedEntry struct {
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
+	endpoint Endpoint
+	err      error
+}
+
 type Session struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	now          func() time.Time
 	mu           sync.Mutex
 	entries      map[cacheKey]*cacheEntry
+	resolved     map[resolvedKey]*resolvedEntry
 	proven       map[string]provenServer
 	activePolicy *Policy
 	selectServer chan struct{}
@@ -145,7 +159,7 @@ type Session struct {
 func NewSession() *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{ctx: ctx, cancel: cancel, now: time.Now, entries: make(map[cacheKey]*cacheEntry),
-		proven: make(map[string]provenServer), selectServer: make(chan struct{}, 1)}
+		resolved: make(map[resolvedKey]*resolvedEntry), proven: make(map[string]provenServer), selectServer: make(chan struct{}, 1)}
 }
 
 func (s *Session) Context() context.Context { return s.ctx }
@@ -164,9 +178,168 @@ func (s *Session) Close() {
 	s.cancel()
 	s.mu.Lock()
 	clear(s.entries)
+	clear(s.resolved)
 	clear(s.proven)
 	s.activePolicy = nil
 	s.mu.Unlock()
+}
+
+func cloneEndpoint(ep Endpoint) Endpoint {
+	ep.Addresses = slices.Clone(ep.Addresses)
+	ep.refs = slices.Clone(ep.refs)
+	return ep
+}
+
+// StoreCached replaces the cached endpoint for (key, host) in this session.
+func (s *Session) StoreCached(key, host string, endpoint Endpoint) {
+	name := normalizeName(host)
+	if name == "" {
+		return
+	}
+	done := make(chan struct{})
+	close(done)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
+	s.resolved[resolvedKey{key: key, name: name}] = &resolvedEntry{
+		done:     done,
+		endpoint: cloneEndpoint(endpoint),
+	}
+}
+
+// ResolveCached returns an unexpired cached endpoint for (key, host) without
+// invoking resolve, or coalesces a single resolve call and caches its answer.
+// Only the leader that ran resolve receives a non-nil release callback.
+func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve func(context.Context) (Endpoint, func(), error)) (Endpoint, func(), func(), bool, error) {
+	if err := s.contextError(ctx); err != nil {
+		return Endpoint{}, nil, nil, false, err
+	}
+	name := normalizeName(host)
+	if name == "" {
+		return Endpoint{}, nil, nil, false, AddressRejected
+	}
+	rk := resolvedKey{key: key, name: name}
+	makeForget := func(entry *resolvedEntry, refs []lookupRef) func() {
+		return func() {
+			s.mu.Lock()
+			if s.resolved[rk] == entry {
+				delete(s.resolved, rk)
+			}
+			s.mu.Unlock()
+			s.forget(refs)
+		}
+	}
+
+	s.mu.Lock()
+	if err := s.contextError(ctx); err != nil {
+		s.mu.Unlock()
+		return Endpoint{}, nil, nil, false, err
+	}
+	entry := s.resolved[rk]
+	if entry != nil {
+		select {
+		case <-entry.done:
+			if entry.err == nil && (entry.endpoint.ExpiresAt.IsZero() || s.now().Before(entry.endpoint.ExpiresAt)) {
+				ep := cloneEndpoint(entry.endpoint)
+				s.mu.Unlock()
+				return ep, makeForget(entry, ep.refs), nil, true, nil
+			}
+			entry = nil
+		default:
+		}
+	}
+	leader := entry == nil
+	var releaseCh chan func()
+	if leader {
+		work, workCancel := context.WithCancel(context.WithoutCancel(ctx))
+		stopSession := context.AfterFunc(s.ctx, workCancel)
+		entry = &resolvedEntry{done: make(chan struct{}), cancel: workCancel}
+		s.resolved[rk] = entry
+		releaseCh = make(chan func(), 1)
+		go func() {
+			defer stopSession()
+			defer workCancel()
+			ep, rel, rerr := resolve(work)
+			if rerr == nil {
+				if cerr := s.contextError(work); cerr != nil {
+					rerr = cerr
+				}
+			}
+			if rerr != nil && rel != nil {
+				rel()
+				rel = nil
+			}
+			if rel != nil {
+				releaseCh <- rel
+			}
+			s.mu.Lock()
+			if rerr == nil {
+				entry.endpoint = cloneEndpoint(ep)
+			} else {
+				entry.err = rerr
+				if s.resolved[rk] == entry {
+					delete(s.resolved, rk)
+				}
+			}
+			close(entry.done)
+			s.mu.Unlock()
+		}()
+	}
+	entry.waiters++
+	s.mu.Unlock()
+
+	select {
+	case <-entry.done:
+	case <-ctx.Done():
+	case <-s.ctx.Done():
+	}
+
+	s.mu.Lock()
+	entry.waiters--
+	canceledErr := s.contextError(ctx)
+	if canceledErr != nil {
+		done := false
+		select {
+		case <-entry.done:
+			done = true
+		default:
+		}
+		if entry.waiters == 0 && !done && s.resolved[rk] == entry {
+			delete(s.resolved, rk)
+			entry.cancel()
+		}
+		s.mu.Unlock()
+		if leader {
+			go func() {
+				<-entry.done
+				select {
+				case rel := <-releaseCh:
+					rel()
+				default:
+				}
+			}()
+		}
+		return Endpoint{}, nil, nil, false, canceledErr
+	}
+	ep, rerr := cloneEndpoint(entry.endpoint), entry.err
+	s.mu.Unlock()
+
+	var rel func()
+	if leader {
+		select {
+		case rel = <-releaseCh:
+		default:
+		}
+	}
+	if rerr != nil {
+		if rel != nil {
+			rel()
+		}
+		return Endpoint{}, nil, nil, false, rerr
+	}
+	return ep, makeForget(entry, ep.refs), rel, !leader, nil
 }
 
 func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host string, family Family) (Endpoint, error) {

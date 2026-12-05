@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -214,12 +215,118 @@ func (c *chainConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type resolvingGuard struct {
+	recursed atomic.Bool
+	mu       sync.Mutex
+	cancels  []context.CancelFunc
+}
+
+func (g *resolvingGuard) addCancel(cancel context.CancelFunc) {
+	g.mu.Lock()
+	recursed := g.recursed.Load()
+	if !recursed {
+		g.cancels = append(g.cancels, cancel)
+	}
+	g.mu.Unlock()
+	if recursed {
+		cancel()
+	}
+}
+
+func (g *resolvingGuard) abort() {
+	g.recursed.Store(true)
+	g.mu.Lock()
+	cancels := g.cancels
+	g.cancels = nil
+	g.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+type resolvingNode struct {
+	host   string
+	guard  *resolvingGuard
+	parent *resolvingNode
+}
+
+type resolvingGuardKey struct{}
+
+func withResolvingGuard(ctx context.Context, host string, guard *resolvingGuard) context.Context {
+	parent, _ := ctx.Value(resolvingGuardKey{}).(*resolvingNode)
+	return context.WithValue(ctx, resolvingGuardKey{}, &resolvingNode{host: host, guard: guard, parent: parent})
+}
+
+func selfRecursionGuard(ctx context.Context, host string) *resolvingGuard {
+	for node, _ := ctx.Value(resolvingGuardKey{}).(*resolvingNode); node != nil; node = node.parent {
+		if owntraffic.SameHost(node.host, host) {
+			return node.guard
+		}
+	}
+	return nil
+}
+
+func wrapActiveServerGuard(path owntraffic.Path, host string, guard *resolvingGuard) owntraffic.Path {
+	if path.Dial != nil {
+		dial := path.Dial
+		path.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if guard.recursed.Load() {
+				return nil, owntraffic.Unavailable
+			}
+			dialCtx, cancel := context.WithCancel(withResolvingGuard(ctx, host, guard))
+			guard.addCancel(cancel)
+			conn, err := dial(dialCtx, network, addr)
+			if err != nil {
+				cancel()
+				return nil, err
+			}
+			wrapped := &xrayDialConn{Conn: conn, release: cancel}
+			guard.addCancel(func() { _ = wrapped.Close() })
+			return wrapped, nil
+		}
+	}
+	if path.Lookup != nil {
+		lookup := path.Lookup
+		path.Lookup = func(ctx context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
+			if guard.recursed.Load() {
+				return owntraffic.Answers{}, owntraffic.Unavailable
+			}
+			lookupCtx, cancel := context.WithCancel(withResolvingGuard(ctx, host, guard))
+			guard.addCancel(cancel)
+			defer cancel()
+			return lookup(lookupCtx, name, family)
+		}
+	}
+	return path
+}
+
+func matchesXrayCandidate(c owntraffic.Candidate, target xrayconfig.ServerDialTarget) bool {
+	return c.Engine == "xray" && strings.TrimSpace(c.Link) == strings.TrimSpace(target.Link)
+}
+
+func serverCacheKey(p owntraffic.Policy, target xrayconfig.ServerDialTarget) string {
+	data, _ := json.Marshal(p)
+	link := ""
+	for _, c := range p.Candidates {
+		if matchesXrayCandidate(c, target) {
+			link = strings.TrimSpace(target.Link)
+			break
+		}
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%q|%q", data, link, target.Via))
+	return fmt.Sprintf("server:%x", sum)
+}
+
 func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.ServerDialTarget, network, addr string, previous owntraffic.Dial) (net.Conn, error) {
 	literalEndpoint, isLiteral, litErr := owntraffic.ServerLiteralEndpoint(target.Host)
 	if litErr != nil {
 		return nil, litErr
 	}
 	if !isLiteral {
+		if guard := selfRecursionGuard(ctx, target.Host); guard != nil {
+			guard.abort()
+			return nil, owntraffic.Unavailable
+		}
 		if r.session == nil {
 			return nil, owntraffic.Unsupported
 		}
@@ -273,12 +380,14 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 		}
 	}()
 	var endpoint owntraffic.Endpoint
+	var forget func()
+	var cachedHit bool
 	if isLiteral {
 		endpoint = literalEndpoint
 	} else {
 		var releaseResolver func()
 		var err error
-		endpoint, releaseResolver, err = r.resolveXrayServer(ctx, target, physical)
+		endpoint, forget, releaseResolver, cachedHit, err = r.resolveXrayServer(ctx, target, physical)
 		if releaseResolver != nil {
 			defer releaseResolver()
 		}
@@ -286,14 +395,39 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			return nil, err
 		}
 	}
-	if order, _ := ctx.Value(chainAddressOrderKey{}).(*chainAddressOrder); order != nil {
-		endpoint = order.preferNext(r.session, endpoint)
+	order, _ := ctx.Value(chainAddressOrderKey{}).(*chainAddressOrder)
+	dialEndpoint := func(ep owntraffic.Endpoint) (net.Conn, error) {
+		if order != nil {
+			ep = order.preferNext(r.session, ep)
+		}
+		return xraydialer.DialChecked(ctx, ep, network, addr, previous)
 	}
-	conn, err := xraydialer.DialChecked(ctx, endpoint, network, addr, previous)
+	conn, err := dialEndpoint(endpoint)
 	if !isLiteral && errors.Is(err, owntraffic.Unavailable) {
-		endpoint, err = r.session.RetryEndpoint(ctx, endpoint)
-		if err == nil {
-			conn, err = xraydialer.DialChecked(ctx, endpoint, network, addr, previous)
+		if cachedHit {
+			if forget != nil {
+				forget()
+			}
+			refreshed, _, releaseFresh, _, rerr := r.resolveXrayServer(ctx, target, physical)
+			if releaseFresh != nil {
+				defer releaseFresh()
+			}
+			if rerr == nil {
+				conn, err = dialEndpoint(refreshed)
+			} else {
+				err = rerr
+			}
+		} else {
+			if forget != nil {
+				forget()
+			}
+			refreshed, rerr := r.session.RetryEndpoint(ctx, endpoint)
+			if rerr == nil {
+				r.session.StoreCached(serverCacheKey(r.policy, target), target.Host, refreshed)
+				conn, err = dialEndpoint(refreshed)
+			} else {
+				err = rerr
+			}
 		}
 	}
 	if !isLiteral && r.session.Context().Err() != nil {
@@ -324,31 +458,60 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 	}}, nil
 }
 
-func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfig.ServerDialTarget, physical owntraffic.Path) (owntraffic.Endpoint, func(), error) {
+func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfig.ServerDialTarget, physical owntraffic.Path) (owntraffic.Endpoint, func(), func(), bool, error) {
 	scope := owntraffic.Scope{Owner: r.policy.Scope, AllowServer: true}
 	if physical.ID != "" && r.backend.ActiveServer == nil && r.policy.Kind == owntraffic.Server && len(r.policy.Candidates) == 1 {
 		candidate := r.policy.Candidates[0]
-		if candidate.Engine == "xray" && strings.TrimSpace(candidate.Link) == strings.TrimSpace(target.Link) {
+		if matchesXrayCandidate(candidate, target) {
 			endpoint, err := r.policy.ResolveFirstHop(ctx, r.session, physical, candidate, target.Host)
 			if !errors.Is(err, owntraffic.BootstrapRefused) {
-				return endpoint, nil, err
+				return endpoint, nil, nil, false, err
 			}
 		}
 	}
-	path, err := r.open(ctx)
-	if err != nil {
-		return owntraffic.Endpoint{}, nil, err
-	}
-	if target.Via == "" {
-		for _, candidate := range r.policy.Candidates {
-			if candidate.Engine == "xray" && strings.TrimSpace(candidate.Link) == strings.TrimSpace(target.Link) {
-				if checked, ok := path.ServerEndpoint(candidate, target.Host); ok {
-					endpoint, err := r.session.CurrentEndpoint(ctx, checked)
-					return endpoint, path.Release, err
+	return r.session.ResolveCached(ctx, serverCacheKey(r.policy, target), target.Host, func(work context.Context) (owntraffic.Endpoint, func(), error) {
+		var guard resolvingGuard
+		work, cancelWork := context.WithCancelCause(work)
+		defer cancelWork(nil)
+		guard.addCancel(func() { cancelWork(owntraffic.Unavailable) })
+		route := r
+		if route.backend.ActiveServer != nil {
+			baseActive := route.backend.ActiveServer
+			route.backend.ActiveServer = func(actx context.Context, p owntraffic.Policy) (owntraffic.Path, bool) {
+				path, ok := baseActive(actx, p)
+				if !ok {
+					return path, false
+				}
+				return wrapActiveServerGuard(path, target.Host, &guard), true
+			}
+		}
+		path, err := route.open(work)
+		if err != nil {
+			return owntraffic.Endpoint{}, nil, err
+		}
+		if target.Via == "" {
+			for _, candidate := range r.policy.Candidates {
+				if matchesXrayCandidate(candidate, target) {
+					if checked, ok := path.ServerEndpoint(candidate, target.Host); ok {
+						endpoint, err := r.session.CurrentEndpoint(work, checked)
+						if err != nil {
+							if path.Release != nil {
+								path.Release()
+							}
+							return owntraffic.Endpoint{}, nil, err
+						}
+						return endpoint, path.Release, nil
+					}
 				}
 			}
 		}
-	}
-	endpoint, err := r.session.Resolve(ctx, path, scope, target.Host, owntraffic.AnyFamily)
-	return endpoint, path.Release, err
+		endpoint, err := r.session.Resolve(work, path, scope, target.Host, owntraffic.AnyFamily)
+		if err != nil {
+			if path.Release != nil {
+				path.Release()
+			}
+			return owntraffic.Endpoint{}, nil, err
+		}
+		return endpoint, path.Release, nil
+	})
 }

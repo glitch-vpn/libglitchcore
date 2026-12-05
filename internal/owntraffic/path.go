@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -334,6 +335,14 @@ func (b Backend) server(ctx context.Context, s *Session, p Policy, physical Path
 				endpoint, err = p.ResolveFirstHop(ctx, s, physical, candidate, host)
 			}
 			if err == nil {
+				if !throughEstablished && proof.anchor == anchor && proof.resolver.hold != nil &&
+					proof.resolver.server == anchor && reflect.DeepEqual(proof.seed.DNS, p.DNS) {
+					if drop, ok := proof.resolver.hold(); ok {
+						reused := proof.resolver
+						reused.Release = drop
+						return p.serverDNS(s, reused), nil
+					}
+				}
 				var path Path
 				path, err = b.openServer(ctx, s, p, candidate, physical, endpoint)
 				if err == nil {

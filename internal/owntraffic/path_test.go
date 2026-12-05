@@ -694,3 +694,39 @@ func TestFailedUserBootstrapDoesNotTrySubscriptionOrSystemDNS(t *testing.T) {
 		t.Fatalf("bootstrap timeout = %v, attempts = %d", err, queries.Load())
 	}
 }
+
+func TestLiveProvenAnchorCarrierIsReused(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+	dial := (&net.Dialer{}).DialContext
+	var starts, closes atomic.Int32
+	backend := Backend{
+		Physical:      func(context.Context) (Path, error) { return Path{ID: "physical", Dial: dial}, nil },
+		CandidateHost: func(c Candidate) (string, error) { return c.Link, nil },
+		Server: func(context.Context, *Session, Policy, Candidate, Path, Endpoint) (Path, error) {
+			starts.Add(1)
+			return Path{ID: "anchor", Dial: dial, Release: func() { closes.Add(1) }}, nil
+		},
+	}
+	policy := Policy{Version: Version, Revision: 1, Scope: "owner", Kind: Server,
+		Candidates: []Candidate{{Engine: "xray", Link: testIP1.String()}}}
+	first, err := backend.Open(t.Context(), session, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := backend.Open(t.Context(), session, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if starts.Load() != 1 {
+		t.Fatalf("live proven anchor opened %d times, want 1", starts.Load())
+	}
+	release(first)
+	if closes.Load() != 0 {
+		t.Fatalf("live anchor closed while second caller held it")
+	}
+	release(second)
+	if closes.Load() != 1 {
+		t.Fatalf("live anchor closes = %d, want 1", closes.Load())
+	}
+}
