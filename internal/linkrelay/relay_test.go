@@ -13,6 +13,7 @@ import (
 
 	xproxy "golang.org/x/net/proxy"
 
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
 
@@ -20,6 +21,40 @@ type fakeLink struct {
 	info     Info
 	dialed   chan string
 	released atomic.Int32
+}
+
+func TestOwnTrafficUnauthenticatedClientCannotKeepLeaseAlive(t *testing.T) {
+	session := owntraffic.NewSession()
+	defer session.Close()
+	oldIdleUnit := idleUnit
+	idleUnit = 200 * time.Millisecond
+	defer func() { idleUnit = oldIdleUnit }()
+	var released atomic.Int32
+	info, err := startRelay(session.Context(), &pinger.Dialer{
+		Engine: "fixture",
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("unauthenticated client attempted a dial")
+			return nil, owntraffic.InvalidPolicy
+		},
+		Release: func() { released.Add(1) },
+	}, Request{IdleSec: 1}, func(owntraffic.Failure) { t.Error("unauthenticated client affected path state") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(info.ID)
+	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(info.Port)), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("idle lease kept an unauthenticated connection: %v", err)
+	}
+	Close(info.ID)
+	if released.Load() != 1 {
+		t.Fatalf("released %d times", released.Load())
+	}
 }
 
 // openFake starts a relay whose outbound dial runs dial, and closes it with the test.

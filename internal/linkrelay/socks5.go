@@ -8,6 +8,8 @@ import (
 	"net"
 	"slices"
 	"strconv"
+
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
 
 const (
@@ -97,7 +99,7 @@ func readConnectTarget(conn net.Conn) (string, error) {
 	if _, err := io.ReadFull(conn, request); err != nil {
 		return "", err
 	}
-	if request[0] != socksVersion {
+	if request[0] != socksVersion || request[2] != 0 {
 		return "", errRefused
 	}
 	if request[1] != commandConnect {
@@ -144,6 +146,30 @@ func readConnectTarget(conn net.Conn) (string, error) {
 		return "", errRefused
 	}
 	return net.JoinHostPort(host, strconv.Itoa(int(port))), nil
+}
+
+// The versioned own-traffic relay reserves private SOCKS5 reply codes for typed failures.
+func ownTrafficReply(reason owntraffic.Failure) byte {
+	switch reason {
+	case owntraffic.Offline:
+		return 0x80
+	case owntraffic.Unavailable:
+		return 0x81
+	case owntraffic.BootstrapRefused:
+		return 0x82
+	case owntraffic.NoEligibleRoute:
+		return 0x83
+	case owntraffic.Unsupported:
+		return 0x84
+	case owntraffic.AddressRejected:
+		return 0x85
+	case owntraffic.Identity:
+		return 0x86
+	case owntraffic.Stale:
+		return 0x87
+	default:
+		return 0x88 // destinationFailure
+	}
 }
 
 // isHostName admits what a name may hold on the wire and nothing a dial
