@@ -133,9 +133,8 @@ func openXrayOwnTrafficCandidate(ctx context.Context, session *owntraffic.Sessio
 }
 
 type xrayManagedSession struct {
-	instance  atomic.Pointer[xrayCore.Instance]
-	release   func()
-	unmanaged map[string]error
+	instance atomic.Pointer[xrayCore.Instance]
+	release  func()
 }
 
 var chainHopID atomic.Uint64
@@ -173,9 +172,36 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 	if err != nil {
 		return nil, err
 	}
-	managed.unmanaged = failures
-	for tag, ferr := range failures {
-		logfmt.Warnf("[Xray] outbound %s cannot be managed: %v", tag, owntraffic.Reason(ferr))
+	var firstExitFailure error
+	firstUsableExit := ""
+	managedExits := 0
+	for _, tag := range res.OutboundTags {
+		if ferr, failed := failures[tag]; failed {
+			if firstExitFailure == nil {
+				firstExitFailure = owntraffic.Reason(ferr)
+			}
+			continue
+		}
+		if firstUsableExit == "" {
+			firstUsableExit = tag
+		}
+		managedExits++
+	}
+	if len(res.OutboundTags) > 0 && managedExits == 0 {
+		release()
+		return nil, firstExitFailure
+	}
+	if res.Config.RouterConfig != nil && firstUsableExit != "" {
+		for _, bal := range res.Config.RouterConfig.Balancers {
+			if _, failed := failures[bal.FallbackTag]; failed {
+				bal.FallbackTag = firstUsableExit
+			}
+		}
+	}
+	for _, ob := range res.Config.OutboundConfigs {
+		if ferr, failed := failures[ob.Tag]; failed {
+			logfmt.Warnf("[Xray] outbound %s cannot be managed: %v", ob.Tag, owntraffic.Reason(ferr))
+		}
 	}
 	managed.release = sync.OnceFunc(func() {
 		managed.instance.Store(nil)

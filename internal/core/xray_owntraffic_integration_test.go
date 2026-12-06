@@ -298,9 +298,6 @@ func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T)
 		t.Fatalf("bindXrayManagedSession failed whole start: %v", err)
 	}
 	defer managed.release()
-	if !errors.Is(managed.unmanaged["proxy-1"], owntraffic.Unsupported) {
-		t.Fatalf("unmanaged = %+v, want proxy-1 Unsupported", managed.unmanaged)
-	}
 	built, err := res.Config.Build()
 	if err != nil {
 		t.Fatalf("xray Build = %v", err)
@@ -343,6 +340,32 @@ func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T)
 		t.Fatal("disabled dynamic-ECH outbound unexpectedly connected")
 	} else if !errors.Is(err, owntraffic.Unsupported) {
 		t.Fatalf("disabled outbound error = %v, want Unsupported", err)
+	}
+}
+
+func TestXrayManagedStartFailsWhenNoMainExitCanBeManaged(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	echLinkA := fmt.Sprintf("vmess://%s@ech-a.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
+	echLinkB := fmt.Sprintf("vmess://%s@ech-b.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
+
+	for name, links := range map[string][]string{
+		"single": {echLinkA},
+		"pool":   {echLinkA, echLinkB},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := xrayconfig.BuildConfigWithManagedServerDials(links, xrayconfig.BalancerOptions{}, routing.Profile{}, "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return ownTrafficRoute{} })
+			if managed != nil {
+				managed.release()
+			}
+			if !errors.Is(err, owntraffic.Unsupported) {
+				t.Fatalf("bindXrayManagedSession(%s) = %v, want %v", name, err, owntraffic.Unsupported)
+			}
+		})
 	}
 }
 
