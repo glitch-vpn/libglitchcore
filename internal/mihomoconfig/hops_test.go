@@ -5,6 +5,7 @@ package mihomoconfig
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -137,6 +138,34 @@ func TestNamedTargets_UDPLaterHopLookupFailureRefusesTheStart(t *testing.T) {
 	}
 	if _, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{HopResolver: "127.0.0.1:1"}, chainOf(first, twoPeerWireGuard("192.0.2.50", "peerb.test"))); err == nil {
 		t.Error("an unreachable resolver must refuse the start, a second peer's name included")
+	}
+}
+
+func TestNamedTargets_XHTTPH3DownloadResolvesThroughThePreviousHop(t *testing.T) {
+	dnsAddr, askers := startDNS(t, map[string]string{"down.example": "192.0.2.43", "entry.example": "192.0.2.44"})
+	first := startFirstHop(t)
+	for _, tt := range []struct {
+		query, upload, downloadALPN, download, downloadName string
+		serverName                                          any
+	}{
+		{"", "entry.example", "h3", "192.0.2.43", "down.example", nil},
+		{"&security=tls&alpn=h3", "192.0.2.44", "h3", "192.0.2.43", "down.example", "entry.example"},
+		{"&security=tls&alpn=h3", "192.0.2.44", "h2", "down.example", "", "entry.example"},
+	} {
+		extra := fmt.Sprintf(`{"downloadSettings":{%s,"security":"tls","tlsSettings":{"alpn":%q}}}`, xhttpTestDownload, tt.downloadALPN)
+		link := xhttpTestLink + "type=xhttp&extra=" + url.QueryEscape(extra) + tt.query
+		raw, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{HopResolver: dnsAddr}, chainOf(first, link))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hop := proxyNamed(t, raw.Proxy, "rc-c1-1")
+		ds := hop["xhttp-opts"].(map[string]any)["download-settings"].(map[string]any)
+		if hop["server"] != tt.upload || hop["servername"] != tt.serverName || ds["server"] != tt.download || ds["servername"] != tt.downloadName {
+			t.Fatalf("upload server=%v, name=%v, download server=%v, name=%v", hop["server"], hop["servername"], ds["server"], ds["servername"])
+		}
+	}
+	if got := askers(); len(got) != 4 || slices.ContainsFunc(got, func(a string) bool { return a != "127.0.0.3" }) {
+		t.Errorf("the lookup came from %v, want only from the first hop (127.0.0.3)", got)
 	}
 }
 

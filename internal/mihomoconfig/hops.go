@@ -43,7 +43,12 @@ func refuseEchLookup(proxy map[string]any) error {
 // sni. A lookup that fails fails the hop. A TCP hop is left as it is: its name
 // is handed to the hop before it, which resolves it.
 func resolveLaterHop(proxy map[string]any, before []map[string]any, resolver string) error {
-	if !slices.Contains(udpProxyTypes, proxy["type"]) || !namesAHost(proxy) {
+	udpHop := slices.Contains(udpProxyTypes, proxy["type"]) && namesAHost(proxy)
+	xhttp, _ := proxy["xhttp-opts"].(map[string]any)
+	download, _ := xhttp["download-settings"].(map[string]any)
+	udpUpload := download != nil && isXHTTPH3(proxy["alpn"]) && namesAHost(proxy)
+	udpDownload := isXHTTPH3(download["alpn"]) && namesAHost(download)
+	if !udpHop && !udpUpload && !udpDownload {
 		return nil
 	}
 	via, closeHops, err := dialerThrough(before)
@@ -70,19 +75,45 @@ func resolveLaterHop(proxy map[string]any, before []map[string]any, resolver str
 			answers[host] = addr.String()
 		}
 		entry["server"] = answers[host]
-		if proxy["type"] != "wireguard" && proxy["sni"] == nil {
-			proxy["sni"] = host
+		return nil
+	}
+	resolveXHTTP := func(entry map[string]any) error {
+		host := entry["server"]
+		if err := resolve(entry); err != nil {
+			return err
+		}
+		if name, _ := entry["servername"].(string); name == "" {
+			entry["servername"] = host
 		}
 		return nil
 	}
+	if udpUpload {
+		if err := resolveXHTTP(proxy); err != nil {
+			return err
+		}
+		if _, ok := download["servername"]; !ok {
+			download["servername"] = ""
+		}
+	}
+	if udpDownload {
+		if err := resolveXHTTP(download); err != nil {
+			return err
+		}
+	}
+	if !udpHop {
+		return nil
+	}
+	host := proxy["server"]
 	if err := resolve(proxy); err != nil {
 		return err
 	}
-	if peers, ok := proxy["peers"].([]map[string]any); ok {
-		for _, peer := range peers {
-			if err := resolve(peer); err != nil {
-				return err
-			}
+	if proxy["type"] != "wireguard" && proxy["sni"] == nil && proxy["server"] != host {
+		proxy["sni"] = host
+	}
+	peers, _ := proxy["peers"].([]map[string]any)
+	for _, peer := range peers {
+		if err := resolve(peer); err != nil {
+			return err
 		}
 	}
 	return nil

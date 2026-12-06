@@ -1057,8 +1057,11 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	}
 	q := sharelink.ParseQuery(u.RawQuery)
 	network := strings.ToLower(strings.TrimSpace(q.Get("type")))
+	splitHTTP := network == "splithttp"
 	if network == "" {
 		network = "tcp"
+	} else if splitHTTP {
+		network = "xhttp"
 	}
 
 	p := map[string]any{
@@ -1094,6 +1097,9 @@ func vlessProxy(link, name string) (map[string]any, error) {
 		default:
 			return nil, fmt.Errorf("vless: reality over %q is not supported", network)
 		}
+		if network == "xhttp" && (splitHTTP || strings.TrimSpace(q.Get("extra")) != "") && q.Get("pbk") == "" {
+			return nil, fmt.Errorf("vless: xhttp REALITY requires a public key")
+		}
 		applyTLS(p, q)
 		applyRealityOpts(p, q)
 	case "", "none":
@@ -1120,15 +1126,9 @@ func vlessProxy(link, name string) (map[string]any, error) {
 			p["grpc-opts"] = map[string]any{"grpc-service-name": svc}
 		}
 	case "xhttp":
-		xh := map[string]any{}
-		if path := q.Get("path"); path != "" {
-			xh["path"] = path
-		}
-		if host := q.Get("host"); host != "" {
-			xh["host"] = host
-		}
-		if mode := q.Get("mode"); mode != "" {
-			xh["mode"] = mode
+		xh, err := vlessXHTTPOptions(q, p)
+		if err != nil {
+			return nil, fmt.Errorf("vless: %w", err)
 		}
 		p["xhttp-opts"] = xh
 	}
