@@ -1,7 +1,6 @@
 package mihomoconfig
 
 import (
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -29,9 +28,7 @@ var xhttpFields = []xhttpField{
 	{"xPaddingMethod", "x-padding-method", xhttpString},
 	{"uplinkHTTPMethod", "uplink-http-method", xhttpString},
 	{"sessionIDPlacement", "session-placement", xhttpString},
-	{"sessionPlacement", "session-placement", xhttpString},
 	{"sessionIDKey", "session-key", xhttpString},
-	{"sessionKey", "session-key", xhttpString},
 	{"sessionIDTable", "session-table", xhttpString},
 	{"sessionIDLength", "session-length", xhttpSizedRange(1, 1024)},
 	{"seqPlacement", "seq-placement", xhttpString},
@@ -69,20 +66,11 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 	if err != nil {
 		return nil, err
 	}
-	// The converter prefers the sessionID spelling when both spellings are set.
-	for _, pair := range [][2]string{{"sessionidplacement", "sessionplacement"}, {"sessionidkey", "sessionkey"}} {
-		if v, ok := fields[pair[0]].(string); ok && v != "" {
-			if _, aliasIsString := fields[pair[1]].(string); aliasIsString {
-				delete(fields, pair[1])
-			}
-		} else if v, ok := fields[pair[1]].(string); ok && v != "" && fields[pair[0]] == "" {
-			delete(fields, pair[0])
-		}
-	}
+	xhttpIgnoreSessionAliases(fields)
 	if err := xhttpMapFields(fields, opts, xhttpExtraPath, xhttpFields); err != nil {
 		return nil, err
 	}
-	if err := xhttpNormalizeUpload(opts, proxy["reality-opts"] != nil); err != nil {
+	if err := xhttpNormalizeUpload(opts); err != nil {
 		return nil, err
 	}
 	if err := xhttpReuse(fields, opts, xhttpExtraPath); err != nil {
@@ -96,23 +84,33 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 		if opts["mode"] == "stream-one" {
 			return nil, fmt.Errorf("%s.downloadSettings cannot be used with stream-one mode", xhttpExtraPath)
 		}
+		if err := xhttpCheckSplitRequest(opts); err != nil {
+			return nil, err
+		}
 		ds, err := xhttpDownload(download, proxy, opts)
 		if err != nil {
 			return nil, err
 		}
 		opts["download-settings"] = ds
 		// mihomo only initializes a download reuse manager when upload reuse is enabled.
-		if ds["reuse-settings"] != nil && opts["reuse-settings"] == nil {
-			opts["reuse-settings"] = map[string]any{}
+		if opts["reuse-settings"] == nil {
+			opts["reuse-settings"] = xhttpDefaultReuse()
+		}
+		if opts["session-table"] == nil || opts["session-table"] == "" {
+			opts["session-table"] = "uuid"
 		}
 	}
 	return opts, xhttpRejectFields(fields, xhttpExtraPath, "host", "path", "mode", "noSSEHeader",
 		"scMaxBufferedPosts", "scStreamUpServerSecs", "serverMaxHeaderBytes", "h2Params", "extra")
 }
 
-func xhttpNormalizeUpload(opts map[string]any, reality bool) error {
-	mode := opts["mode"]
-	packetUp := mode == "packet-up" || ((mode == nil || mode == "auto") && !reality)
+func xhttpIgnoreSessionAliases(fields map[string]any) {
+	delete(fields, "sessionplacement")
+	delete(fields, "sessionkey")
+}
+
+func xhttpNormalizeUpload(opts map[string]any) error {
+	packetUp := opts["mode"] == "packet-up"
 	for _, field := range []struct {
 		key, name string
 		values    []string
@@ -143,6 +141,14 @@ func xhttpNormalizeUpload(opts map[string]any, reality bool) error {
 			}
 		}
 	}
+	if table, _ := opts["session-table"].(string); table != "" {
+		if table == "uuid" {
+			return fmt.Errorf("%s.sessionIDTable uuid is not supported on mihomo", xhttpExtraPath)
+		}
+		if length, _ := opts["session-length"].(string); length == "" {
+			return fmt.Errorf("%s.sessionIDTable requires sessionIDLength", xhttpExtraPath)
+		}
+	}
 	placement := opts["uplink-data-placement"]
 	if placement == "header" || placement == "cookie" {
 		if !packetUp {
@@ -170,12 +176,37 @@ func xhttpNormalizeUpload(opts map[string]any, reality bool) error {
 	return nil
 }
 
+func xhttpCheckSplitRequest(upload map[string]any) error {
+	// mihomo copies these settings onto the GET; xray uses the download stream's config.
+	for _, field := range []struct {
+		key, source, fallback string
+	}{
+		{"x-padding-bytes", "xPaddingBytes", "100-1000"},
+		{"session-placement", "sessionIDPlacement", "path"},
+		{"session-key", "sessionIDKey", ""},
+		{"seq-placement", "seqPlacement", "path"},
+		{"seq-key", "seqKey", ""},
+	} {
+		if value, _ := upload[field.key].(string); value != "" && value != field.fallback {
+			return fmt.Errorf("%s.%s cannot be separated from downloadSettings on mihomo", xhttpExtraPath, field.source)
+		}
+	}
+	if upload["x-padding-obfs-mode"] == true {
+		return fmt.Errorf("%s.xPaddingObfsMode cannot be separated from downloadSettings on mihomo", xhttpExtraPath)
+	}
+	return nil
+}
+
 func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error) {
 	const path = xhttpExtraPath + ".downloadSettings"
 	// Shared validation already checked the address, port and effective transport.
 	server, _ := xhttplink.NormalizeAddress(fields["address"].(string))
 	port, _ := xhttpInt(fields["port"])
-	ds := map[string]any{"server": server, "port": port}
+	ds := map[string]any{
+		"server": server, "port": port,
+		"client-fingerprint": "",
+		"reuse-settings":     map[string]any{},
+	}
 	// Omitted download fields must not send upload headers or its path to another server.
 	for _, key := range []string{"host", "path"} {
 		if upload[key] != nil {
@@ -212,7 +243,7 @@ func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error)
 
 	// A separate xray stream's security is independent; mihomo inherits omitted options.
 	ds["tls"] = security == "tls" || security == "reality"
-	for _, key := range []string{"servername", "client-fingerprint", "fingerprint", "name-cert-verify"} {
+	for _, key := range []string{"servername", "fingerprint", "name-cert-verify"} {
 		if _, inherited := proxy[key]; inherited {
 			ds[key] = ""
 		}
@@ -221,7 +252,7 @@ func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error)
 		ds["skip-cert-verify"] = false
 	}
 	if _, inherited := proxy["reality-opts"]; inherited {
-		ds["reality-opts"] = map[string]any{}
+		ds["reality-opts"] = map[string]any{"public-key": ""}
 	}
 	if _, inherited := proxy["ech-opts"]; inherited {
 		ds["ech-opts"] = map[string]any{"enable": false}
@@ -269,28 +300,32 @@ func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error)
 }
 
 func xhttpDownloadTransport(fields, ds map[string]any, path string) error {
-	directHeaders, directReuse := fields["headers"] != nil, fields["xmux"] != nil
 	if err := xhttpMapFields(fields, ds, path, []xhttpField{
-		{"path", "path", xhttpString}, {"host", "host", xhttpString}, {"headers", "headers", xhttpHeaders},
+		{"path", "path", xhttpString}, {"host", "host", xhttpString},
 	}); err != nil {
 		return err
 	}
-	if err := xhttpReuse(fields, ds, path); err != nil {
-		return err
-	}
+	_, hasExtra := fields["extra"]
 	extra, err := xhttpTakeObject(fields, "extra", path)
 	if err != nil {
 		return err
 	}
-	if directHeaders && extra["headers"] != nil || directReuse && extra["xmux"] != nil {
-		return fmt.Errorf("%s cannot set headers or xmux both directly and in extra", path)
+	effective, effectivePath := fields, path
+	if hasExtra {
+		// xray replaces the direct settings except host, path, and mode.
+		delete(fields, "headers")
+		delete(fields, "xmux")
+		effective, effectivePath = extra, path+".extra"
 	}
-	if err := xhttpMapFields(extra, ds, path+".extra", []xhttpField{{"headers", "headers", xhttpHeaders}}); err != nil {
+	if err := xhttpMapFields(effective, ds, effectivePath, []xhttpField{{"headers", "headers", xhttpHeaders}}); err != nil {
 		return err
 	}
-	if err := xhttpReuse(extra, ds, path+".extra"); err != nil {
+	ds["reuse-settings"] = xhttpDefaultReuse()
+	if err := xhttpReuse(effective, ds, effectivePath); err != nil {
 		return err
 	}
+	xhttpIgnoreSessionAliases(extra)
+	xhttpIgnoreSessionAliases(fields)
 	refused := []string{"mode", "noSSEHeader", "scMaxBufferedPosts", "scStreamUpServerSecs", "serverMaxHeaderBytes",
 		"h2Params", "downloadSettings", "extra"}
 	for _, field := range xhttpFields[1:] {
@@ -313,7 +348,18 @@ func xhttpDownloadTLS(fields, ds map[string]any, path string) error {
 	}); err != nil {
 		return err
 	}
-	if fp, _ := ds["client-fingerprint"].(string); fp != "" && fp != "none" {
+	if ds["skip-cert-verify"] == true {
+		return fmt.Errorf("%s.allowInsecure is not supported on mihomo for xhttp download", path)
+	}
+	fp, _ := ds["client-fingerprint"].(string)
+	switch fp = strings.ToLower(fp); fp {
+	case "":
+		if !isXHTTPH3(ds["alpn"]) {
+			fp = "chrome"
+		}
+	case "unsafe":
+		fp = ""
+	default:
 		if !xhttpClientFingerprint(fp) {
 			return xhttpInvalid(path + ".fingerprint")
 		}
@@ -321,6 +367,10 @@ func xhttpDownloadTLS(fields, ds map[string]any, path string) error {
 			return fmt.Errorf("%s.fingerprint is not supported with HTTP/3", path)
 		}
 	}
+	if alpn, _ := ds["alpn"].([]string); fp != "" && len(alpn) == 1 && alpn[0] == "http/1.1" {
+		return fmt.Errorf("%s.fingerprint cannot enforce HTTP/1.1 ALPN on mihomo", path)
+	}
+	ds["client-fingerprint"] = fp
 	if raw, ok := fields["echconfiglist"]; ok {
 		value, ok := raw.(string)
 		if !ok {
@@ -334,13 +384,7 @@ func xhttpDownloadTLS(fields, ds map[string]any, path string) error {
 		}
 		delete(fields, "echconfiglist")
 	}
-	if raw, ok := fields["certificates"]; ok {
-		if err := xhttpCertificate(raw, ds, path+".certificates"); err != nil {
-			return err
-		}
-		delete(fields, "certificates")
-	}
-	return xhttpRejectFields(fields, path, "enableSessionResumption", "disableSystemRoot", "minVersion", "maxVersion",
+	return xhttpRejectFields(fields, path, "certificates", "enableSessionResumption", "disableSystemRoot", "minVersion", "maxVersion",
 		"cipherSuites", "rejectUnknownSni", "curvePreferences", "masterKeyLog", "echServerKeys", "echSockopt", "useSystemCA")
 }
 
@@ -351,12 +395,15 @@ func xhttpDownloadReality(fields, ds map[string]any, path string) error {
 	}); err != nil {
 		return err
 	}
-	switch fp, _ := ds["client-fingerprint"].(string); {
-	case fp == "":
-		ds["client-fingerprint"] = "chrome"
-	case !xhttpClientFingerprint(fp):
+	fp, _ := ds["client-fingerprint"].(string)
+	fp = strings.ToLower(fp)
+	if fp == "" {
+		fp = "chrome"
+	}
+	if !xhttpClientFingerprint(fp) {
 		return xhttpInvalid(path + ".fingerprint")
 	}
+	ds["client-fingerprint"] = fp
 	if err := xhttpMapFields(fields, reality, path, []xhttpField{
 		{"publicKey", "public-key", xhttpString}, {"shortId", "short-id", xhttpString},
 	}); err != nil {
@@ -394,43 +441,6 @@ func xhttpClientFingerprint(fp string) bool {
 		return true
 	}
 	return false
-}
-
-func xhttpCertificate(raw any, ds map[string]any, path string) error {
-	list, ok := raw.([]any)
-	if !ok || len(list) > 1 {
-		return fmt.Errorf("%s supports only one inline client certificate and key", path)
-	}
-	if len(list) == 0 {
-		return nil
-	}
-	fields, err := xhttpObject(list[0], path)
-	if err != nil {
-		return err
-	}
-	if usage, exists := fields["usage"]; exists {
-		if name, ok := usage.(string); !ok || (name != "" && !strings.EqualFold(name, "encipherment")) {
-			return fmt.Errorf("%s.usage must be encipherment", path)
-		}
-		delete(fields, "usage")
-	}
-	cert, certOK := xhttpStringList(fields["certificate"])
-	key, keyOK := xhttpStringList(fields["key"])
-	delete(fields, "certificate")
-	delete(fields, "key")
-	if err := xhttpRejectFields(fields, path, "certificateFile", "keyFile", "ocspStapling", "oneTimeLoading", "buildChain"); err != nil {
-		return err
-	}
-	certPEM, keyPEM := strings.Join(cert, "\n"), strings.Join(key, "\n")
-	if !certOK || !keyOK {
-		return xhttpInvalid(path)
-	}
-	// The adapter treats malformed PEM as a file path.
-	if _, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM)); err != nil {
-		return xhttpInvalid(path)
-	}
-	ds["certificate"], ds["private-key"] = certPEM, keyPEM
-	return nil
 }
 
 func xhttpObject(raw any, path string) (map[string]any, error) {
@@ -501,10 +511,32 @@ func xhttpReuse(fields, opts map[string]any, path string) error {
 	if err := xhttpMapFields(reuse, mapped, path+".xmux", xhttpReuseFields); err != nil {
 		return err
 	}
-	if len(mapped) > 0 {
-		opts["reuse-settings"] = mapped
+	if xhttpRangeIsSet(mapped["max-connections"]) && xhttpRangeIsSet(mapped["max-concurrency"]) {
+		return fmt.Errorf("%s.xmux cannot combine maxConnections and maxConcurrency", path)
 	}
+	keepAlive, _ := mapped["h-keep-alive-period"].(int)
+	nonzero := keepAlive != 0
+	for _, value := range mapped {
+		nonzero = nonzero || xhttpRangeIsSet(value)
+	}
+	if !nonzero {
+		mapped = xhttpDefaultReuse()
+	}
+	opts["reuse-settings"] = mapped
 	return xhttpRejectFields(reuse, path+".xmux")
+}
+
+func xhttpRangeIsSet(raw any) bool {
+	value, _ := raw.(string)
+	return value != "" && value != "0"
+}
+
+func xhttpDefaultReuse() map[string]any {
+	return map[string]any{
+		"max-connections":     "3",
+		"h-max-request-times": "600-900",
+		"h-max-reusable-secs": "1800-3000",
+	}
 }
 
 func xhttpString(raw any) (any, bool) {
@@ -543,7 +575,6 @@ func xhttpSizedRange(minimum, maximum int) func(any) (any, bool) {
 
 func xhttpRangeWithin(raw any, minimum, maximum int) (any, bool) {
 	if v, ok := raw.(string); ok {
-		v = strings.TrimSpace(v)
 		if v == "0" && minimum > 0 {
 			return "", true
 		}
@@ -551,17 +582,20 @@ func xhttpRangeWithin(raw any, minimum, maximum int) (any, bool) {
 			return v, true
 		}
 		first, last, ranged := strings.Cut(v, "-")
-		start, err := strconv.ParseUint(strings.TrimSpace(first), 10, 31)
+		start, err := strconv.ParseUint(first, 10, 31)
 		if err != nil || int(start) < minimum || int(start) > maximum {
 			return nil, false
 		}
 		if ranged {
-			end, err := strconv.ParseUint(strings.TrimSpace(last), 10, 31)
+			end, err := strconv.ParseUint(last, 10, 31)
 			if err != nil || end < start || int(end) > maximum || end-start+1 > 1<<31-1 {
 				return nil, false
 			}
+			if start != end {
+				return strconv.FormatUint(start, 10) + "-" + strconv.FormatUint(end, 10), true
+			}
 		}
-		return v, true
+		return strconv.FormatUint(start, 10), true
 	}
 	v, ok := xhttpInt(raw)
 	if !ok {

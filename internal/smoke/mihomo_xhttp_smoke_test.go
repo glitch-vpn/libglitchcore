@@ -21,12 +21,12 @@ import (
 func TestSmoke_Mihomo_XHTTP(t *testing.T) {
 	t.Run("extra reaches separate upload and download listeners", func(t *testing.T) {
 		settings := fmt.Sprintf(`{"clients":[{"id":%q}],"decryption":"none"}`, testUUID)
-		const stream = `{"network":"xhttp","xhttpSettings":{"path":"/xhttp","mode":"packet-up","xPaddingBytes":123}}`
+		const stream = `{"network":"xhttp","xhttpSettings":{"path":"/xhttp","mode":"packet-up"}}`
 		backend := startXrayManagedInbound(t, "vless", settings, stream)
 
 		uplink, uploads := xhttpFront(t, backend, "/up/", "POST", "upload")
 		downlink, downloads := xhttpFront(t, backend, "/down/", "GET", "download")
-		extra := fmt.Sprintf(`{"headers":{"X-Smoke":"upload"},"xPaddingBytes":123,"downloadSettings":{
+		extra := fmt.Sprintf(`{"headers":{"X-Smoke":"upload"},"xPaddingBytes":"100-1000","downloadSettings":{
 			"address":"127.0.0.1","port":%d,"network":"xhttp",
 			"xhttpSettings":{"path":"/down","headers":{"X-Smoke":"download"}}
 		}}`, downlink)
@@ -62,9 +62,13 @@ func xhttpFront(t *testing.T, backend int, prefix, method, header string) (int, 
 	front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ref, err := url.Parse(r.Referer())
 		suffix, found := strings.CutPrefix(r.URL.Path, prefix)
-		if err != nil || len(ref.Query().Get("x_padding")) != 123 || !found ||
+		if err != nil || !found || suffix == "" ||
 			r.Method != method || r.Header.Get("X-Smoke") != header {
 			http.Error(w, "unexpected xhttp request", http.StatusBadRequest)
+			return
+		}
+		if padding := len(ref.Query().Get("x_padding")); padding < 100 || padding > 1000 {
+			http.Error(w, "unexpected xhttp padding", http.StatusBadRequest)
 			return
 		}
 		requests.Add(1)

@@ -7,15 +7,19 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 const xhttpTestLink = "vless://01234567-89ab-cdef-0123-456789abcdef@entry.example:443?"
 const xhttpTestDownload = `"address":"down.example","port":8443,"network":"xhttp"`
+const xhttpTestRealityKey = "ASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4mrze8"
 
 func TestVlessXHTTPWithoutExtra(t *testing.T) {
 	tests := []struct {
@@ -28,12 +32,9 @@ func TestVlessXHTTPWithoutExtra(t *testing.T) {
 	for _, tt := range tests {
 		for _, network := range []string{"xhttp", "SplitHTTP"} {
 			query := "type=" + network + "&security=tls&sni=entry.example&fp=chrome&alpn=h2" + tt.query
-			got, err := vlessProxy(xhttpTestLink+query, "node")
-			if err != nil {
-				t.Fatal(err)
-			}
+			got := xhttpTestProxy(t, xhttpTestLink+query, Options{})
 			want := map[string]any{
-				"name": "node", "type": "vless", "server": "entry.example", "port": 443,
+				"name": "proxy-0", "type": "vless", "server": "entry.example", "port": 443,
 				"uuid": "01234567-89ab-cdef-0123-456789abcdef", "udp": true, "network": "xhttp",
 				"tls": true, "servername": "entry.example", "client-fingerprint": "chrome",
 				"alpn": []string{"h2"}, "xhttp-opts": tt.opts,
@@ -61,10 +62,7 @@ func TestVlessXHTTPExtraFields(t *testing.T) {
 		{"xPaddingMethod", `"tokenish"`, "x-padding-method", "tokenish"},
 		{"uplinkHTTPMethod", `"PUT"`, "uplink-http-method", "PUT"},
 		{"sessionIDPlacement", `"query"`, "session-placement", "query"},
-		{"sessionPlacement", `"cookie"`, "session-placement", "cookie"},
 		{"sessionIDKey", `"sid"`, "session-key", "sid"},
-		{"sessionKey", `"s"`, "session-key", "s"},
-		{"sessionIDTable", `"Base62"`, "session-table", "Base62"},
 		{"sessionIDLength", `12`, "session-length", "12"},
 		{"sessionIDLength", `"16-20"`, "session-length", "16-20"},
 		{"seqPlacement", `"header"`, "seq-placement", "header"},
@@ -107,16 +105,50 @@ func TestVlessXHTTPExtraEncoding(t *testing.T) {
 	}
 }
 
+func TestVlessXHTTPIgnoresSessionAliases(t *testing.T) {
+	raw := `{"sessionPlacement":"header","sessionKey":"X-Session"}`
+	if got := xhttpTestOptions(t, url.QueryEscape(raw)); len(got) != 0 {
+		t.Fatalf("xray ignores the session aliases, got %#v", got)
+	}
+}
+
+func TestVlessXHTTPDownloadFingerprint(t *testing.T) {
+	for _, tt := range []struct {
+		name, query, fingerprint, alpn, override, wantUpload, wantDownload string
+	}{
+		{"implicit Chrome", "", "", "h2", "", "", "chrome"},
+		{"download does not inherit link", "&fp=firefox", "", "h2", "", "firefox", "chrome"},
+		{"download does not inherit override", "", "", "h2", "safari", "safari", "chrome"},
+		{"explicit download fingerprint", "&fp=chrome", `,"fingerprint":"FireFox"`, "h2", "safari", "safari", "firefox"},
+		{"stdlib TLS", "", `,"fingerprint":"unsafe"`, "http/1.1", "safari", "safari", ""},
+		{"QUIC", "&fp=firefox", "", "h3", "safari", "safari", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"downloadSettings":{%s,"security":"tls","tlsSettings":{"alpn":[%q]%s}}}`,
+				xhttpTestDownload, tt.alpn, tt.fingerprint)
+			proxy := xhttpTestProxy(t, xhttpTestLink+"type=xhttp&security=tls"+tt.query+"&extra="+url.QueryEscape(raw),
+				Options{Fingerprint: tt.override})
+			ds := proxy["xhttp-opts"].(map[string]any)["download-settings"].(map[string]any)
+			upload, _ := proxy["client-fingerprint"].(string)
+			if upload != tt.wantUpload || ds["client-fingerprint"] != tt.wantDownload {
+				t.Fatalf("fingerprints: upload=%q, download=%#v; want %q and %q", upload, ds["client-fingerprint"], tt.wantUpload, tt.wantDownload)
+			}
+		})
+	}
+}
+
 func TestVlessXHTTPDownload(t *testing.T) {
 	const pin = "1111111111111111111111111111111111111111111111111111111111111111"
 	raw := `{"downloadSettings":{` + xhttpTestDownload + `,"method":"splithttp","security":"tls",
 		"tlsSettings":{"serverName":"cert.example","fingerprint":"firefox","alpn":["h2"],"allowInsecure":false,
 			"pinnedPeerCertSha256":"` + pin + `","verifyPeerCertByName":"verify.example","echConfigList":"AAEC"},
-		"xhttpSettings":{"path":"/down","host":"front.example","headers":{"X-Test":"download"},
-			"extra":{"xmux":{"maxConnections":"2-3","hKeepAlivePeriod":20}}}}}`
+		"xhttpSettings":{"path":"/down","host":"front.example","headers":{"Authorization":"download-direct-only"},
+			"xmux":{"maxConnections":9},"extra":{"headers":{"X-Test":"download"},
+			"xmux":{"maxConnections":"2-3","hKeepAlivePeriod":20}}}}}`
 	got := xhttpTestOptions(t, url.QueryEscape(raw))
 	want := map[string]any{
-		"reuse-settings": map[string]any{},
+		"session-table":  "uuid",
+		"reuse-settings": map[string]any{"max-connections": "3", "h-max-request-times": "600-900", "h-max-reusable-secs": "1800-3000"},
 		"download-settings": map[string]any{
 			"server": "down.example", "port": 8443, "tls": true, "servername": "cert.example",
 			"client-fingerprint": "firefox", "alpn": []string{"h2"}, "skip-cert-verify": false,
@@ -131,56 +163,106 @@ func TestVlessXHTTPDownload(t *testing.T) {
 	}
 }
 
-func TestVlessXHTTPDownloadRealityAndPlain(t *testing.T) {
-	const key = "ASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4mrze8"
+func TestVlessXHTTPDownloadReality(t *testing.T) {
 	reality := `{"downloadSettings":{` + xhttpTestDownload + `,"security":"REALITY","realitySettings":{
-		"password":"` + key + `","shortId":"0123","serverName":"cert.example","fingerprint":"chrome"
+		"password":"` + xhttpTestRealityKey + `","shortId":"0123","serverName":"cert.example","fingerprint":"Chrome"
 	},"splithttpSettings":{"extra":{"headers":{"X-Test":"down"}}}}}`
 	got := xhttpTestOptions(t, url.QueryEscape(reality))
-	want := map[string]any{"download-settings": map[string]any{
+	want := map[string]any{
 		"server": "down.example", "port": 8443, "tls": true, "servername": "cert.example",
-		"client-fingerprint": "chrome", "reality-opts": map[string]any{"public-key": key, "short-id": "0123"},
-		"headers": map[string]string{"X-Test": "down"},
-	}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("REALITY download = %#v, want %#v", got, want)
+		"client-fingerprint": "chrome", "reality-opts": map[string]any{"public-key": xhttpTestRealityKey, "short-id": "0123"},
+		"headers":        map[string]string{"X-Test": "down"},
+		"reuse-settings": map[string]any{"max-connections": "3", "h-max-request-times": "600-900", "h-max-reusable-secs": "1800-3000"},
 	}
+	if !reflect.DeepEqual(got["download-settings"], want) {
+		t.Fatalf("REALITY download = %#v, want %#v", got["download-settings"], want)
+	}
+}
 
-	extra := url.QueryEscape(`{"downloadSettings":{` + xhttpTestDownload + `,"security":"none"}}`)
-	proxy, err := vlessProxy(xhttpTestLink+"type=splithttp&security=reality&sni=up.example&fp=chrome&pbk="+key+"&alpn=h3&extra="+extra, "node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got = proxy["xhttp-opts"].(map[string]any)
-	want = map[string]any{"download-settings": map[string]any{
-		"server": "down.example", "port": 8443, "tls": false, "alpn": []string{"http/1.1"},
-		"servername": "", "client-fingerprint": "", "reality-opts": map[string]any{},
-	}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("plain download = %#v, want %#v", got, want)
+func TestVlessXHTTPDownloadClearsUploadReality(t *testing.T) {
+	for _, tt := range []struct {
+		security, fp string
+		alpn         []string
+	}{{"none", "", []string{"http/1.1"}}, {"tls", "chrome", []string{}}} {
+		t.Run(tt.security, func(t *testing.T) {
+			extra := url.QueryEscape(fmt.Sprintf(`{"downloadSettings":{%s,"security":%q}}`, xhttpTestDownload, tt.security))
+			proxy := xhttpTestProxy(t, xhttpTestLink+"type=splithttp&security=reality&sni=up.example&fp=chrome&pbk="+xhttpTestRealityKey+"&alpn=h2&extra="+extra, Options{})
+			got := proxy["xhttp-opts"].(map[string]any)["download-settings"]
+			want := map[string]any{
+				"server": "down.example", "port": 8443, "tls": tt.security == "tls", "alpn": tt.alpn,
+				"servername": "", "client-fingerprint": tt.fp, "reality-opts": map[string]any{"public-key": ""},
+				"reuse-settings": map[string]any{},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("download options = %#v, want %#v", got, want)
+			}
+		})
 	}
 }
 
 func TestVlessXHTTPDownloadDoesNotInheritUploadRequest(t *testing.T) {
 	raw := `{"headers":{"Authorization":"upload-only"},"downloadSettings":{` + xhttpTestDownload + `}}`
-	got, err := vlessProxy(xhttpTestLink+"type=xhttp&path=%2Fupload-only&host=front.example&extra="+url.QueryEscape(raw), "node")
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := xhttpTestProxy(t, xhttpTestLink+"type=xhttp&path=%2Fupload-only&host=front.example&extra="+url.QueryEscape(raw), Options{})
 	ds := got["xhttp-opts"].(map[string]any)["download-settings"]
 	want := map[string]any{
 		"server": "down.example", "port": 8443, "tls": false, "alpn": []string{"http/1.1"},
-		"path": "", "host": "", "headers": map[string]string{},
+		"path": "", "host": "", "headers": map[string]string{}, "client-fingerprint": "",
+		"reuse-settings": map[string]any{},
 	}
 	if !reflect.DeepEqual(ds, want) {
 		t.Fatalf("download options = %#v, want %#v", ds, want)
 	}
 }
 
+func TestVlessXHTTPDownloadUsesItsOwnReuse(t *testing.T) {
+	upload := map[string]any{"max-connections": "7", "h-keep-alive-period": -1}
+	defaults := map[string]any{"max-connections": "3", "h-max-request-times": "600-900", "h-max-reusable-secs": "1800-3000"}
+	for _, tt := range []struct {
+		transport string
+		want      map[string]any
+	}{
+		{"", map[string]any{}},
+		{`,"xhttpSettings":{}`, defaults},
+		{`,"xhttpSettings":{"xmux":{"maxConnections":0,"hKeepAlivePeriod":0}}`, defaults},
+		{`,"xhttpSettings":{"xmux":{"maxConnections":6},"extra":null}`, defaults},
+		{`,"xhttpSettings":{"xmux":{"maxConnections":6},"extra":{"headers":{"X-Test":"download"}}}`, defaults},
+		{`,"xhttpSettings":{"xmux":{"hKeepAlivePeriod":5}}`, map[string]any{"h-keep-alive-period": 5}},
+	} {
+		raw := `{"xmux":{"maxConnections":7,"hKeepAlivePeriod":-1},"downloadSettings":{` + xhttpTestDownload + tt.transport + `}}`
+		opts := xhttpTestOptions(t, url.QueryEscape(raw))
+		ds := opts["download-settings"].(map[string]any)
+		if !maps.Equal(opts["reuse-settings"].(map[string]any), upload) || !reflect.DeepEqual(ds["reuse-settings"], tt.want) {
+			t.Errorf("%s: upload reuse=%#v, download reuse=%#v; want %#v and %#v",
+				tt.transport, opts["reuse-settings"], ds["reuse-settings"], upload, tt.want)
+		}
+	}
+}
+
+func TestVlessXHTTPDownloadRefusesInheritedRequestOverrides(t *testing.T) {
+	for _, tt := range []struct{ field, value string }{
+		{"xPaddingBytes", "123"},
+		{"xPaddingObfsMode", "true"},
+		{"sessionIDPlacement", `"header"`},
+		{"sessionIDKey", `"X-Session"`},
+		{"seqPlacement", `"header"`},
+		{"seqKey", `"X-Seq"`},
+	} {
+		raw := fmt.Sprintf(`{%q:%s,"downloadSettings":{%s}}`, tt.field, tt.value, xhttpTestDownload)
+		_, err := vlessProxy(xhttpTestLink+"type=xhttp&extra="+url.QueryEscape(raw), "node")
+		if want := "extra." + tt.field + " cannot be separated from downloadSettings on mihomo"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", tt.field, err, want)
+		}
+	}
+	raw := `{"xPaddingBytes":"100-1000","xPaddingObfsMode":false,"sessionIDPlacement":"path","seqPlacement":"path","downloadSettings":{` + xhttpTestDownload + `}}`
+	xhttpTestOptions(t, url.QueryEscape(raw))
+}
+
 func TestVlessXHTTPExtraDefaults(t *testing.T) {
-	raw := `{"xPaddingObfsMode":true,"uplinkDataPlacement":"cookie","uplinkHTTPMethod":"put"}`
-	got := xhttpTestOptions(t, url.QueryEscape(raw))
+	raw := `{"xPaddingObfsMode":true,"uplinkDataPlacement":"cookie","uplinkHTTPMethod":"put","sessionIDTable":"Base62","sessionIDLength":12}`
+	link := xhttpTestLink + "type=xhttp&mode=packet-up&extra=" + url.QueryEscape(raw)
+	got := xhttpTestProxy(t, link, Options{})["xhttp-opts"]
 	want := map[string]any{
+		"mode": "packet-up", "session-table": "Base62", "session-length": "12",
 		"x-padding-obfs-mode": true, "x-padding-placement": "queryInHeader", "x-padding-key": "x_padding",
 		"x-padding-header": "X-Padding", "x-padding-method": "repeat-x",
 		"uplink-data-placement": "cookie", "uplink-data-key": "x_data", "uplink-http-method": "PUT",
@@ -195,18 +277,17 @@ func TestVlessXHTTPRefusesIncompatibleModes(t *testing.T) {
 		{"mode=stream-one", `{"downloadSettings":{` + xhttpTestDownload + `}}`, "cannot be used with stream-one"},
 		{"mode=stream-up", `{"uplinkDataPlacement":"header"}`, "uplinkDataPlacement requires packet-up"},
 		{"mode=stream-up", `{"uplinkHTTPMethod":"GET"}`, "uplinkHTTPMethod GET requires packet-up"},
+		{"mode=auto", `{"uplinkDataPlacement":"cookie"}`, "uplinkDataPlacement requires packet-up"},
+		{"", `{"uplinkHTTPMethod":"GET"}`, "uplinkHTTPMethod GET requires packet-up"},
 	} {
 		_, err := vlessProxy(xhttpTestLink+"type=xhttp&"+tt.query+"&extra="+url.QueryEscape(tt.raw), "node")
 		if err == nil || !strings.Contains(err.Error(), tt.reason) {
 			t.Errorf("%s: got %v, want %s", tt.query, err, tt.reason)
 		}
 	}
-	if _, err := vlessProxy(xhttpTestLink+"type=splithttp&security=reality", "node"); err == nil {
-		t.Fatal("splithttp silently accepted REALITY without a key")
-	}
 }
 
-func TestVlessXHTTPDownloadInlineCertificate(t *testing.T) {
+func TestVlessXHTTPDownloadRefusesInlineCertificate(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -229,9 +310,9 @@ func TestVlessXHTTPDownloadInlineCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	extra := `{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"certificates":` + string(inline) + `}}}`
-	ds := xhttpTestOptions(t, url.QueryEscape(extra))["download-settings"].(map[string]any)
-	if ds["certificate"] != cert || ds["private-key"] != key {
-		t.Fatal("download certificate or key changed")
+	_, err = vlessProxy(xhttpTestLink+"type=xhttp&extra="+url.QueryEscape(extra), "node")
+	if err == nil || !strings.Contains(err.Error(), "tlsSettings.certificates is not supported on mihomo") {
+		t.Fatalf("got %v, want refusal of outbound trust certificates", err)
 	}
 }
 
@@ -244,6 +325,9 @@ func TestVlessXHTTPRefusesUncarriedExtra(t *testing.T) {
 		{`{"xPaddingBytes":"secret-value"}`, "extra.xPaddingBytes has an invalid value"},
 		{`{"xPaddingBytes":"1-1000000000"}`, "extra.xPaddingBytes has an invalid value"},
 		{`{"sessionIDLength":"1-1000000000"}`, "extra.sessionIDLength has an invalid value"},
+		{`{"sessionIDTable":"Base62"}`, "sessionIDTable requires sessionIDLength"},
+		{`{"sessionIDTable":"uuid","sessionIDLength":24}`, "sessionIDTable uuid is not supported"},
+		{`{"xPaddingBytes":"100 - 200"}`, "extra.xPaddingBytes has an invalid value"},
 		{`{"scMaxEachPostBytes":12.5}`, "extra.scMaxEachPostBytes has an invalid value"},
 		{`{"scMaxEachPostBytes":"0-1"}`, "extra.scMaxEachPostBytes has an invalid value"},
 		{`{"uplinkDataPlacement":"secret-value"}`, "extra.uplinkDataPlacement has an invalid value"},
@@ -254,6 +338,9 @@ func TestVlessXHTTPRefusesUncarriedExtra(t *testing.T) {
 		{`{"secret-value":true}`, "extra contains an unsupported field"},
 		{`{"xmux":{"secret-value":"1"}}`, "extra.xmux contains an unsupported field"},
 		{`{"xmux":{"maxConcurrency":"0-2147483647"}}`, "extra.xmux.maxConcurrency has an invalid value"},
+		{`{"xmux":{"maxConnections":2,"maxConcurrency":"0-2"}}`, "xhttp extra.xmux cannot combine maxConnections and maxConcurrency"},
+		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{"extra":{"xmux":{"maxConnections":2,"maxConcurrency":"0-2"}}}}}`,
+			"xhttp extra.downloadSettings.xhttpSettings.extra.xmux cannot combine maxConnections and maxConcurrency"},
 		{`{"downloadSettings":{"address":"env:secret-value"}}`, "address does not support environment references"},
 		{`{"downloadSettings":{"addreſs":"\u0065nv:secret-value",` + xhttpTestDownload + `}}`, "address does not support environment references"},
 		{`{"downloadSettings":{"port":8443,"network":"xhttp"}}`, "require an address"},
@@ -264,16 +351,14 @@ func TestVlessXHTTPRefusesUncarriedExtra(t *testing.T) {
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"reality"}}`, "realitySettings requires a public key"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{"path":"/down?q=secret-value"}}}`, "path cannot carry a query"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"alpn":"h3","fingerprint":"chrome"}}}`, "fingerprint is not supported with HTTP/3"},
+		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"alpn":"http/1.1"}}}`, "fingerprint cannot enforce HTTP/1.1 ALPN"},
+		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"alpn":"http/1.1","fingerprint":"firefox"}}}`, "fingerprint cannot enforce HTTP/1.1 ALPN"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"fingerprint":"secret-value"}}}`, "tlsSettings.fingerprint has an invalid value"},
+		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"allowInsecure":true}}}`, "tlsSettings.allowInsecure is not supported"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"pinnedPeerCertSha256":"a,b"}}}`, "pinnedPeerCertSha256 has an invalid value"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"verifyPeerCertByName":"a,b"}}}`, "verifyPeerCertByName has an invalid value"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"echConfigList":"https://dns.example"}}}`, "echConfigList must be a static base64 ECHConfigList"},
-		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"certificates":[{},{}]}}}`, "supports only one inline client certificate"},
-		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"certificates":[{"keyFile":"secret-value"}]}}}`, "certificates.keyFile is not supported"},
-		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"secret-value"}]}}}`, "certificates.certificateFile is not supported"},
-		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"certificates":[{"usage":"verify"}]}}}`, "certificates.usage must be encipherment"},
-		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"certificates":[{"certificate":["secret-value"],"key":["secret-value"]}]}}}`, "certificates has an invalid value"},
-		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{"headers":{},"extra":{"headers":{}}}}}`, "cannot set headers or xmux both directly and in extra"},
+		{`{"downloadSettings":{` + xhttpTestDownload + `,"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"secret-value"}]}}}`, "tlsSettings.certificates is not supported on mihomo"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{},"splithttpSettings":{}}}`, "cannot combine xhttpSettings and splithttpSettings"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{"extra":{"downloadSettings":{}}}}}`, "xhttpSettings.extra.downloadSettings is not supported"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{"extra":{"downloadSettings":{"address":"env:secret-value"}}}}}`, "address does not support environment references"},
@@ -317,9 +402,26 @@ func TestVlessXHTTPRefusesUncarriedExtra(t *testing.T) {
 
 func xhttpTestOptions(t *testing.T, encoded string) map[string]any {
 	t.Helper()
-	got, err := vlessProxy(xhttpTestLink+"type=xhttp&extra="+encoded, "node")
+	return xhttpTestProxy(t, xhttpTestLink+"type=xhttp&extra="+encoded, Options{})["xhttp-opts"].(map[string]any)
+}
+
+func xhttpTestProxy(t *testing.T, link string, opts Options) map[string]any {
+	t.Helper()
+	links := []string{link}
+	in := Inbound{MixedPort: 7890}
+	cfg, err := BuildConfig(links, in, opts, routing.Profile{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return got["xhttp-opts"].(map[string]any)
+	proxy := cfg.Proxies[Target(links)]
+	if proxy == nil {
+		t.Fatal("mihomo did not parse the VLESS proxy")
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+
+	raw, _, err := buildRaw(links, in, opts, routing.Profile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw.Proxy[0]
 }
