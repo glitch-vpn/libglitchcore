@@ -427,47 +427,62 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 		return nil, owntraffic.AddressRejected
 	}
 	overallDeadline, hasDeadline := ctx.Deadline()
-	if !hasDeadline && len(endpoint.Addresses) > 1 {
+	if !hasDeadline {
 		overallDeadline = time.Now().Add(owntraffic.SetupBudget)
 	}
 	for i, ip := range endpoint.Addresses {
 		if ctx.Err() != nil {
 			return nil, context.Cause(ctx)
 		}
-		attempt := ctx
-		cancelAttempt := func(error) {}
-		stopTimer := func() bool { return true }
-		if remaining := len(endpoint.Addresses) - i; remaining > 1 {
-			budget := time.Until(overallDeadline)
-			if budget <= 0 {
-				return nil, owntraffic.Unavailable
-			}
-			perAddr := budget / time.Duration(remaining)
-			if perAddr <= 0 {
-				perAddr = time.Millisecond
-			}
-			attempt, cancelAttempt = context.WithCancelCause(ctx)
-			timer := time.AfterFunc(perAddr, func() { cancelAttempt(owntraffic.Unavailable) })
-			stopTimer = timer.Stop
+		remaining := len(endpoint.Addresses) - i
+		budget := time.Until(overallDeadline)
+		if budget <= 0 {
+			return nil, owntraffic.Unavailable
 		}
-		conn, err := dial(attempt, network, netip.AddrPortFrom(ip, uint16(port)).String())
-		timedOut := !stopTimer()
-		if err == nil && conn != nil && !timedOut {
-			if attempt != ctx {
-				return &attemptConn{Conn: conn, release: sync.OnceFunc(func() { cancelAttempt(nil) })}, nil
-			}
-			return conn, nil
+		perAddr := budget / time.Duration(remaining)
+		if perAddr <= 0 {
+			perAddr = time.Millisecond
+		}
+		attempt, cancelAttempt := context.WithCancelCause(ctx)
+		timer := time.AfterFunc(perAddr, func() { cancelAttempt(owntraffic.Unavailable) })
+		type dialResult struct {
+			conn net.Conn
+			err  error
+		}
+		done := make(chan dialResult, 1)
+		go func() {
+			c, derr := dial(attempt, network, netip.AddrPortFrom(ip, uint16(port)).String())
+			done <- dialResult{conn: c, err: derr}
+		}()
+		var conn net.Conn
+		var derr error
+		var timedOut bool
+		select {
+		case res := <-done:
+			timedOut = !timer.Stop()
+			conn, derr = res.conn, res.err
+		case <-attempt.Done():
+			timedOut = !timer.Stop()
+			derr = context.Cause(attempt)
+			go func() {
+				if late := <-done; late.conn != nil {
+					late.conn.Close()
+				}
+			}()
+		}
+		if derr == nil && conn != nil && !timedOut {
+			return &attemptConn{Conn: conn, release: sync.OnceFunc(func() { cancelAttempt(nil) })}, nil
 		}
 		if conn != nil {
 			conn.Close()
 		}
 		cancelAttempt(nil)
 		if timedOut || (ctx.Err() == nil && errors.Is(context.Cause(attempt), owntraffic.Unavailable)) {
-			err = owntraffic.Unavailable
+			derr = owntraffic.Unavailable
 		}
 		var op *net.OpError
-		reason := owntraffic.Reason(err)
-		if reason != owntraffic.Unavailable && !(reason == owntraffic.Destination && errors.As(err, &op) && op.Op == "dial") {
+		reason := owntraffic.Reason(derr)
+		if reason != owntraffic.Unavailable && !(reason == owntraffic.Destination && errors.As(derr, &op) && op.Op == "dial") {
 			return nil, reason
 		}
 	}

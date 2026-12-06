@@ -161,10 +161,13 @@ func TestDialCheckedTimesOutBlackholedFirstAddressAndMovesToNext(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
+	var mu sync.Mutex
 	var attempts []string
 	started := time.Now()
 	conn, err := DialChecked(ctx, endpoint, "tcp", "entry.test:443", func(actx context.Context, _, addr string) (net.Conn, error) {
+		mu.Lock()
 		attempts = append(attempts, addr)
+		mu.Unlock()
 		if addr == "[3000::12]:443" {
 			<-actx.Done()
 			return nil, actx.Err()
@@ -177,11 +180,67 @@ func TestDialCheckedTimesOutBlackholedFirstAddressAndMovesToNext(t *testing.T) {
 		t.Fatalf("DialChecked failed instead of moving to second address: %v (attempts=%v)", err, attempts)
 	}
 	conn.Close()
-	if len(attempts) != 2 || attempts[0] != "[3000::12]:443" || attempts[1] != "[3000::13]:443" {
-		t.Fatalf("attempts = %v", attempts)
+	mu.Lock()
+	gotAttempts := append([]string(nil), attempts...)
+	mu.Unlock()
+	if len(gotAttempts) != 2 || gotAttempts[0] != "[3000::12]:443" || gotAttempts[1] != "[3000::13]:443" {
+		t.Fatalf("attempts = %v", gotAttempts)
 	}
 	if elapsed := time.Since(started); elapsed >= 280*time.Millisecond {
 		t.Fatalf("blackholed first address spent %s of 300ms budget", elapsed)
+	}
+}
+
+func TestDialCheckedTimesOutLastAddressWithinRemainingBudget(t *testing.T) {
+	endpoint := owntraffic.Endpoint{Name: "entry.test", Addresses: []netip.Addr{
+		netip.MustParseAddr("3000::12"), netip.MustParseAddr("3000::13"),
+	}}
+	unblock := make(chan struct{})
+	lateClosed := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Millisecond)
+	defer cancel()
+	lastAttemptCh := make(chan context.Context, 1)
+	started := time.Now()
+	_, err := DialChecked(ctx, endpoint, "tcp", "entry.test:443", func(actx context.Context, _, addr string) (net.Conn, error) {
+		if addr == "[3000::12]:443" {
+			time.Sleep(50 * time.Millisecond)
+			return nil, owntraffic.Unavailable
+		}
+		lastAttemptCh <- actx
+		<-unblock // ignores cancellation
+		local, remote := net.Pipe()
+		remote.Close()
+		return &countingCloseConn{Conn: local, onClose: func() { close(lateClosed) }}, nil
+	})
+	elapsed := time.Since(started)
+	if !errors.Is(err, owntraffic.Unavailable) {
+		t.Fatalf("DialChecked last-address timeout = %v, want Unavailable", err)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("last address was not cut at remaining budget: elapsed=%s", elapsed)
+	}
+	select {
+	case lastAttemptCtx := <-lastAttemptCh:
+		if lastAttemptCtx == nil || lastAttemptCtx == ctx {
+			t.Fatal("last address did not receive its own attempt context")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("last address dial never started")
+	}
+
+	close(unblock)
+	select {
+	case <-lateClosed:
+	case <-time.After(time.Second):
+		t.Fatal("late connection from timed-out last address was not closed")
 	}
 }
 

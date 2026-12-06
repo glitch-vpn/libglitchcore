@@ -278,10 +278,36 @@ func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve f
 		entry = &resolvedEntry{done: make(chan struct{}), cancel: workCancel}
 		s.resolved[rk] = entry
 		releaseCh = make(chan func(), 1)
+		type resolveResult struct {
+			ep  Endpoint
+			rel func()
+			err error
+		}
+		resCh := make(chan resolveResult, 1)
+		go func() {
+			ep, rel, rerr := resolve(work)
+			resCh <- resolveResult{ep: ep, rel: rel, err: rerr}
+		}()
 		go func() {
 			defer stopSession()
 			defer workCancel()
-			ep, rel, rerr := resolve(work)
+			var ep Endpoint
+			var rel func()
+			var rerr error
+			select {
+			case res := <-resCh:
+				ep, rel, rerr = res.ep, res.rel, res.err
+			case <-work.Done():
+				rerr = s.contextError(work)
+				if rerr == nil {
+					rerr = Unavailable
+				}
+				go func() {
+					if late := <-resCh; late.rel != nil {
+						late.rel()
+					}
+				}()
+			}
 			if cerr := s.contextError(work); cerr != nil && (rerr == nil || errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, context.Canceled)) {
 				rerr = cerr
 			}

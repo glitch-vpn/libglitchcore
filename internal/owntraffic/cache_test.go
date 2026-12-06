@@ -318,3 +318,74 @@ func TestResolveCachedLeaderDeadlineFailsJoiningWaitersAndCancelsStuckWork(t *te
 		t.Fatalf("fresh resolve after failed leader = %+v, %v, calls=%d", ep, err, calls.Load())
 	}
 }
+
+func TestResolveCachedLeaderGivesUpWhenLookupIgnoresCancellation(t *testing.T) {
+	session := NewSession()
+	defer session.Close()
+
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	lateReleased := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	})
+	var calls atomic.Int32
+	resolve := func(context.Context) (Endpoint, func(), error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-unblock // deliberately ignores work.Done()
+			return Endpoint{Name: "stuck.test", Addresses: []netip.Addr{testIP1}}, func() { close(lateReleased) }, nil
+		}
+		return Endpoint{Name: "stuck.test", Addresses: []netip.Addr{testIP2}}, nil, nil
+	}
+
+	leaderCtx, cancelLeader := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancelLeader()
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, _, _, _, err := session.ResolveCached(leaderCtx, "ignore-cancel", "stuck.test", resolve)
+		leaderErr <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("leader did not start")
+	}
+
+	waiterCtx, cancelWaiter := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelWaiter()
+	waiterStart := time.Now()
+	_, _, _, _, err := session.ResolveCached(waiterCtx, "ignore-cancel", "stuck.test", resolve)
+	if !errors.Is(err, Unavailable) {
+		t.Fatalf("waiter error = %v, want Unavailable", err)
+	}
+	if elapsed := time.Since(waiterStart); elapsed >= 500*time.Millisecond {
+		t.Fatalf("waiter waited %s on lookup ignoring cancellation", elapsed)
+	}
+	select {
+	case lerr := <-leaderErr:
+		if !errors.Is(lerr, Unavailable) {
+			t.Fatalf("leader error = %v, want Unavailable", lerr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("leader did not return after its deadline")
+	}
+
+	// Entry must have left the map so a new caller starts afresh while the stuck lookup is still blocked.
+	ep, _, _, _, err := session.ResolveCached(t.Context(), "ignore-cancel", "stuck.test", resolve)
+	if err != nil || !reflect.DeepEqual(ep.Addresses, []netip.Addr{testIP2}) || calls.Load() != 2 {
+		t.Fatalf("fresh caller after stuck leader = %+v, %v, calls=%d", ep, err, calls.Load())
+	}
+
+	close(unblock)
+	select {
+	case <-lateReleased:
+	case <-time.After(time.Second):
+		t.Fatal("late release callback from abandoned lookup was not called")
+	}
+}
