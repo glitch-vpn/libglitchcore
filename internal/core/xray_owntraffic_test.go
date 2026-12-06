@@ -1406,38 +1406,43 @@ func TestManagedServerDNSRequiresCapabilityAndAcceptedPolicy(t *testing.T) {
 		t.Fatalf("valid ownTraffic option before any policy was installed = %v, want Unavailable", err)
 	}
 
-	// Unreadable policy seed fails closed at engineStart and HandleXrayStart without touching xray/device DNS.
-	controller := &CoreController{}
-	var statusCode atomic.Int32
-	var statusMsg atomic.Value
-	statusMsg.Store("")
-	setStatusSink(func(code int32, msg string) {
-		statusCode.Store(code)
-		statusMsg.Store(msg)
+	// Installing the valid policy below would queue an event if this sink stayed registered.
+	t.Run("malformed seed", func(t *testing.T) {
+		controller := &CoreController{}
+		var statusCode atomic.Int32
+		var statusMsg atomic.Value
+		statusMsg.Store("")
+		setStatusSink(func(code int32, msg string) {
+			statusCode.Store(code)
+			statusMsg.Store(msg)
+		})
+		t.Cleanup(func() { setStatusSink(nil) })
+		badStart := EngineStartRequest{
+			Config: "vless://01234567-89ab-cdef-0123-456789abcdef@never-device-resolve.test:443?security=none",
+			Opts:   map[string]string{ownTrafficOption: "{malformed", "proxyPort": "1080"},
+		}
+		if got := controller.engineStart("xray", badStart); got != glitchCoreResultError {
+			t.Fatalf("engineStart with malformed seed = %d, want error", got)
+		}
+		if code, msg := statusCode.Load(), statusMsg.Load().(string); code != EngineError || !strings.Contains(msg, string(owntraffic.InvalidPolicy)) {
+			t.Fatalf("engineStart malformed seed status = %d %q, want EngineError with %q", code, msg, owntraffic.InvalidPolicy)
+		}
+		if got := controller.HandleXrayIsRunning(); got == glitchCoreResultSuccess {
+			t.Fatal("xray started after malformed ownTraffic seed")
+		}
+		statusCode.Store(0)
+		statusMsg.Store("")
+		if got := controller.HandleXrayStart(badStart); got != glitchCoreResultError {
+			t.Fatalf("HandleXrayStart with malformed seed = %d, want error", got)
+		}
+		if code, msg := statusCode.Load(), statusMsg.Load().(string); code != EngineError || !strings.Contains(msg, string(owntraffic.InvalidPolicy)) {
+			t.Fatalf("HandleXrayStart malformed seed status = %d %q, want EngineError with %q", code, msg, owntraffic.InvalidPolicy)
+		}
 	})
-	defer setStatusSink(nil)
-	badStart := EngineStartRequest{
-		Config: "vless://01234567-89ab-cdef-0123-456789abcdef@never-device-resolve.test:443?security=none",
-		Opts:   map[string]string{ownTrafficOption: "{malformed", "proxyPort": "1080"},
-	}
-	if got := controller.engineStart("xray", badStart); got != glitchCoreResultError {
-		t.Fatalf("engineStart with malformed seed = %d, want error", got)
-	}
-	if code, msg := statusCode.Load(), statusMsg.Load().(string); code != EngineError || !strings.Contains(msg, string(owntraffic.InvalidPolicy)) {
-		t.Fatalf("engineStart malformed seed status = %d %q, want EngineError with %q", code, msg, owntraffic.InvalidPolicy)
-	}
-	if got := controller.HandleXrayIsRunning(); got == glitchCoreResultSuccess {
-		t.Fatal("xray started after malformed ownTraffic seed")
-	}
-	statusCode.Store(0)
-	statusMsg.Store("")
-	if got := controller.HandleXrayStart(badStart); got != glitchCoreResultError {
-		t.Fatalf("HandleXrayStart with malformed seed = %d, want error", got)
-	}
-	if code, msg := statusCode.Load(), statusMsg.Load().(string); code != EngineError || !strings.Contains(msg, string(owntraffic.InvalidPolicy)) {
-		t.Fatalf("HandleXrayStart malformed seed status = %d %q, want EngineError with %q", code, msg, owntraffic.InvalidPolicy)
-	}
 
+	if statusCallbackRegistered.Load() {
+		t.Fatal("malformed start left its status sink registered")
+	}
 	p, err := ownTrafficFromRequest(reqWith(validOpt))
 	if err != nil {
 		t.Fatal(err)
