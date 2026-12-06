@@ -29,18 +29,41 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
-func TestManagedSocketsDisabledByDefaultInCoreTestBinary(t *testing.T) {
-	if xraydialer.ManagedSocketsEnabled() {
-		t.Fatal("managed system dialer was installed globally in the core test binary")
+// Prime xray's managed system dialer once before any test starts while leaving
+// managed sockets off by default so per-test toggles never write xray's global.
+func init() { xraydialer.EnableManagedSockets()() }
+
+func managedSocketsActive(t *testing.T) bool {
+	t.Helper()
+	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{"socks5://entry.test:1080"}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
+	if err != nil {
+		t.Fatal(err)
 	}
-	restore := xraydialer.EnableManagedSocketsForTest()
-	if !xraydialer.ManagedSocketsEnabled() {
+	release, _, err := xraydialer.BindManagedSockets(res, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
+		return func(context.Context, string, string) (net.Conn, error) { return nil, owntraffic.Unsupported }
+	})
+	if err != nil {
+		if !errors.Is(err, owntraffic.Unsupported) {
+			t.Fatalf("BindManagedSockets unexpected error: %v", err)
+		}
+		return false
+	}
+	release()
+	return true
+}
+
+func TestManagedSocketsDisabledByDefaultInCoreTestBinary(t *testing.T) {
+	if managedSocketsActive(t) {
+		t.Fatal("managed sockets were enabled globally in the core test binary")
+	}
+	restore := xraydialer.EnableManagedSockets()
+	if !managedSocketsActive(t) {
 		restore()
-		t.Fatal("EnableManagedSocketsForTest did not enable managed sockets")
+		t.Fatal("EnableManagedSockets did not enable managed sockets")
 	}
 	restore()
-	if xraydialer.ManagedSocketsEnabled() {
-		t.Fatal("EnableManagedSocketsForTest cleanup did not restore default dialer")
+	if managedSocketsActive(t) {
+		t.Fatal("EnableManagedSockets cleanup did not disable managed sockets")
 	}
 }
 
@@ -419,7 +442,7 @@ func startLocalVMessServer(t *testing.T, id, config string) int {
 }
 
 func TestXrayOwnTrafficCandidateVerifiesPathAndCarriesCheckedTraffic(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	deadPort := pickLoopbackPort(t)
@@ -515,7 +538,7 @@ func TestXrayOwnTrafficCandidateVerifiesPathAndCarriesCheckedTraffic(t *testing.
 }
 
 func TestXrayOwnTrafficProbeUsesManagedRouteAndFailsFastWhenUnavailable(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -673,7 +696,7 @@ func TestXrayManagedServerDialsAcceptPrivateLoopbackAndSharedAddresses(t *testin
 }
 
 func TestXrayManagedLiteralServerDialsRegardlessOfUnavailablePolicy(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -825,7 +848,7 @@ func TestXrayManagedCachedRedialDoesNotOpenOwnTrafficCarrier(t *testing.T) {
 }
 
 func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	link := fmt.Sprintf("vmess://%s@entry.test:443", id)
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
@@ -898,7 +921,7 @@ func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
 }
 
 func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	link := fmt.Sprintf("vmess://%s@entry.test:443", id)
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
@@ -972,7 +995,7 @@ func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
 }
 
 func TestXrayManagedActiveServerGRPCSelfRecursionFailsFast(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	link := fmt.Sprintf("vless://%s@entry.test:443?type=grpc&serviceName=svc&security=tls", id)
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
@@ -1045,7 +1068,7 @@ func TestXrayManagedActiveServerGRPCSelfRecursionFailsFast(t *testing.T) {
 }
 
 func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	serverPort := startLocalVMessServer(t, id, "")
 	muxLink := fmt.Sprintf("vmess://%s@entry.test:%d", id, serverPort)
@@ -1189,7 +1212,7 @@ func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
 }
 
 func TestXrayManagedFirstHopAnswerKeptAcrossZeroTTLAndDialRetries(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	first := netip.MustParseAddr("3000::1")
 	second := netip.MustParseAddr("3000::2")
 	link := "ss://YWVzLTEyOC1nY206dGVzdHBhc3M=@entry.test:443"

@@ -257,8 +257,8 @@ func TestResolveCachedLeaderDeadlineFailsJoiningWaitersAndCancelsStuckWork(t *te
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if gotBudget <= 10*time.Second || gotBudget > defaultResolveBudget+time.Second {
-		t.Fatalf("default ResolveCached budget = %s, want ~%s", gotBudget, defaultResolveBudget)
+	if gotBudget <= 10*time.Second || gotBudget > SetupBudget+time.Second {
+		t.Fatalf("default ResolveCached budget = %s, want ~%s", gotBudget, SetupBudget)
 	}
 
 	started := make(chan struct{})

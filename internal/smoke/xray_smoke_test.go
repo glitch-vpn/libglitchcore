@@ -43,18 +43,41 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
-func TestSmoke_ManagedSocketsDisabledByDefault(t *testing.T) {
-	if xraydialer.ManagedSocketsEnabled() {
-		t.Fatal("managed system dialer was installed globally in the smoke test binary")
+// Prime xray's managed system dialer once before any smoke test starts while
+// leaving managed sockets off by default so per-test toggles stay race-free.
+func init() { xraydialer.EnableManagedSockets()() }
+
+func smokeManagedSocketsActive(t *testing.T) bool {
+	t.Helper()
+	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{"socks5://entry.test:1080"}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
+	if err != nil {
+		t.Fatal(err)
 	}
-	restore := xraydialer.EnableManagedSocketsForTest()
-	if !xraydialer.ManagedSocketsEnabled() {
+	release, _, err := xraydialer.BindManagedSockets(res, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
+		return func(context.Context, string, string) (net.Conn, error) { return nil, owntraffic.Unsupported }
+	})
+	if err != nil {
+		if !errors.Is(err, owntraffic.Unsupported) {
+			t.Fatalf("BindManagedSockets unexpected error: %v", err)
+		}
+		return false
+	}
+	release()
+	return true
+}
+
+func TestSmoke_ManagedSocketsDisabledByDefault(t *testing.T) {
+	if smokeManagedSocketsActive(t) {
+		t.Fatal("managed sockets were enabled globally in the smoke test binary")
+	}
+	restore := xraydialer.EnableManagedSockets()
+	if !smokeManagedSocketsActive(t) {
 		restore()
-		t.Fatal("EnableManagedSocketsForTest did not enable managed sockets")
+		t.Fatal("EnableManagedSockets did not enable managed sockets")
 	}
 	restore()
-	if xraydialer.ManagedSocketsEnabled() {
-		t.Fatal("EnableManagedSocketsForTest cleanup did not restore default dialer")
+	if smokeManagedSocketsActive(t) {
+		t.Fatal("EnableManagedSockets cleanup did not disable managed sockets")
 	}
 }
 
@@ -211,7 +234,7 @@ func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) in
 }
 
 func TestSmoke_XrayManagedServerSockets(t *testing.T) {
-	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	t.Cleanup(xraydialer.EnableManagedSockets())
 	t.Run("vless", func(t *testing.T) {
 		decryption, encryption := vlessEncryptionPair(t, false, "native", "600s", "0rtt")
 		port := startVlessServerTo(t, decryption, "")

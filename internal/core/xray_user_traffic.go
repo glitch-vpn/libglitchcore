@@ -151,9 +151,8 @@ func countUserTraffic(cfg *xrayCore.Config) bool {
 	return false
 }
 
-// xrayExitManager is the outbound manager the dispatcher routes with: the
-// handlers of the main exit tell their flow when it reaches them, and every
-// other handler is the instance's own.
+// xrayExitManager wraps every dispatched outbound handler to track managed
+// flows and report when a flow reaches a main-exit outbound.
 type xrayExitManager struct {
 	outbound.Manager
 	exit    map[string]bool

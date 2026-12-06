@@ -10,13 +10,15 @@ import (
 	"time"
 )
 
+// SetupBudget bounds a single own-traffic resolution or server-dial setup.
+const SetupBudget = 15 * time.Second
+
 const (
-	lookupTimeout        = 5 * time.Second
-	defaultResolveBudget = 15 * time.Second
-	unknownTTL           = 30 * time.Second
-	failureTTL           = time.Second
-	maxEntries           = 512
-	maxAnswers           = 32
+	lookupTimeout = 5 * time.Second
+	unknownTTL    = 30 * time.Second
+	failureTTL    = time.Second
+	maxEntries    = 512
+	maxAnswers    = 32
 )
 
 type Family uint8
@@ -270,7 +272,7 @@ func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve f
 		if deadline, ok := ctx.Deadline(); ok {
 			work, workCancel = context.WithDeadlineCause(workBase, deadline, Unavailable)
 		} else {
-			work, workCancel = context.WithTimeoutCause(workBase, defaultResolveBudget, Unavailable)
+			work, workCancel = context.WithTimeoutCause(workBase, SetupBudget, Unavailable)
 		}
 		stopSession := context.AfterFunc(s.ctx, workCancel)
 		entry = &resolvedEntry{done: make(chan struct{}), cancel: workCancel}

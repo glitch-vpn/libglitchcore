@@ -25,6 +25,11 @@ import (
 	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 )
 
+// Install the atomic-gated dialer once before any test goroutine starts,
+// keeping managed sockets off by default so test toggles never race with
+// xray's unsynchronised effectiveSystemDialer.
+func init() { EnableManagedSockets()() }
+
 func TestManagedBindingRefusesBeforeActivation(t *testing.T) {
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{"socks5://entry.test:1080"}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
 	if err != nil {
@@ -332,6 +337,50 @@ func TestFlowTrackersDoNotOverwriteOrDeleteExistingEntry(t *testing.T) {
 	if got := flowTrackerFor(idOnlyOuter); got != third {
 		t.Fatalf("repeat outer finish deleted replacement tracker: got %p, want %p", got, third)
 	}
+}
+
+func TestEnableManagedSocketsToggleDoesNotRaceConcurrentDials(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	addr := ln.Addr().(*net.TCPAddr)
+	dest := xrayNet.TCPDestination(xrayNet.IPAddress(addr.IP), xrayNet.Port(addr.Port))
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if c, err := internet.DialSystem(t.Context(), dest, nil); err == nil {
+						_ = c.Close()
+					}
+				}
+			}
+		}()
+	}
+	for range 50 {
+		disable := EnableManagedSockets()
+		disable()
+	}
+	close(stop)
+	wg.Wait()
 }
 
 type countingCloseConn struct {

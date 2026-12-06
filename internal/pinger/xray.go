@@ -67,7 +67,7 @@ func XrayCandidateHost(candidate owntraffic.Candidate) (string, error) {
 	if err != nil {
 		return "", owntraffic.Unsupported
 	}
-	if err := xrayconfig.MarkManagedServerDial(&res.Config.OutboundConfigs[0], ""); err != nil {
+	if err := xrayconfig.MarkManagedServerDial(&res.Config.OutboundConfigs[0], "", ""); err != nil {
 		return "", err
 	}
 	return res.Servers[0], nil
@@ -84,8 +84,10 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 	}
 	if len(failures) > 0 {
 		releaseSocket()
-		for _, ferr := range failures {
-			return nil, ferr
+		for _, ob := range res.Config.OutboundConfigs {
+			if ferr, ok := failures[ob.Tag]; ok {
+				return nil, ferr
+			}
 		}
 	}
 	dial, release, err := openXrayConfig(res)

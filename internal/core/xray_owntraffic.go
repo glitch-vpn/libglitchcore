@@ -453,12 +453,12 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			return nil, r.policy.Reason
 		}
 	}
-	budgetDeadline := time.Now().Add(ownTrafficSetupBudget)
+	budgetDeadline := time.Now().Add(owntraffic.SetupBudget)
 	if existing, ok := ctx.Deadline(); ok && existing.Before(budgetDeadline) {
 		budgetDeadline = existing
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	budget := time.AfterFunc(ownTrafficSetupBudget, func() { cancel(owntraffic.Unavailable) })
+	budget := time.AfterFunc(max(0, time.Until(budgetDeadline)), func() { cancel(owntraffic.Unavailable) })
 	retire := func() bool { return true }
 	if needsLookup && r.session != nil {
 		retire = context.AfterFunc(r.session.Context(), func() { cancel(owntraffic.Stale) })

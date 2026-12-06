@@ -43,7 +43,7 @@ func TestManagedServerDialsPreserveProtocolIdentityWithoutSystemDNS(t *testing.T
 			if target := res.ServerDials[ob.Tag]; target.Host != entry || target.Link != test.link || len(res.DialIPv4s) != 0 {
 				t.Fatalf("managed target = %+v, route exclusions = %v", target, res.DialIPv4s)
 			}
-			if err := MarkManagedServerDial(ob, "fixture"); err != nil {
+			if err := MarkManagedServerDial(ob, "fixture", ""); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(string(*ob.Settings), entry) || ob.StreamSetting.TLSSettings.ServerName != test.sni {
@@ -61,7 +61,7 @@ func TestManagedServerDialsPreserveProtocolIdentityWithoutSystemDNS(t *testing.T
 			t.Fatal(err)
 		}
 		ob := &res.Config.OutboundConfigs[0]
-		if err := MarkManagedServerDial(ob, "fixture"); err != nil {
+		if err := MarkManagedServerDial(ob, "fixture", ""); err != nil {
 			t.Fatal(err)
 		}
 		if got := ob.StreamSetting.REALITYSettings.ServerName; got != sni || !strings.Contains(string(*ob.Settings), entry) {
@@ -73,7 +73,7 @@ func TestManagedServerDialsPreserveProtocolIdentityWithoutSystemDNS(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture"); !errors.Is(err, owntraffic.Unsupported) {
+	if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture", ""); !errors.Is(err, owntraffic.Unsupported) {
 		t.Fatalf("dynamic ECH = %v", err)
 	}
 }
@@ -94,7 +94,7 @@ func TestManagedXHTTPPreservesExtraMarksDownloadSettingsAndAllowsAllTransports(t
 		if err != nil {
 			t.Fatalf("%s: %v", link, err)
 		}
-		if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture"); err != nil {
+		if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture", ""); err != nil {
 			t.Fatalf("%s: MarkManagedServerDial = %v", link, err)
 		}
 		if _, err := res.Config.Build(); err != nil {
@@ -213,7 +213,7 @@ func TestManagedWebSocketRefusesBrowserDialerEnvBeforeReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture"); !errors.Is(err, owntraffic.Unsupported) {
+	if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "fixture", ""); !errors.Is(err, owntraffic.Unsupported) {
 		t.Fatalf("late browser dialer environment was accepted: %v", err)
 	}
 }

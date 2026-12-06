@@ -26,10 +26,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-const (
-	managedSocketPrefix      = "glitch-own-traffic:"
-	defaultDialCheckedBudget = 15 * time.Second
-)
+const managedSocketPrefix = "glitch-own-traffic:"
 
 var (
 	managedSocketID       atomic.Uint64
@@ -38,52 +35,28 @@ var (
 	flowTrackers          sync.Map
 )
 
-func ManagedSocketsEnabled() bool { return managedSocketsEnabled.Load() }
-
-// OpenManagedSocketCount reports the number of currently open managed sockets.
-func OpenManagedSocketCount() int {
-	total := 0
-	managedSockets.Range(func(_, v any) bool {
-		s := v.(*managedSocket)
-		s.mu.Lock()
-		total += len(s.conns)
-		s.mu.Unlock()
-		return true
-	})
-	return total
-}
-
 var (
-	managedDialerMu      sync.Mutex
-	managedDialerPerm    bool
-	managedDialerTestRef int
+	managedDialerMu     sync.Mutex
+	managedDialerRef    int
+	installSystemDialer = sync.OnceFunc(func() {
+		internet.UseAlternativeSystemDialer(&managedSystemDialer{})
+	})
 )
 
-// EnableManagedSockets must run during initialization, before xray can dial.
-var EnableManagedSockets = sync.OnceFunc(func() {
+// EnableManagedSockets installs xray's managed system dialer once and turns
+// managed sockets on until the returned stop function runs. Shipped code calls
+// it from init without stopping.
+func EnableManagedSockets() func() {
 	managedDialerMu.Lock()
-	managedDialerPerm = true
-	internet.UseAlternativeSystemDialer(&managedSystemDialer{})
+	installSystemDialer()
+	managedDialerRef++
 	managedSocketsEnabled.Store(true)
-	managedDialerMu.Unlock()
-})
-
-// EnableManagedSocketsForTest installs the managed system dialer for the
-// duration of a test and restores xray's default dialer when the cleanup runs.
-func EnableManagedSocketsForTest() func() {
-	managedDialerMu.Lock()
-	if !managedDialerPerm && managedDialerTestRef == 0 {
-		internet.UseAlternativeSystemDialer(&managedSystemDialer{})
-		managedSocketsEnabled.Store(true)
-	}
-	managedDialerTestRef++
 	managedDialerMu.Unlock()
 	return sync.OnceFunc(func() {
 		managedDialerMu.Lock()
-		managedDialerTestRef--
-		if !managedDialerPerm && managedDialerTestRef == 0 {
+		managedDialerRef--
+		if managedDialerRef == 0 {
 			managedSocketsEnabled.Store(false)
-			internet.UseAlternativeSystemDialer(nil)
 		}
 		managedDialerMu.Unlock()
 	})
@@ -455,7 +428,7 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 	}
 	overallDeadline, hasDeadline := ctx.Deadline()
 	if !hasDeadline && len(endpoint.Addresses) > 1 {
-		overallDeadline = time.Now().Add(defaultDialCheckedBudget)
+		overallDeadline = time.Now().Add(owntraffic.SetupBudget)
 	}
 	for i, ip := range endpoint.Addresses {
 		if ctx.Err() != nil {

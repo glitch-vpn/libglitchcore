@@ -31,6 +31,35 @@ func (res *BuildResult) recordServerDial(ob *xrayConf.OutboundDetourConfig, link
 	}
 }
 
+func parseXHTTPDownloadSettings(extra json.RawMessage) (doc, download map[string]json.RawMessage, host string, hasDownload bool, err error) {
+	if err := json.Unmarshal(extra, &doc); err != nil {
+		return nil, nil, "", false, owntraffic.Unsupported
+	}
+	rawDownload, ok := doc["downloadSettings"]
+	if !ok || strings.TrimSpace(string(rawDownload)) == "null" {
+		return doc, nil, "", false, nil
+	}
+	if err := json.Unmarshal(rawDownload, &download); err != nil {
+		return nil, nil, "", true, owntraffic.Unsupported
+	}
+	if tls, ok := download["tlsSettings"]; ok && strings.TrimSpace(string(tls)) != "null" {
+		var settings struct {
+			ECHConfigList string `json:"echConfigList"`
+		}
+		if json.Unmarshal(tls, &settings) == nil && echQueries(settings.ECHConfigList) {
+			return nil, nil, "", true, owntraffic.Unsupported
+		}
+	}
+	if rawAddr, ok := download["address"]; ok && strings.TrimSpace(string(rawAddr)) != "null" {
+		var addr string
+		if err := json.Unmarshal(rawAddr, &addr); err != nil {
+			return nil, nil, "", true, owntraffic.Unsupported
+		}
+		host = strings.TrimSpace(addr)
+	}
+	return doc, download, host, true, nil
+}
+
 func XHTTPDownloadHost(ob *xrayConf.OutboundDetourConfig) (host string, hasDownload bool, err error) {
 	if ob.StreamSetting == nil || ob.StreamSetting.Network == nil || string(*ob.StreamSetting.Network) != "xhttp" {
 		return "", false, nil
@@ -38,58 +67,16 @@ func XHTTPDownloadHost(ob *xrayConf.OutboundDetourConfig) (host string, hasDownl
 	if ob.StreamSetting.XHTTPSettings == nil || len(ob.StreamSetting.XHTTPSettings.Extra) == 0 {
 		return "", false, nil
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(ob.StreamSetting.XHTTPSettings.Extra, &doc); err != nil {
-		return "", false, owntraffic.Unsupported
-	}
-	rawDownload, ok := doc["downloadSettings"]
-	if !ok || strings.TrimSpace(string(rawDownload)) == "null" {
-		return "", false, nil
-	}
-	var download map[string]json.RawMessage
-	if err := json.Unmarshal(rawDownload, &download); err != nil {
-		return "", true, owntraffic.Unsupported
-	}
-	if tls, ok := download["tlsSettings"]; ok && strings.TrimSpace(string(tls)) != "null" {
-		var settings struct {
-			ECHConfigList string `json:"echConfigList"`
-		}
-		if json.Unmarshal(tls, &settings) == nil && echQueries(settings.ECHConfigList) {
-			return "", true, owntraffic.Unsupported
-		}
-	}
-	if rawAddr, ok := download["address"]; ok && strings.TrimSpace(string(rawAddr)) != "null" {
-		var addr string
-		if err := json.Unmarshal(rawAddr, &addr); err != nil {
-			return "", true, owntraffic.Unsupported
-		}
-		return strings.TrimSpace(addr), true, nil
-	}
-	return "", true, nil
+	_, _, host, hasDownload, err = parseXHTTPDownloadSettings(ob.StreamSetting.XHTTPSettings.Extra)
+	return host, hasDownload, err
 }
 
 func markManagedXHTTPExtra(extra json.RawMessage, downloadMarker string) (json.RawMessage, error) {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(extra, &doc); err != nil {
-		return nil, owntraffic.Unsupported
+	doc, download, _, hasDownload, err := parseXHTTPDownloadSettings(extra)
+	if err != nil {
+		return nil, err
 	}
-	rawDownload, ok := doc["downloadSettings"]
-	if !ok || strings.TrimSpace(string(rawDownload)) == "null" {
-		return extra, nil
-	}
-	var download map[string]json.RawMessage
-	if err := json.Unmarshal(rawDownload, &download); err != nil {
-		return nil, owntraffic.Unsupported
-	}
-	if tls, ok := download["tlsSettings"]; ok && strings.TrimSpace(string(tls)) != "null" {
-		var settings struct {
-			ECHConfigList string `json:"echConfigList"`
-		}
-		if json.Unmarshal(tls, &settings) == nil && echQueries(settings.ECHConfigList) {
-			return nil, owntraffic.Unsupported
-		}
-	}
-	if downloadMarker == "" {
+	if !hasDownload || downloadMarker == "" {
 		return extra, nil
 	}
 	sockopt := map[string]json.RawMessage{}
@@ -108,7 +95,7 @@ func markManagedXHTTPExtra(extra json.RawMessage, downloadMarker string) (json.R
 	return json.Marshal(doc)
 }
 
-func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker string, downloadMarker ...string) error {
+func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMarker string) error {
 	if ob.StreamSetting == nil {
 		ob.StreamSetting = &xrayConf.StreamConfig{}
 	}
@@ -131,11 +118,7 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker string, dow
 				return owntraffic.Unsupported
 			}
 			if len(stream.XHTTPSettings.Extra) != 0 {
-				dlMarker := ""
-				if len(downloadMarker) > 0 {
-					dlMarker = downloadMarker[0]
-				}
-				extra, err := markManagedXHTTPExtra(stream.XHTTPSettings.Extra, dlMarker)
+				extra, err := markManagedXHTTPExtra(stream.XHTTPSettings.Extra, downloadMarker)
 				if err != nil {
 					return err
 				}

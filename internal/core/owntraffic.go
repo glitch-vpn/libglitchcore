@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
@@ -24,7 +23,6 @@ const (
 	ownTrafficOption                 = "ownTraffic"
 	ownTrafficInvalidationType       = "own_traffic_invalidated"
 	ownTrafficEventSubscription byte = 1
-	ownTrafficSetupBudget            = 15 * time.Second
 )
 
 type ownTrafficBroker struct {
@@ -306,7 +304,7 @@ func (b *ownTrafficBroker) open(ctx context.Context, p owntraffic.Policy) ownTra
 		b.mu.Unlock()
 	}()
 
-	ctx, cancel := context.WithTimeout(ctx, ownTrafficSetupBudget)
+	ctx, cancel := context.WithTimeout(ctx, owntraffic.SetupBudget)
 	defer cancel()
 	path, err := backend.Open(ctx, session, p)
 	if err != nil {
