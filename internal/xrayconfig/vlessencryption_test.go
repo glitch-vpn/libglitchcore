@@ -21,16 +21,12 @@ func vlessEncryptionValue(t *testing.T) string {
 func vlessUserEncryption(t *testing.T, res *BuildResult) string {
 	t.Helper()
 	var settings struct {
-		Vnext []struct {
-			Users []struct {
-				Encryption string `json:"encryption"`
-			} `json:"users"`
-		} `json:"vnext"`
+		Encryption string `json:"encryption"`
 	}
 	if err := json.Unmarshal(*res.Config.OutboundConfigs[0].Settings, &settings); err != nil {
 		t.Fatal(err)
 	}
-	return settings.Vnext[0].Users[0].Encryption
+	return settings.Encryption
 }
 
 func TestVLESSEncryption_LinkValueReachesTheOutbound(t *testing.T) {

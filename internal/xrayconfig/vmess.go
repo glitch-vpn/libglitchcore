@@ -50,14 +50,12 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		gap = streamGap
 	}
 
-	user, _ := json.Marshal(map[string]string{"id": l.ID, "security": cipher})
 	addrForDial := resolve(l.Host)
 	settings, _ := json.Marshal(&xrayConf.VMessOutboundConfig{
-		Receivers: []*xrayConf.VMessOutboundTarget{{
-			Address: &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
-			Port:    uint16(l.Port),
-			Users:   []json.RawMessage{user},
-		}},
+		Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
+		Port:     uint16(l.Port),
+		ID:       l.ID,
+		Security: cipher,
 	})
 	settingsRaw := json.RawMessage(settings)
 	ob := &xrayConf.OutboundDetourConfig{

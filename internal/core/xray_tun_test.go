@@ -155,7 +155,7 @@ func startTunInstance(t *testing.T, prof routing.Profile, dns dnsconfig.Config, 
 	if socksPort > 0 {
 		for i := range res.Config.OutboundConfigs {
 			if res.Config.OutboundConfigs[i].Tag == res.RouteTarget {
-				settings := json.RawMessage(`{"servers":[{"address":"127.0.0.1","port":` + strconv.Itoa(socksPort) + `}]}`)
+				settings := json.RawMessage(`{"address":"127.0.0.1","port":` + strconv.Itoa(socksPort) + `}`)
 				res.Config.OutboundConfigs[i] = xrayConf.OutboundDetourConfig{Protocol: "socks", Tag: res.RouteTarget, Settings: &settings}
 			}
 		}

@@ -273,15 +273,6 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	if err != nil {
 		return nil, "", "", err
 	}
-	vlessUser := map[string]string{
-		"id":         userID,
-		"encryption": encryption,
-	}
-	if flow := strings.TrimSpace(q.Get("flow")); flow != "" {
-		vlessUser["flow"] = flow
-	}
-	userJSON, _ := json.Marshal(vlessUser)
-
 	addrForDial := resolve(host)
 	if err := requireTransportSecurity("vless", addrForDial, stream.Security != "" || encryption != vlessencryption.None); err != nil {
 		return nil, "", "", err
@@ -289,12 +280,13 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	if gap != nil {
 		return nil, "", "", fmt.Errorf("vless: %w", gap)
 	}
-	vnext := &xrayConf.VLessOutboundVnext{
-		Address: &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
-		Port:    port,
-		Users:   []json.RawMessage{json.RawMessage(userJSON)},
+	vlessSettings := &xrayConf.VLessOutboundConfig{
+		Address:    &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
+		Port:       port,
+		Id:         userID,
+		Flow:       strings.TrimSpace(q.Get("flow")),
+		Encryption: encryption,
 	}
-	vlessSettings := &xrayConf.VLessOutboundConfig{Vnext: []*xrayConf.VLessOutboundVnext{vnext}}
 	settingsBytes, _ := json.Marshal(vlessSettings)
 	settingsRaw := json.RawMessage(settingsBytes)
 
@@ -555,13 +547,10 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 	}
 	addrForDial := resolve(host)
 
-	// Flow removed in xray-core for Trojan - leave unset.
 	trojanSettings := &xrayConf.TrojanClientConfig{
-		Servers: []*xrayConf.TrojanServerTarget{{
-			Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
-			Port:     port,
-			Password: password,
-		}},
+		Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
+		Port:     port,
+		Password: password,
 	}
 	settingsBytes, _ := json.Marshal(trojanSettings)
 	settingsRaw := json.RawMessage(settingsBytes)
@@ -631,14 +620,13 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 		return nil, "", "", err
 	}
 
-	server := &xrayConf.ShadowsocksServerTarget{
+	ssSettings := &xrayConf.ShadowsocksClientConfig{
 		Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(host)},
 		Port:     port,
 		Cipher:   method,
 		Password: password,
 	}
 
-	ssSettings := &xrayConf.ShadowsocksClientConfig{Servers: []*xrayConf.ShadowsocksServerTarget{server}}
 	settingsBytes, _ := json.Marshal(ssSettings)
 	settingsRaw := json.RawMessage(settingsBytes)
 

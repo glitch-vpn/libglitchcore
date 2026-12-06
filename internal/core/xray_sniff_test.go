@@ -108,7 +108,7 @@ func startSniffInstanceDNS(t *testing.T, prof routing.Profile, socksPort int, dn
 	}
 	for i := range res.Config.OutboundConfigs {
 		if res.Config.OutboundConfigs[i].Tag == res.RouteTarget {
-			settings := json.RawMessage(fmt.Sprintf(`{"servers":[{"address":"127.0.0.1","port":%d}]}`, socksPort))
+			settings := json.RawMessage(fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, socksPort))
 			res.Config.OutboundConfigs[i] = xrayConf.OutboundDetourConfig{Protocol: "socks", Tag: res.RouteTarget, Settings: &settings}
 		}
 	}
