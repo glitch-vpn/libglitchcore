@@ -127,6 +127,12 @@ func MeasurePings(cRequestJSON *C.char) *C.char {
 	return C.CString(string(data))
 }
 
+//export CheckLinks
+func CheckLinks(cRequestJSON *C.char) *C.char {
+	// Caller frees via FreeStatusMessage.
+	return C.CString(core.CheckLinks([]byte(C.GoString(cRequestJSON))))
+}
+
 // OpenLinkRelay and CloseLinkRelay run in the calling process, as MeasurePings
 // does: a relay is no session, so the Windows service has no command for it.
 //

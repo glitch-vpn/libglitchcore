@@ -2,6 +2,7 @@
 
 * [Home](Home)
 * [Getting Started](Getting-Started)
+* [Check Links](Check-Links)
 * [Engine Compositions](Engine-Compositions)
 * [Bottlenecks](Bottlenecks)
 * [Benchmarks](Benchmarks)

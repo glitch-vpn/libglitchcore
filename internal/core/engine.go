@@ -391,7 +391,7 @@ func coreCapabilities() string {
 	}
 	sort.Strings(ids)
 
-	features := []string{"serverEvent", "ipEvent", "routeTargets", "linkRelay"}
+	features := []string{"serverEvent", "ipEvent", "routeTargets", "linkRelay", "linkCheck"}
 	if ownTrafficEnabled() {
 		features = append(features, "ownTrafficV1")
 	}

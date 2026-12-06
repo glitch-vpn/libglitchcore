@@ -1,7 +1,7 @@
 package core
 
-func runFFICall(fn func() int32) int32 {
-	inFFICall.Store(true)
-	defer inFFICall.Store(false)
+func runFFICall[T any](fn func() T) T {
+	inFFICall.Add(1)
+	defer inFFICall.Add(-1)
 	return fn()
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkcheck"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
 
@@ -56,6 +57,10 @@ func VersionsJSON() string {
 }
 
 func Capabilities() string { return coreCapabilities() }
+
+func CheckLinks(request []byte) string {
+	return runFFICall(func() string { return linkcheck.JSON(request) })
+}
 
 func SetStatusSink(fn func(code int32, message string)) {
 	setStatusSink(fn)

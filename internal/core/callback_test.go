@@ -154,10 +154,11 @@ func TestEmitStatus_DeferredDuringFFICall(t *testing.T) {
 	})
 	defer setStatusSink(nil)
 
-	inFFICall.Store(true)
-	defer inFFICall.Store(false)
-
-	ctl.emitStatus(EngineConnected, "deferred")
+	runFFICall(func() bool {
+		runFFICall(func() bool { return true })
+		ctl.emitStatus(EngineConnected, "deferred")
+		return true
+	})
 
 	if c := callCount.Load(); c != 0 {
 		t.Fatalf("callback fired synchronously during inFFICall, count = %d", c)

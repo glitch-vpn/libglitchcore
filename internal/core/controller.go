@@ -25,7 +25,7 @@ var statusCallbackRegistered atomic.Bool
 
 // inFFICall: while an FFI export runs, callbacks must be deferred (deferredStatus),
 // never invoked synchronously - re-entry from a leaf FFI call.
-var inFFICall atomic.Bool
+var inFFICall atomic.Int64
 
 const (
 	defaultTunMTU           = 1420
@@ -171,7 +171,7 @@ func (x *CoreController) emitStatus(code int32, message string) {
 	if callback == nil {
 		return
 	}
-	if deferredStatus.offer(statusEvent{callback, code, message}, inFFICall.Load() || code == OwnTrafficEvent) {
+	if deferredStatus.offer(statusEvent{callback, code, message}, inFFICall.Load() != 0 || code == OwnTrafficEvent) {
 		return
 	}
 	callback(code, message)
