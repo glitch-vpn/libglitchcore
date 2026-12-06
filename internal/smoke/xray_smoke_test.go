@@ -43,8 +43,32 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
+// Install xray's global dialer before test goroutines can use it.
 func init() {
-	xraydialer.EnableManagedSockets()
+	lifetime, cancel := context.WithCancel(context.Background())
+	cancel()
+	xraydialer.EnableManagedSockets(lifetime)
+}
+
+func TestSmoke_ManagedSocketsDisabledByDefault(t *testing.T) {
+	check := func() {
+		t.Helper()
+		ctx, finish := xraydialer.TrackFlow(t.Context())
+		defer finish()
+		if ctx != t.Context() {
+			t.Fatal("managed sockets were active outside their test")
+		}
+	}
+	check()
+	t.Run("managed scope", func(t *testing.T) {
+		xraydialer.EnableManagedSockets(t.Context())
+		ctx, finish := xraydialer.TrackFlow(t.Context())
+		defer finish()
+		if ctx == t.Context() {
+			t.Fatal("managed sockets did not activate")
+		}
+	})
+	check()
 }
 
 func assertManagedXrayExit(t *testing.T, link string, port int, wantErr error) {
@@ -200,6 +224,7 @@ func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) in
 }
 
 func TestSmoke_XrayManagedServerSockets(t *testing.T) {
+	xraydialer.EnableManagedSockets(t.Context())
 	t.Run("vless", func(t *testing.T) {
 		decryption, encryption := vlessEncryptionPair(t, false, "native", "600s", "0rtt")
 		port := startVlessServerTo(t, decryption, "")

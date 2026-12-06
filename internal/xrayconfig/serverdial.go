@@ -31,41 +31,32 @@ func (res *BuildResult) recordServerDial(ob *xrayConf.OutboundDetourConfig, link
 	}
 }
 
-func parseXHTTPDownloadSettings(extra json.RawMessage) (doc, download map[string]json.RawMessage, host string, hasDownload bool, err error) {
+type xhttpDownloadStream struct {
+	xhttpDownloadEndpoint
+	FinalMask *xrayConf.FinalMask `json:"finalmask"`
+}
+
+func parseXHTTPDownloadSettings(extra json.RawMessage) (doc, download map[string]json.RawMessage, stream *xhttpDownloadStream, err error) {
 	if err := json.Unmarshal(extra, &doc); err != nil || hasFoldedKey(doc, "downloadSettings") {
-		return nil, nil, "", false, owntraffic.Unsupported
+		return nil, nil, nil, owntraffic.Unsupported
 	}
 	rawDownload, ok := doc["downloadSettings"]
 	if !ok || strings.TrimSpace(string(rawDownload)) == "null" {
-		return doc, nil, "", false, nil
+		return doc, nil, nil, nil
 	}
 	if err := json.Unmarshal(rawDownload, &download); err != nil ||
 		hasFoldedKey(download, "address", "port", "method", "network", "finalmask", "tlsSettings", "sockopt") {
-		return nil, nil, "", true, owntraffic.Unsupported
+		return nil, nil, nil, owntraffic.Unsupported
 	}
-	var stream struct {
-		Address   string              `json:"address"`
-		Port      uint16              `json:"port"`
-		Method    *string             `json:"method"`
-		Network   string              `json:"network"`
-		FinalMask *xrayConf.FinalMask `json:"finalmask"`
+	var address string
+	if json.Unmarshal(download["address"], &address) != nil || strings.HasPrefix(strings.TrimSpace(address), "env:") {
+		return nil, nil, nil, owntraffic.Unsupported
 	}
 	// Match the keys that survive when the marked download is marshaled again.
 	canonical, _ := json.Marshal(download)
-	if json.Unmarshal(canonical, &stream) != nil || stream.Port == 0 || hasTransportMask(stream.FinalMask) {
-		return nil, nil, "", true, owntraffic.Unsupported
-	}
-	if stream.Method != nil {
-		stream.Network = *stream.Method
-	}
-	switch strings.ToLower(stream.Network) {
-	case "xhttp", "splithttp":
-	default:
-		return nil, nil, "", true, owntraffic.Unsupported
-	}
-	host = strings.TrimSpace(stream.Address)
-	if host == "" || strings.HasPrefix(host, "env:") {
-		return nil, nil, "", true, owntraffic.Unsupported
+	var settings xhttpDownloadStream
+	if json.Unmarshal(canonical, &settings) != nil || settings.validate() != nil || hasTransportMask(settings.FinalMask) {
+		return nil, nil, nil, owntraffic.Unsupported
 	}
 	if tls, ok := download["tlsSettings"]; ok && strings.TrimSpace(string(tls)) != "null" {
 		var fields map[string]json.RawMessage
@@ -74,10 +65,10 @@ func parseXHTTPDownloadSettings(extra json.RawMessage) (doc, download map[string
 		}
 		if json.Unmarshal(tls, &fields) != nil || hasFoldedKey(fields, "echConfigList") ||
 			json.Unmarshal(tls, &settings) != nil || echQueries(settings.ECHConfigList) {
-			return nil, nil, "", true, owntraffic.Unsupported
+			return nil, nil, nil, owntraffic.Unsupported
 		}
 	}
-	return doc, download, host, true, nil
+	return doc, download, &settings, nil
 }
 
 // Some xray masks open their own sockets.
@@ -97,23 +88,26 @@ func hasFoldedKey(fields map[string]json.RawMessage, names ...string) bool {
 	return false
 }
 
-func XHTTPDownloadHost(ob *xrayConf.OutboundDetourConfig) (host string, hasDownload bool, err error) {
+func XHTTPDownloadDial(ob *xrayConf.OutboundDetourConfig) (string, *xrayConf.FinalMask, error) {
 	if ob.StreamSetting == nil || ob.StreamSetting.Network == nil || string(*ob.StreamSetting.Network) != "xhttp" {
-		return "", false, nil
+		return "", nil, nil
 	}
 	if ob.StreamSetting.XHTTPSettings == nil || len(ob.StreamSetting.XHTTPSettings.Extra) == 0 {
-		return "", false, nil
+		return "", nil, nil
 	}
-	_, _, host, hasDownload, err = parseXHTTPDownloadSettings(ob.StreamSetting.XHTTPSettings.Extra)
-	return host, hasDownload, err
+	_, _, stream, err := parseXHTTPDownloadSettings(ob.StreamSetting.XHTTPSettings.Extra)
+	if err != nil || stream == nil {
+		return "", nil, err
+	}
+	return stream.Address.String(), stream.FinalMask, nil
 }
 
 func markManagedXHTTPExtra(extra json.RawMessage, downloadMarker string) (json.RawMessage, error) {
-	doc, download, _, hasDownload, err := parseXHTTPDownloadSettings(extra)
+	doc, download, stream, err := parseXHTTPDownloadSettings(extra)
 	if err != nil {
 		return nil, err
 	}
-	if !hasDownload {
+	if stream == nil {
 		return extra, nil
 	}
 	sockopt := map[string]json.RawMessage{}

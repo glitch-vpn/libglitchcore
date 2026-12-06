@@ -33,7 +33,7 @@ const managedSocketPrefix = "glitch-own-traffic:"
 var (
 	managedSocketID       atomic.Uint64
 	managedSockets        sync.Map
-	managedSocketsEnabled atomic.Bool
+	managedSocketLifetime atomic.Pointer[context.Context]
 	flowTrackers          sync.Map
 )
 
@@ -41,10 +41,24 @@ var installManagedDialer = sync.OnceFunc(func() {
 	internet.UseAlternativeSystemDialer(&managedSystemDialer{})
 })
 
-// EnableManagedSockets must run before xray starts dialing.
-func EnableManagedSockets() {
+// EnableManagedSockets installs the dialer before xray starts dialing and enables
+// tracking for the supplied lifetime. An existing active lifetime takes precedence.
+func EnableManagedSockets(lifetime context.Context) {
 	installManagedDialer()
-	managedSocketsEnabled.Store(true)
+	for lifetime.Err() == nil {
+		active := managedSocketLifetime.Load()
+		if active != nil && (*active).Err() == nil {
+			return
+		}
+		if managedSocketLifetime.CompareAndSwap(active, &lifetime) {
+			return
+		}
+	}
+}
+
+func managedSocketsEnabled() bool {
+	active := managedSocketLifetime.Load()
+	return active != nil && (*active).Err() == nil
 }
 
 type managedSystemDialer struct{ internet.DefaultSystemDialer }
@@ -75,15 +89,15 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 }
 
 // The marker survives transport-owned redials that discard the caller's context.
-func registerManagedSocket(dial owntraffic.Dial, quic bool) (string, func()) {
+func registerManagedSocket(dial owntraffic.Dial, policy socketPolicy) (string, func()) {
 	key := managedSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
 	ctx, cancel := context.WithCancel(context.Background())
 	socket := &managedSocket{
 		dial:   dial,
-		quic:   quic,
+		policy: policy,
 		ctx:    ctx,
 		cancel: cancel,
-		conns:  make(map[weak.Pointer[socketConn]]struct{}),
+		conns:  make(map[weak.Pointer[socketConn]]func() error),
 	}
 	managedSockets.Store(key, socket)
 	return key, func() {
@@ -94,11 +108,11 @@ func registerManagedSocket(dial owntraffic.Dial, quic bool) (string, func()) {
 
 type managedSocket struct {
 	dial   owntraffic.Dial
-	quic   bool
+	policy socketPolicy
 	ctx    context.Context
 	cancel context.CancelFunc
 	mu     sync.Mutex
-	conns  map[weak.Pointer[socketConn]]struct{}
+	conns  map[weak.Pointer[socketConn]]func() error
 }
 
 func flowTrackerFor(ctx context.Context) *managedError {
@@ -113,15 +127,44 @@ func flowTrackerFor(ctx context.Context) *managedError {
 	return nil
 }
 
+// Dial callbacks can read xray's full context during the dial. A lazy chain hop
+// can outlive the callback and only needs the flow ID and recursion data.
+type managedDialContext struct {
+	context.Context
+	caller atomic.Pointer[context.Context]
+}
+
+func (c *managedDialContext) Value(key any) any {
+	if value := c.Context.Value(key); value != nil {
+		return value
+	}
+	if caller := c.caller.Load(); caller != nil {
+		return (*caller).Value(key)
+	}
+	return nil
+}
+
 func (s *managedSocket) connect(caller context.Context, network, addr string) (*socketConn, error) {
 	if s.ctx.Err() != nil {
 		return nil, owntraffic.Stale
 	}
 	setupDeadline := time.Now().Add(owntraffic.SetupBudget)
-	ctx, cancel := context.WithCancel(context.WithoutCancel(caller))
+	ctx, cancel := context.WithCancel(context.Background())
+	if id := xrayCtx.IDFromContext(caller); id != 0 {
+		ctx = xrayCtx.ContextWithID(ctx, id)
+	}
+	if guard := RecursionGuard(caller); guard != nil {
+		ctx = WithRecursionGuard(ctx, guard)
+	}
+	if observe := outboundDialObserverFor(caller); observe != nil {
+		ctx = WithOutboundDialObserver(ctx, observe)
+	}
+	dialCtx := &managedDialContext{Context: ctx}
+	dialCtx.caller.Store(&caller)
 	stop := context.AfterFunc(s.ctx, cancel)
 	stopCaller := context.AfterFunc(caller, cancel)
-	raw, err := s.dial(ctx, network, addr)
+	raw, err := s.dial(dialCtx, network, addr)
+	dialCtx.caller.Store(nil)
 	stop()
 	stopCaller()
 
@@ -143,14 +186,20 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 
 	conn := &socketConn{Conn: raw}
 	ref := weak.Make(conn)
-	var setup *time.Timer
-	// The cleanup and timer must be able to close the carrier without retaining conn.
+	var cleanup runtime.Cleanup
+	var stopWatch func()
 	conn.close = sync.OnceValue(func() error {
 		s.mu.Lock()
-		if setup != nil {
-			setup.Stop()
-		}
+		stop := stopWatch
+		handle := cleanup
 		s.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		if wrapper := ref.Value(); wrapper != nil {
+			handle.Stop()
+			runtime.KeepAlive(wrapper)
+		}
 		cancel()
 		err := raw.Close()
 		s.mu.Lock()
@@ -158,14 +207,16 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 		s.mu.Unlock()
 		return err
 	})
-	runtime.AddCleanup(conn, func(closeSocket func() error) { _ = closeSocket() }, conn.close)
-	// QUIC setup requires a reply. An ordinary UDP relay can send indefinitely without one.
-	if network == "tcp" || s.quic {
+	cleanup = runtime.AddCleanup(conn, func(closeSocket func() error) { _ = closeSocket() }, conn.close)
+	if network == "tcp" && s.policy.tcpSetup || network == "udp" && s.policy.quicIdle > 0 {
 		closeSocket := conn.close
-		setup = time.AfterFunc(time.Until(setupDeadline), func() { _ = closeSocket() })
-		conn.setup = setup
+		idle := time.Duration(0)
+		if network == "udp" {
+			idle = s.policy.quicIdle
+		}
+		conn.received, stopWatch = watchSocketReceive(setupDeadline, idle, func() { _ = closeSocket() })
 	}
-	s.conns[ref] = struct{}{}
+	s.conns[ref] = conn.close
 	s.mu.Unlock()
 	return conn, nil
 }
@@ -176,24 +227,22 @@ func (s *managedSocket) close() {
 	conns := s.conns
 	s.conns = nil
 	s.mu.Unlock()
-	for ref := range conns {
-		if conn := ref.Value(); conn != nil {
-			conn.Close()
-		}
+	for _, closeSocket := range conns {
+		_ = closeSocket()
 	}
 }
 
 type socketConn struct {
 	net.Conn
-	close func() error
-	setup *time.Timer
+	close    func() error
+	received func()
 }
 
 func (c *socketConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	// A TCP FIN also establishes that the peer responded.
-	if c.setup != nil && (n > 0 || errors.Is(err, io.EOF)) {
-		c.setup.Stop()
+	// A FIN also establishes that the TCP peer responded.
+	if c.received != nil && (n > 0 || errors.Is(err, io.EOF)) {
+		c.received()
 	}
 	c.closeOnError(err)
 	return n, err
@@ -249,16 +298,116 @@ func udpAddrOf(addr net.Addr, fallback string) *net.UDPAddr {
 func (c *managedPacketConn) LocalAddr() net.Addr { return c.local }
 
 func (c *managedPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	n, err := c.socketConn.Read(p)
-	return n, c.remote, err
+	for {
+		n, err := c.Conn.Read(p)
+		if err != nil && isDatagramReadError(err) {
+			continue
+		}
+		if n > 0 && c.received != nil {
+			c.received()
+		}
+		return n, c.remote, err
+	}
 }
 
 func (c *managedPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
-	return c.socketConn.Write(p)
+	n, err := c.Conn.Write(p)
+	runtime.KeepAlive(c)
+	return n, err
+}
+
+func isDatagramReadError(err error) bool {
+	for _, ignored := range datagramReadErrors {
+		if errors.Is(err, ignored) {
+			return true
+		}
+	}
+	return false
+}
+
+type socketPolicy struct {
+	tcpSetup bool
+	quicIdle time.Duration
+}
+
+func outboundSocketPolicy(ob *xrayConf.OutboundDetourConfig) socketPolicy {
+	policy := socketPolicy{tcpSetup: ob.Protocol == "http" || ob.Protocol == "socks"}
+	stream := ob.StreamSetting
+	if stream == nil {
+		return policy
+	}
+	policy.tcpSetup = policy.tcpSetup || stream.Security == "tls" || stream.Security == "reality"
+	if stream.Network != nil {
+		switch *stream.Network {
+		case "websocket", "httpupgrade", "grpc":
+			policy.tcpSetup = true
+		case "xhttp":
+			policy.tcpSetup = true
+			policy.quicIdle = xhttpQUICIdle(stream.FinalMask)
+		}
+	}
+	return policy
+}
+
+func xhttpQUICIdle(mask *xrayConf.FinalMask) time.Duration {
+	// The pinned quic-go Chrome profile overrides MaxIdleTimeout.
+	if mask == nil || mask.QuicParams == nil || !mask.QuicParams.DisableChromeParrot {
+		return 30 * time.Second
+	}
+	if mask.QuicParams.MaxIdleTimeout > 0 {
+		return time.Duration(mask.QuicParams.MaxIdleTimeout) * time.Second
+	}
+	return xrayNet.ConnIdleTimeout
+}
+
+// The QUIC timer checks the latest receive deadline when it fires, so a packet
+// only updates a timestamp. TCP has no receive timeout after the first reply.
+func watchSocketReceive(deadline time.Time, idle time.Duration, closeSocket func()) (received, stop func()) {
+	if idle == 0 {
+		timer := time.AfterFunc(time.Until(deadline), closeSocket)
+		stop := sync.OnceFunc(func() { timer.Stop() })
+		return stop, stop
+	}
+	var mu sync.Mutex
+	var timer *time.Timer
+	heard := false
+	mu.Lock()
+	timer = time.AfterFunc(time.Until(deadline), func() {
+		mu.Lock()
+		if deadline.IsZero() {
+			mu.Unlock()
+			return
+		}
+		if wait := time.Until(deadline); wait > 0 {
+			timer.Reset(wait)
+			mu.Unlock()
+			return
+		}
+		deadline = time.Time{}
+		mu.Unlock()
+		closeSocket()
+	})
+	mu.Unlock()
+	return func() {
+			mu.Lock()
+			if !deadline.IsZero() {
+				deadline = time.Now().Add(idle)
+				if !heard {
+					heard = true
+					timer.Reset(idle)
+				}
+			}
+			mu.Unlock()
+		}, func() {
+			mu.Lock()
+			deadline = time.Time{}
+			timer.Stop()
+			mu.Unlock()
+		}
 }
 
 func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.ServerDialTarget) owntraffic.Dial) (func(), map[string]error, error) {
-	if !managedSocketsEnabled.Load() {
+	if !managedSocketsEnabled() {
 		return nil, nil, owntraffic.Unsupported
 	}
 	var releases []func()
@@ -276,7 +425,7 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 		failures[ob.Tag] = reason
 		failMarker, failDrop := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 			return nil, reason
-		}, false)
+		}, socketPolicy{})
 		releases = append(releases, failDrop)
 		xrayconfig.DisableManagedOutbound(ob, failMarker)
 	}
@@ -286,7 +435,7 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 		if !ok {
 			continue
 		}
-		dlHost, hasDownload, dlErr := xrayconfig.XHTTPDownloadHost(ob)
+		dlHost, dlMask, dlErr := xrayconfig.XHTTPDownloadDial(ob)
 		if dlErr != nil {
 			disable(ob, dlErr)
 			continue
@@ -322,20 +471,17 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 				return baseDial(ctx, network, addr)
 			}
 		}
-		stream := ob.StreamSetting
-		xhttp := stream != nil && stream.Network != nil && string(*stream.Network) == "xhttp"
-		marker, drop := registerManagedSocket(dial, xhttp)
+		marker, drop := registerManagedSocket(dial, outboundSocketPolicy(ob))
 		var dlMarker string
 		var dlDrop func()
-		if hasDownload {
+		if dlHost != "" {
 			dlTarget := target
-			if dlHost != "" {
-				dlTarget.Host = dlHost
-				if !owntraffic.SameHost(dlHost, target.Host) {
-					dlTarget.Link = ""
-				}
+			dlTarget.Host = dlHost
+			if !owntraffic.SameHost(dlHost, target.Host) {
+				dlTarget.Link = ""
 			}
-			dlMarker, dlDrop = registerManagedSocket(bind(dlTarget), true)
+			dlPolicy := socketPolicy{tcpSetup: true, quicIdle: xhttpQUICIdle(dlMask)}
+			dlMarker, dlDrop = registerManagedSocket(bind(dlTarget), dlPolicy)
 		}
 		if err := xrayconfig.MarkManagedServerDial(ob, marker, dlMarker); err != nil {
 			drop()
@@ -523,7 +669,7 @@ func outboundDialObserverFor(ctx context.Context) func(*xrayCore.Instance, strin
 }
 
 func NotifyOutboundDial(ctx context.Context, inst *xrayCore.Instance, tag string) {
-	if !managedSocketsEnabled.Load() || inst == nil || tag == "" {
+	if !managedSocketsEnabled() || inst == nil || tag == "" {
 		return
 	}
 	if fn := outboundDialObserverFor(ctx); fn != nil {
@@ -532,7 +678,7 @@ func NotifyOutboundDial(ctx context.Context, inst *xrayCore.Instance, tag string
 }
 
 func TrackFlow(ctx context.Context) (context.Context, func()) {
-	if !managedSocketsEnabled.Load() {
+	if !managedSocketsEnabled() {
 		return ctx, func() {}
 	}
 	if _, ok := ctx.Value(managedErrorKey{}).(*managedError); ok {

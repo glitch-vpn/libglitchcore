@@ -2,4 +2,6 @@
 
 package core
 
-func enableXrayManagedSocketsForIntegrationTest() {}
+import "context"
+
+func enableXrayManagedSocketsForIntegrationTest(context.Context) {}

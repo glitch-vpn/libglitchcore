@@ -46,7 +46,7 @@ func (xrayEngine) Traffic(x *CoreController) (uint64, uint64, bool) {
 
 func init() {
 	if ownTrafficV1Enabled {
-		xraydialer.EnableManagedSockets()
+		xraydialer.EnableManagedSockets(context.Background())
 	}
 	registerEngine(xrayEngine{})
 	registerEngineVersion("xray_core", func() string { return builtXrayCoreVersion })
@@ -153,8 +153,6 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		return err
 	}
 
-	var cfg xrayConf.Config
-
 	log.Printf("[Xray] Parsing link(s)")
 	links := splitLinks(rawconfig)
 	routing := o.routing
@@ -174,8 +172,17 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	if err != nil {
 		return fmt.Errorf("[Xray] Link parse error: %w", err)
 	}
+	o.routing = routing
+	return x.startXrayConfig(res, links, tun, dnsServer, logLevel, o, mark)
+}
+
+// startXrayConfig takes a built profile while coreMutex is held.
+func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) error {
+	routing := o.routing
+
 	var managed *xrayManagedSession
 	if o.managedServerDNS {
+		var err error
 		managed, err = bindXrayManagedSession(res, appTraffic.route)
 		if err != nil {
 			return err
@@ -186,7 +193,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 			}
 		}()
 	}
-	cfg = *res.Config
+	cfg := *res.Config
 
 	if len(cfg.OutboundConfigs) == 0 {
 		return fmt.Errorf("[Xray] No outbound built from link")
@@ -234,6 +241,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		if berr != nil {
 			return fmt.Errorf("[Xray] Config build failed: %w", berr)
 		}
+		var err error
 		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}

@@ -113,7 +113,7 @@ func TestManagedSocketReleaseCancelsPendingDialsAndClosesCarriers(t *testing.T) 
 		default:
 			return nil, owntraffic.AddressRejected
 		}
-	}, false)
+	}, socketPolicy{})
 	defer release()
 	opts := &internet.SocketConfig{Interface: marker}
 	dial := func(port xrayNet.Port) (net.Conn, error) {
@@ -165,7 +165,7 @@ func TestManagedSocketClosesOnResetAfterFlowCancels(t *testing.T) {
 	socket := &countingCloseConn{Conn: client, onClose: func() { close(closed) }}
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return socket, nil
-	}, true)
+	}, socketPolicy{tcpSetup: true, quicIdle: 30 * time.Second})
 	defer release()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -206,7 +206,7 @@ func TestManagedSocketSurvivesDeadlinesAndPeerHalfClose(t *testing.T) {
 	client, peer := managedTCPPair(t)
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return client, nil
-	}, false)
+	}, socketPolicy{tcpSetup: true})
 	defer release()
 	dest := xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443)
 	conn, err := (&managedSystemDialer{}).Dial(t.Context(), nil, dest, &internet.SocketConfig{Interface: marker})
@@ -266,7 +266,7 @@ func TestManagedSocketDroppedAfterBadCertificateClosesOnGC(t *testing.T) {
 	closed := make(chan struct{})
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return &countingCloseConn{Conn: client, onClose: func() { close(closed) }}, nil
-	}, true)
+	}, socketPolicy{tcpSetup: true, quicIdle: 30 * time.Second})
 	defer release()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -304,7 +304,7 @@ func TestManagedTCPBlackholeClosesWithinSetupBudget(t *testing.T) {
 	client, _ := managedTCPPair(t)
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return client, nil
-	}, false)
+	}, socketPolicy{tcpSetup: true})
 	defer release()
 	dest := xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443)
 	conn, err := (&managedSystemDialer{}).Dial(t.Context(), nil, dest, &internet.SocketConfig{Interface: marker})
@@ -333,7 +333,7 @@ func TestManagedH3BlackholeStopsQUICTransportWithinSetupBudget(t *testing.T) {
 			return nil, err
 		}
 		return &countingCloseConn{Conn: raw, onClose: func() { close(closed) }}, nil
-	}, true)
+	}, socketPolicy{tcpSetup: true, quicIdle: 30 * time.Second})
 	defer release()
 	flow, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -491,7 +491,7 @@ func TestManagedSocketUnwrapsToRawTCPConnForVisionSplice(t *testing.T) {
 	wrapped := &attemptConn{Conn: wantTCP, release: func() {}}
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return wrapped, nil
-	}, false)
+	}, socketPolicy{})
 	defer release()
 	managed, err := (&managedSystemDialer{}).Dial(t.Context(), nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), &internet.SocketConfig{Interface: marker})
 	if err != nil {
@@ -532,9 +532,8 @@ func TestFlowTrackersDoNotOverwriteOrDeleteExistingEntry(t *testing.T) {
 		inner.finish()
 		t.Fatalf("RecursionGuard(idOnlyOuter) = %v, want outer", got)
 	}
-	EnableManagedSockets()
+	EnableManagedSockets(t.Context())
 	NotifyOutboundDial(idOnlyOuter, &xrayCore.Instance{}, "proxy")
-	managedSocketsEnabled.Store(false)
 	if notified.Load() != 1 {
 		inner.finish()
 		t.Fatalf("NotifyOutboundDial(idOnlyOuter) calls = %d, want 1", notified.Load())
@@ -574,8 +573,7 @@ func TestNotifyOutboundDialReturnsImmediatelyWhenManagedSocketsDisabled(t *testi
 		t.Fatalf("NotifyOutboundDial invoked observer %d times while managed sockets were disabled", calls.Load())
 	}
 
-	EnableManagedSockets()
-	t.Cleanup(func() { managedSocketsEnabled.Store(false) })
+	EnableManagedSockets(t.Context())
 	NotifyOutboundDial(ctx, inst, "proxy")
 	if calls.Load() != 1 {
 		t.Fatalf("NotifyOutboundDial calls while enabled = %d, want 1", calls.Load())
@@ -619,8 +617,9 @@ func TestEnableManagedSocketsToggleDoesNotRaceConcurrentDials(t *testing.T) {
 		}()
 	}
 	for range 50 {
-		EnableManagedSockets()
-		managedSocketsEnabled.Store(false)
+		lifetime, cancel := context.WithCancel(t.Context())
+		EnableManagedSockets(lifetime)
+		cancel()
 	}
 	close(stop)
 	wg.Wait()
@@ -718,7 +717,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, true)
+		}, socketPolicy{tcpSetup: true, quicIdle: 30 * time.Second})
 		defer release()
 
 		tr := &http2.Transport{
@@ -736,13 +735,11 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 		}
 		defer tr.CloseIdleConnections()
 
-		startFlow := func(name string) (chan error, chan *managedError) {
+		startFlow := func(name string) chan error {
 			errCh := make(chan error, 1)
-			trCh := make(chan *managedError, 1)
 			go func() {
 				ctx := context.WithValue(t.Context(), flowNameKey{}, name)
 				ctx, tracker := attachManagedError(ctx)
-				trCh <- tracker
 				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://entry.test/?flow="+name, nil)
 				resp, err := tr.RoundTrip(req)
 				if err != nil {
@@ -756,12 +753,12 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 				tracker.finish()
 				errCh <- rerr
 			}()
-			return errCh, trCh
+			return errCh
 		}
 
-		errA, _ := startFlow("A")
+		errA := startFlow("A")
 		time.Sleep(5 * time.Millisecond)
-		errB, _ := startFlow("B")
+		errB := startFlow("B")
 
 		// Wait for whichever flow is NOT the dialler to finish, then signal the dialler's reset.
 		var gotA, gotB error
@@ -828,7 +825,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, true)
+		}, socketPolicy{tcpSetup: true, quicIdle: 30 * time.Second})
 		defer release()
 
 		tr := &http2.Transport{
@@ -935,7 +932,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, true)
+		}, socketPolicy{tcpSetup: true, quicIdle: 30 * time.Second})
 		defer release()
 
 		tr := &http.Transport{
@@ -1031,7 +1028,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, true)
+		}, socketPolicy{tcpSetup: true, quicIdle: 30 * time.Second})
 		defer release()
 
 		tr := &http2.Transport{

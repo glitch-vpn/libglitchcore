@@ -143,7 +143,6 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 	managed := &xrayManagedSession{}
 	release, failures, err := xraydialer.BindManagedSockets(res, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
 		var order chainAddressOrder
-		var openConns atomic.Int32
 		var hopID string
 		if target.Via != "" {
 			hopID = fmt.Sprintf("chain:%d:%s", chainHopID.Add(1), target.Via)
@@ -167,13 +166,8 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 				}
 				ctx = context.WithValue(ctx, chainAddressOrderKey{}, &order)
 			}
-			ctx = context.WithValue(ctx, managedOutboundContextKey{}, managedOutboundContext{inst: inst, openConns: &openConns})
-			conn, err := r.dialXrayServer(ctx, target, network, addr, previous)
-			if err != nil {
-				return nil, err
-			}
-			openConns.Add(1)
-			return &xrayDialConn{Conn: conn, release: func() { openConns.Add(-1) }}, nil
+			ctx = context.WithValue(ctx, managedOutboundContextKey{}, inst)
+			return r.dialXrayServer(ctx, target, network, addr, previous)
 		}
 	})
 	if err != nil {
@@ -289,7 +283,7 @@ type resolvingGuard struct {
 func (g *resolvingGuard) addCancel(cancel context.CancelFunc) {
 	g.mu.Lock()
 	recursed := g.recursed.Load()
-	if !recursed {
+	if !recursed && !g.done.Load() {
 		g.cancels = append(g.cancels, cancel)
 	}
 	g.mu.Unlock()
@@ -299,8 +293,12 @@ func (g *resolvingGuard) addCancel(cancel context.CancelFunc) {
 }
 
 func (g *resolvingGuard) abort() {
-	g.recursed.Store(true)
 	g.mu.Lock()
+	if g.done.Load() {
+		g.mu.Unlock()
+		return
+	}
+	g.recursed.Store(true)
 	cancels := g.cancels
 	g.cancels = nil
 	g.mu.Unlock()
@@ -322,7 +320,7 @@ func withResolvingGuard(ctx context.Context, host string, guard *resolvingGuard)
 
 func selfRecursionGuard(ctx context.Context, host string) *resolvingGuard {
 	for node, _ := xraydialer.RecursionGuard(ctx).(*resolvingNode); node != nil; node = node.parent {
-		if owntraffic.SameHost(node.host, host) {
+		if !node.guard.done.Load() && owntraffic.SameHost(node.host, host) {
 			return node.guard
 		}
 	}
@@ -330,11 +328,6 @@ func selfRecursionGuard(ctx context.Context, host string) *resolvingGuard {
 }
 
 type managedOutboundContextKey struct{}
-
-type managedOutboundContext struct {
-	inst      *xrayCore.Instance
-	openConns *atomic.Int32
-}
 
 type activeOutboundGuardEntry struct {
 	session *owntraffic.Session
@@ -373,6 +366,9 @@ func unregisterActiveOutboundGuards(guard *resolvingGuard) {
 		return
 	}
 	guard.done.Store(true)
+	guard.mu.Lock()
+	guard.cancels = nil
+	guard.mu.Unlock()
 	activeOutboundGuardsMu.Lock()
 	activeOutboundGuards = slices.DeleteFunc(activeOutboundGuards, func(entry activeOutboundGuardEntry) bool {
 		return entry.guard == guard
@@ -463,11 +459,10 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 			guard.abort()
 			return nil, owntraffic.Unavailable
 		}
-		if obCtx, ok := ctx.Value(managedOutboundContextKey{}).(managedOutboundContext); ok && obCtx.openConns != nil && obCtx.openConns.Load() == 0 {
-			if guard := findActiveOutboundGuard(r.session, obCtx.inst, target.Tag, target.Host); guard != nil {
-				guard.abort()
-				return nil, owntraffic.Unavailable
-			}
+		inst, _ := ctx.Value(managedOutboundContextKey{}).(*xrayCore.Instance)
+		if guard := findActiveOutboundGuard(r.session, inst, target.Tag, target.Host); guard != nil {
+			guard.abort()
+			return nil, owntraffic.Unavailable
 		}
 		if r.session == nil {
 			return nil, owntraffic.Unsupported
