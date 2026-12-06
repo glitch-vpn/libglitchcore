@@ -42,10 +42,10 @@ func TestXrayManagedRawCarriersSurviveQuietTarget(t *testing.T) {
 	defer origin.Close()
 
 	vlessPort, ssPort := pickLoopbackPort(t), pickLoopbackPort(t)
-	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[
+	wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[
 		{"listen":"127.0.0.1","port":%d,"protocol":"vless","settings":{"clients":[{"id":%q}],"decryption":"none"}},
 		{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":%q,"network":"tcp,udp"}}],
-		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, vlessPort, id, ssPort, password)
+		"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, vlessPort, id, ssPort, password)
 	server, err := xrayCore.StartInstance("json", []byte(wire))
 	if err != nil {
 		t.Fatal(err)

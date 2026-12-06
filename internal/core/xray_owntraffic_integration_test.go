@@ -54,8 +54,8 @@ func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing
 
 	second := startLocalVMessServer(t, id, "")
 	first := startLocalVMessServer(t, id, fmt.Sprintf(`"outbounds":[
-			{"protocol":"blackhole"},
-			{"tag":"forward-hop","protocol":"freedom","settings":{"redirect":"127.0.0.1:%d","finalRules":[{"action":"allow"}]}}
+			{"protocol":"freedom","settings":{"firewall":[{"action":"block","delay":0,"logLevel":"none"}]}},
+			{"tag":"forward-hop","protocol":"freedom","settings":{"redirect":"127.0.0.1:%d","firewall":[{"action":"allow"}]}}
 		],
 		"routing":{"rules":[
 			{"type":"field","domain":["full:second.test"],"port":%q,"outboundTag":"forward-hop"},
@@ -172,7 +172,7 @@ func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
 	startSS := func(config string) int {
 		t.Helper()
 		port := pickLoopbackPort(t)
-		wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks",
+		wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks",
 			"settings":{"method":%q,"password":%q,"network":"tcp,udp"}}],%s}`, port, method, password, config)
 		inst, err := xrayCore.StartInstance("json", []byte(wire))
 		if err != nil {
@@ -182,10 +182,10 @@ func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
 		return port
 	}
 
-	second := startSS(`"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]`)
+	second := startSS(`"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]`)
 	first := startSS(fmt.Sprintf(`"outbounds":[
-			{"protocol":"blackhole"},
-			{"tag":"forward","protocol":"freedom","settings":{"redirect":"127.0.0.1:%d","finalRules":[{"action":"allow"}]}}
+			{"protocol":"freedom","settings":{"firewall":[{"action":"block","delay":0,"logLevel":"none"}]}},
+			{"tag":"forward","protocol":"freedom","settings":{"redirect":"127.0.0.1:%d","firewall":[{"action":"allow"}]}}
 		],
 		"routing":{"rules":[{"type":"field","ip":["3000::13/128"],"port":%q,"outboundTag":"forward"}]}`,
 		second, strconv.Itoa(second)))
@@ -543,9 +543,9 @@ func TestXrayManagedSocks5UDPRelaySurvivesQuietOneWayTraffic(t *testing.T) {
 	}()
 
 	socksPort := pickLoopbackPort(t)
-	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"socks",
+	wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"socks",
 		"settings":{"auth":"password","accounts":[{"user":"alice","pass":"secret"}],"udp":true,"ip":"127.0.0.1"}}],
-		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, socksPort)
+		"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, socksPort)
 	socksInst, err := xrayCore.StartInstance("json", []byte(wire))
 	if err != nil {
 		t.Fatal(err)
@@ -774,9 +774,9 @@ func TestXrayManagedFailedHandshakeClosesSockets(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			port := pickLoopbackPort(t)
-			wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+			wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 				"settings":{"clients":[{"id":%q}],"decryption":"none"},"streamSettings":%s}],
-				"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, port, id, tc.stream)
+				"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, port, id, tc.stream)
 			srv, err := xrayCore.StartInstance("json", []byte(wire))
 			if err != nil {
 				t.Fatal(err)
@@ -884,10 +884,10 @@ func TestXrayManagedXHTTPSharedH2SurvivesFirstFlowError(t *testing.T) {
 
 	// Backend VLESS+xhttp server over h2c on loopback.
 	backendPort := pickLoopbackPort(t)
-	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+	wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 		"settings":{"clients":[{"id":%q}],"decryption":"none"},
 		"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/xh","mode":"packet-up"}}}],
-		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, backendPort, id)
+		"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, backendPort, id)
 	srv, err := xrayCore.StartInstance("json", []byte(wire))
 	if err != nil {
 		t.Fatal(err)
@@ -1080,10 +1080,10 @@ func TestXrayManagedGRPCRedialAfterGOAWAYKeepsDrainingStreamsOpen(t *testing.T) 
 
 	// Backend VLESS+gRPC server over plaintext h2c on loopback.
 	backendPort := pickLoopbackPort(t)
-	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+	wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 		"settings":{"clients":[{"id":%q}],"decryption":"none"},
 		"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"svc"}}}],
-		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, backendPort, id)
+		"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, backendPort, id)
 	srv, err := xrayCore.StartInstance("json", []byte(wire))
 	if err != nil {
 		t.Fatal(err)
@@ -1264,10 +1264,10 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 	pin := hex.EncodeToString(sum[:])
 
 	port := pickLoopbackPort(t)
-	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+	wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 		"settings":{"clients":[{"id":%q}],"decryption":"none"},
 		"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/h3","mode":"packet-up","scMaxEachPostBytes":128},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
-		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, port, id, certPEM, keyPEM)
+		"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, port, id, certPEM, keyPEM)
 	srv, err := xrayCore.StartInstance("json", []byte(wire))
 	if err != nil {
 		t.Fatal(err)
@@ -1428,10 +1428,10 @@ func TestXrayManagedXHTTPDownloadHandshakeFailureReleasesSocket(t *testing.T) {
 				dlExtra = fmt.Sprintf(`{"downloadSettings":{"address":"dl.test","port":%d,"network":"xhttp","xhttpSettings":{"path":"/dl"},"security":"tls","tlsSettings":{"serverName":"dl.test","fingerprint":"chrome","alpn":["h2"],"pinnedPeerCertSha256":%q}}}`, dlPort, wrongPin)
 			} else {
 				dlPort = pickLoopbackPort(t)
-				wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+				wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 					"settings":{"clients":[{"id":%q}],"decryption":"none"},
 					"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/dl"},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
-					"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, dlPort, id, dlCertPEM, dlKeyPEM)
+					"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, dlPort, id, dlCertPEM, dlKeyPEM)
 				dlSrv, err := xrayCore.StartInstance("json", []byte(wire))
 				if err != nil {
 					t.Fatal(err)
@@ -1518,10 +1518,10 @@ func TestXrayManagedXHTTPDiallerLeavingEarlyPreservesConnForNextFlow(t *testing.
 			pin := hex.EncodeToString(sum[:])
 
 			port := pickLoopbackPort(t)
-			wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+			wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 				"settings":{"clients":[{"id":%q}],"decryption":"none"},
 				"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/xh","mode":"packet-up"},"security":"tls","tlsSettings":{"alpn":[%q],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
-				"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, port, id, alpn, certPEM, keyPEM)
+				"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, port, id, alpn, certPEM, keyPEM)
 			srv, err := xrayCore.StartInstance("json", []byte(wire))
 			if err != nil {
 				t.Fatal(err)

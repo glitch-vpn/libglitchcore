@@ -76,7 +76,7 @@ func startExitServer(t *testing.T, source string, hosts map[string]string) (port
 	t.Helper()
 	hostsJSON, _ := json.Marshal(hosts)
 	port, err := loopbackport.Retry(func(port int) error {
-		conf := fmt.Sprintf(`{"dns":{"hosts":%s,"servers":["udp://127.0.0.1:1"]},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp"}}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]},"streamSettings":{"sockopt":{"domainStrategy":"UseIP"}},"sendThrough":%q}]}`, hostsJSON, port, source)
+		conf := fmt.Sprintf(`{"dns":{"hosts":%s,"servers":["udp://127.0.0.1:1"]},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp"}}],"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]},"streamSettings":{"sockopt":{"domainStrategy":"UseIP"}},"sendThrough":%q}]}`, hostsJSON, port, source)
 		cmd := exec.Command(os.Args[0], "-test.run=^TestExitServerProcess$")
 		cmd.Env = append(os.Environ(), exitServerEnv+"="+conf)
 		output := &readyLine{ready: make(chan struct{})}

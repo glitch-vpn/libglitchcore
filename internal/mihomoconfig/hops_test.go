@@ -25,7 +25,7 @@ func startFirstHop(t *testing.T) string {
 	t.Helper()
 	var server *xrayCore.Instance
 	port, err := loopbackport.Retry(func(port int) error {
-		conf := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp"}}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]},"sendThrough":"127.0.0.3"}]}`, port)
+		conf := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp"}}],"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]},"sendThrough":"127.0.0.3"}]}`, port)
 		var startErr error
 		server, startErr = xrayCore.StartInstance("json", []byte(conf))
 		if startErr != nil && server != nil {

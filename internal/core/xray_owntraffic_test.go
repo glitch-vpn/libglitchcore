@@ -409,10 +409,10 @@ func pickLoopbackPort(t *testing.T) int {
 func startLocalVMessServer(t *testing.T, id, config string) int {
 	t.Helper()
 	if config == "" {
-		config = `"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]`
+		config = `"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]`
 	}
 	port := pickLoopbackPort(t)
-	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vmess",
+	wire := fmt.Sprintf(`{"log":{"logLevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vmess",
 		"settings":{"clients":[{"id":%q}]}}],%s}`, port, id, config)
 	inst, err := xrayCore.StartInstance("json", []byte(wire))
 	if err != nil {

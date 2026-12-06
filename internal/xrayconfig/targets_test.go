@@ -259,7 +259,7 @@ func startExitServer(t *testing.T, source string) (port int, stop func()) {
 	t.Helper()
 	var server *xrayCore.Instance
 	port, err := loopbackport.Retry(func(port int) error {
-		conf := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp"}}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]},"sendThrough":%q}]}`, port, source)
+		conf := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp"}}],"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]},"sendThrough":%q}]}`, port, source)
 		var startErr error
 		server, startErr = xrayCore.StartInstance("json", []byte(conf))
 		if startErr != nil && server != nil {

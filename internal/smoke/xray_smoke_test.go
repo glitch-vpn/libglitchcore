@@ -210,9 +210,9 @@ func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) in
 	t.Helper()
 	port := freePort(t)
 	cfg := fmt.Sprintf(`{
-		"log":{"loglevel":"none"},
+		"log":{"logLevel":"none"},
 		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s,"streamSettings":%s}],
-		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]
+		"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]
 	}`, port, protocol, settings, stream)
 	inst, err := xrayCore.StartInstance("json", []byte(cfg))
 	if err != nil {
@@ -497,14 +497,14 @@ func startVlessServerTo(t *testing.T, decryption, redirect string) int {
 	}
 	port := freePort(t)
 	cfg := fmt.Sprintf(`{
-		"log": {"loglevel": "warning"},
+		"log": {"logLevel": "warning"},
 		"inbounds": [{
 			"listen": "127.0.0.1",
 			"port": %d,
 			"protocol": "vless",
 			"settings": {"clients": [{"id": %q}], "decryption": %q}
 		}],
-		"outbounds": [{"protocol": "freedom", "settings": {"redirect": %q, "finalRules": [{"action": "allow"}]}}]
+		"outbounds": [{"protocol": "freedom", "settings": {"redirect": %q, "firewall": [{"action": "allow"}]}}]
 	}`, port, testUUID, decryption, redirect)
 	inst, err := xrayCore.StartInstance("json", []byte(cfg))
 	if err != nil {
@@ -524,7 +524,7 @@ func startVMessServer(t *testing.T, wsPath string) int {
 		stream = fmt.Sprintf(`{"network": "ws", "wsSettings": {"path": %q}}`, wsPath)
 	}
 	cfg := fmt.Sprintf(`{
-		"log": {"loglevel": "warning"},
+		"log": {"logLevel": "warning"},
 		"inbounds": [{
 			"listen": "127.0.0.1",
 			"port": %d,
@@ -532,7 +532,7 @@ func startVMessServer(t *testing.T, wsPath string) int {
 			"settings": {"clients": [{"id": %q}]},
 			"streamSettings": %s
 		}],
-		"outbounds": [{"protocol": "freedom", "settings": {"finalRules": [{"action": "allow"}]}}]
+		"outbounds": [{"protocol": "freedom", "settings": {"firewall": [{"action": "allow"}]}}]
 	}`, port, testUUID, stream)
 	inst, err := xrayCore.StartInstance("json", []byte(cfg))
 	if err != nil {

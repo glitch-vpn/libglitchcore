@@ -25,7 +25,7 @@ func startShadowsocksServer(t *testing.T) string {
 	t.Helper()
 	var server *xrayCore.Instance
 	port, err := loopbackport.Retry(func(port int) error {
-		conf := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp,udp"}}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, port)
+		conf := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"method":"chacha20-ietf-poly1305","password":"pw","network":"tcp,udp"}}],"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]}`, port)
 		var startErr error
 		server, startErr = xrayCore.StartInstance("json", []byte(conf))
 		if startErr != nil && server != nil {
