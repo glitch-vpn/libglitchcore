@@ -247,7 +247,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
-		if err := x.attachXrayManagedSession(managed, xrayUDPMuxBypassTags(res.OutboundTags, o)); err != nil {
+		if err := x.attachXrayManagedSession(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
 			x.xrayRollback()
 			return fmt.Errorf("[Xray] managed outbound: %w", err)
 		}
@@ -291,7 +291,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	if err != nil {
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	if err := x.attachXrayManagedSession(managed, xrayUDPMuxBypassTags(res.OutboundTags, o)); err != nil {
+	if err := x.attachXrayManagedSession(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
 		x.xrayRollback()
 		return fmt.Errorf("[Xray] managed outbound: %w", err)
 	}
@@ -401,18 +401,22 @@ func (x *CoreController) endXrayLife() {
 	}
 }
 
-func xrayUDPMuxBypassTags(tags []string, o engineOpts) []string {
-	if o.muxConcurrency > 0 && o.xudpConcurrency < 0 {
-		return tags
+func xrayMuxTags(tags []string, o engineOpts) []xrayMuxTag {
+	if o.muxConcurrency == 0 {
+		return nil
 	}
-	return nil
+	mux := make([]xrayMuxTag, 0, len(tags))
+	for _, tag := range tags {
+		mux = append(mux, xrayMuxTag{tag: tag, bypassUDP: o.xudpConcurrency < 0})
+	}
+	return mux
 }
 
-func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession, bypass []string) error {
+func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession, mux []xrayMuxTag) error {
 	if managed == nil {
-		return attachXrayMultiplex(x.xrayCoreInstance, nil, bypass)
+		return attachXrayMultiplex(x.xrayCoreInstance, nil, mux)
 	}
-	if err := managed.attach(x.xrayCoreInstance, bypass...); err != nil {
+	if err := managed.attach(x.xrayCoreInstance, mux...); err != nil {
 		return err
 	}
 	x.xrayManaged = managed

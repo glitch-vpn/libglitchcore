@@ -139,8 +139,8 @@ type xrayManagedSession struct {
 	release  func()
 }
 
-func (s *xrayManagedSession) attach(inst *xrayCore.Instance, bypass ...string) error {
-	if err := attachXrayMultiplex(inst, s.tags, bypass); err != nil {
+func (s *xrayManagedSession) attach(inst *xrayCore.Instance, mux ...xrayMuxTag) error {
+	if err := attachXrayMultiplex(inst, s.tags, mux); err != nil {
 		return err
 	}
 	s.instance.Store(inst)

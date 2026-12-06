@@ -30,21 +30,26 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func attachXrayMultiplex(inst *xrayCore.Instance, managed, bypass []string) error {
-	if len(managed) == 0 && len(bypass) == 0 {
+type xrayMuxTag struct {
+	tag       string
+	bypassUDP bool
+}
+
+func attachXrayMultiplex(inst *xrayCore.Instance, managed []string, mux []xrayMuxTag) error {
+	if len(managed) == 0 && len(mux) == 0 {
 		return nil
 	}
 	manager, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
 	if !ok {
 		return errors.New("xray instance has no outbound manager")
 	}
-	type options struct{ managed, bypass bool }
-	tags := make(map[string]options, len(managed)+len(bypass))
+	type options struct{ managed, configured, bypassUDP bool }
+	tags := make(map[string]options, len(managed)+len(mux))
 	for _, tag := range managed {
 		tags[tag] = options{managed: true}
 	}
-	for _, tag := range bypass {
-		tags[tag] = options{managed: tags[tag].managed, bypass: true}
+	for _, entry := range mux {
+		tags[entry.tag] = options{managed: tags[entry.tag].managed, configured: true, bypassUDP: entry.bypassUDP}
 	}
 	ctx := context.Background()
 	for tag, opts := range tags {
@@ -56,12 +61,15 @@ func attachXrayMultiplex(inst *xrayCore.Instance, managed, bypass []string) erro
 		if err != nil {
 			return err
 		}
-		config, ok := settings.(interface{ GetMultiplex() *vless.Multiplex })
-		if !ok || config.GetMultiplex() == nil {
+		var multiplex *vless.Multiplex
+		if config, ok := settings.(interface{ GetMultiplex() *vless.Multiplex }); ok {
+			multiplex = config.GetMultiplex()
+		}
+		if multiplex == nil && !opts.configured || multiplex != nil && !opts.managed && !opts.bypassUDP {
 			continue
 		}
-		wrapped := &managedMuxHandler{Handler: handler, instance: inst, settings: config.GetMultiplex(), managed: opts.managed}
-		if opts.bypass {
+		wrapped := &managedMuxHandler{Handler: handler, instance: inst, settings: multiplex, managed: opts.managed}
+		if multiplex != nil && opts.bypassUDP {
 			plain, err := xrayCore.CreateObject(inst, &xrayCore.OutboundHandlerConfig{
 				Tag: tag, SenderSettings: handler.SenderSettings(),
 				ProxySettings: serial.ToTypedMessage(withXrayMux(settings, nil)),
@@ -97,6 +105,17 @@ type managedMuxHandler struct {
 func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
+	if h.settings == nil {
+		// The legacy UDP/443 reject applied even with no active pools.
+		if ob.Target.Network == xrayNet.Network_UDP && ob.Target.Port == 443 {
+			session.SubmitOutboundErrorToOriginator(ctx, errors.New("XUDP rejected UDP/443 traffic"))
+			common.Interrupt(link.Reader)
+			common.Interrupt(link.Writer)
+			return
+		}
+		h.Handler.Dispatch(ctx, link)
+		return
+	}
 	pool, limit := &h.tcp, h.settings.Concurrency
 	if ob.Target.Network == xrayNet.Network_UDP {
 		if ob.Target.Port == 443 && h.settings.XudpProxyUDP443 != "allow" {
