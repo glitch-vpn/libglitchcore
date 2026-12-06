@@ -21,6 +21,7 @@ import (
 
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
@@ -131,7 +132,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 		}
 	}
 	if len(clean) == 0 {
-		return nil, fmt.Errorf("no links provided")
+		return nil, linkverdict.New(linkverdict.Malformed, "no links provided")
 	}
 
 	cfg := &xrayConf.Config{
@@ -225,7 +226,7 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 	}
 	u, err := url.Parse(link)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("parse link: %w", logfmt.WithoutURL(err))
+		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed share link", logfmt.WithoutURL(err))
 	}
 
 	switch strings.ToLower(u.Scheme) {
@@ -243,8 +244,10 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 			return nil, "", "", perr
 		}
 		return ob, server, dialIP, nil
+	case "":
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "share link has no scheme")
 	default:
-		return nil, "", "", fmt.Errorf("unsupported scheme: %s", u.Scheme)
+		return nil, "", "", linkverdict.New(linkverdict.Protocol, "link protocol is not supported by xray")
 	}
 }
 
@@ -261,7 +264,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 		port = uint16(p)
 	}
 	if userID == "" || host == "" || port == 0 {
-		return nil, "", "", fmt.Errorf("unsupported or invalid vless link")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "VLESS requires a user ID, server host and port")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
@@ -269,25 +272,27 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	if err != nil {
 		return nil, "", "", fmt.Errorf("vless: %w", err)
 	}
-	if stream.Security == "reality" && strings.TrimSpace(stream.REALITYSettings.PublicKey) == "" {
-		return nil, "", "", fmt.Errorf("vless: REALITY requires a public key")
-	}
 	encryption, err := vlessencryption.Normalize(q.Get("encryption"))
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", linkverdict.Wrap(linkverdict.Invalid, "invalid VLESS encryption", err)
 	}
 	addrForDial := resolve(host)
-	if err := requireTransportSecurity("vless", addrForDial, stream.Security != "" || encryption != vlessencryption.None); err != nil {
+	if err := requireVLESSSecurity(addrForDial, stream.Security != "" || encryption != vlessencryption.None); err != nil {
 		return nil, "", "", err
 	}
 	if gap != nil {
 		return nil, "", "", fmt.Errorf("vless: %w", gap)
 	}
+	flow := strings.TrimSpace(q.Get("flow"))
+	if (flow == "xtls-rprx-vision" || flow == "xtls-rprx-vision-udp443") && encryption == vlessencryption.None &&
+		(*stream.Network != "tcp" || stream.Security == "") {
+		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "VLESS Vision without VLESS encryption requires TLS or REALITY directly over TCP")
+	}
 	vlessSettings := &xrayConf.VLessOutboundConfig{
 		Address:    &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
 		Port:       port,
 		Id:         userID,
-		Flow:       strings.TrimSpace(q.Get("flow")),
+		Flow:       flow,
 		Encryption: encryption,
 	}
 	settingsBytes, _ := json.Marshal(vlessSettings)
@@ -316,7 +321,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 	switch network := strings.ToLower(strings.TrimSpace(q.Get("type"))); network {
 	case "tcp", "raw", "":
 		if header := strings.ToLower(q.Get("headerType")); header != "" && header != "none" {
-			gap = NotCarriedError{fmt.Errorf("tcp header %q is not supported", header)}
+			gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "TCP header type is not supported")}
 		}
 		proto := xrayConf.TransportProtocol("tcp")
 		stream.Network = &proto
@@ -348,9 +353,12 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		}
 		extra, _, err := xhttplink.ParseExtra(q.Get("extra"), checkXHTTPFinalMask)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp extra settings", err)
 		}
 		xhttp.Extra = extra
+		if err := checkXHTTPBuild(xhttp); err != nil {
+			return nil, nil, err
+		}
 		if h := q.Get("host"); h != "" {
 			xhttp.Host = h
 		} else {
@@ -358,7 +366,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		}
 		stream.XHTTPSettings = xhttp
 	default:
-		gap = NotCarriedError{fmt.Errorf("transport %q is not supported", network)}
+		gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "link transport is not supported")}
 	}
 
 	switch security := strings.ToLower(strings.TrimSpace(q.Get("security"))); security {
@@ -391,9 +399,13 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		}
 		// xray refuses allowInsecure outright since 2026-06-01.
 		if sharelink.SkipsVerification(q) {
-			return nil, nil, fmt.Errorf("skipping certificate verification is not supported; pin the certificate with pcs")
+			return nil, nil, linkverdict.New(linkverdict.Unsafe, "skipping certificate verification is not supported; pin the certificate with pcs")
 		}
-		tls.PinnedPeerCertSha256 = strings.TrimSpace(q.Get("pcs"))
+		pin, err := certificatePin(q.Get("pcs"))
+		if err != nil {
+			return nil, nil, err
+		}
+		tls.PinnedPeerCertSha256 = pin
 		tls.VerifyPeerCertByName = strings.TrimSpace(q.Get("vcn"))
 		if tls.ServerName == "" {
 			if h := q.Get("host"); h != "" {
@@ -409,10 +421,16 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		if pbk := q.Get("pbk"); pbk != "" {
 			r.PublicKey = pbk
 		}
+		if strings.TrimSpace(r.PublicKey) == "" {
+			return nil, nil, linkverdict.New(linkverdict.Invalid, "REALITY requires a public key")
+		}
 		if sid := q.Get("sid"); sid != "" {
 			r.ShortId = sid
 		}
 		if spx := q.Get("spx"); spx != "" {
+			if _, err := url.Parse(spx); err != nil || !strings.HasPrefix(spx, "/") {
+				return nil, nil, linkverdict.New(linkverdict.Invalid, "invalid REALITY spider path")
+			}
 			r.SpiderX = spx
 		}
 		if fp := q.Get("fp"); fp != "" {
@@ -420,7 +438,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		}
 		stream.REALITYSettings = r
 	default:
-		return nil, nil, fmt.Errorf("security %q is not supported", security)
+		return nil, nil, linkverdict.New(linkverdict.Unsupported, "link security is not supported")
 	}
 
 	// TCP keepalive to prevent carrier NAT timeout on idle connections.
@@ -462,7 +480,7 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		port = uint16(p)
 	}
 	if password == "" || host == "" || port == 0 {
-		return nil, "", "", fmt.Errorf("incomplete trojan link")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "Trojan requires a password, server host and port")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
@@ -523,23 +541,23 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 		raw = strings.SplitN(raw, "?", 2)[0]
 		decoded, derr := tryDecodeBase64(raw)
 		if derr != nil {
-			return nil, "", "", fmt.Errorf("invalid ss base64: %w", derr)
+			return nil, "", "", derr
 		}
 		at := strings.LastIndex(decoded, "@")
 		if at <= 0 {
-			return nil, "", "", fmt.Errorf("invalid ss payload")
+			return nil, "", "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks payload")
 		}
 		creds := decoded[:at]
 		addr := decoded[at+1:]
 		col := strings.Index(creds, ":")
 		if col <= 0 {
-			return nil, "", "", fmt.Errorf("invalid ss creds")
+			return nil, "", "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks credentials")
 		}
 		method = creds[:col]
 		password = creds[col+1:]
 		h, pstr, serr := net.SplitHostPort(addr)
 		if serr != nil {
-			return nil, "", "", fmt.Errorf("invalid ss addr")
+			return nil, "", "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks server address")
 		}
 		host = h
 		if p, err := strconv.Atoi(pstr); err == nil && p > 0 && p <= 65535 {
@@ -548,7 +566,7 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 	}
 
 	if method == "" || password == "" || host == "" || port == 0 {
-		return nil, "", "", fmt.Errorf("incomplete ss link")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "Shadowsocks requires a cipher, password, server host and port")
 	}
 	if err := checkSSCipher(method); err != nil {
 		return nil, "", "", err
@@ -587,7 +605,7 @@ func tryDecodeBase64(s string) (string, error) {
 	if decoded, err := base64.StdEncoding.DecodeString(padBase64(s)); err == nil {
 		return string(decoded), nil
 	}
-	return "", fmt.Errorf("unable to decode base64")
+	return "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks base64")
 }
 
 func padBase64(s string) string {

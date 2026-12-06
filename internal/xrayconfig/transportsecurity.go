@@ -1,10 +1,12 @@
 package xrayconfig
 
 import (
-	"fmt"
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/xtls/xray-core/common/geodata"
 	xrayNet "github.com/xtls/xray-core/common/net"
 )
@@ -21,25 +23,40 @@ var ssCiphers = []string{
 
 func checkSSCipher(method string) error {
 	if !slices.Contains(ssCiphers, strings.ToLower(method)) {
-		return fmt.Errorf("shadowsocks: method %q is not supported; xray carries AEAD and 2022 methods only", method)
+		return linkverdict.New(linkverdict.Unsupported, "shadowsocks method is not supported; xray carries AEAD and 2022 methods only")
 	}
 	return nil
 }
 
-// requireTransportSecurity mirrors xray's refusal of a VLESS or Trojan
-// outbound with neither TLS, REALITY nor VLESS encryption to a server that is
-// not on a private address. address is the one handed to xray, the
-// pre-resolved IPv4 when the lookup succeeds, because that is what xray
-// judges. A link with none of them is refused here with its reason instead
-// of failing the engine start.
-func requireTransportSecurity(protocol, address string, secured bool) error {
+// Xray judges the address it gets, which can be a pre-resolved IPv4 at startup.
+func requireVLESSSecurity(address string, secured bool) error {
 	if secured || !isPublicHost(address) {
 		return nil
 	}
-	if protocol == "vless" {
-		return fmt.Errorf("vless: no TLS, REALITY or VLESS encryption to a public server; xray refuses to carry it in the clear")
+	return linkverdict.New(linkverdict.Unsafe, "vless: no TLS, REALITY or VLESS encryption to a public server; xray refuses to carry it in the clear")
+}
+
+func certificatePin(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
 	}
-	return fmt.Errorf("%s: no TLS or REALITY to a public server; xray refuses to carry it in the clear", protocol)
+	found := false
+	for value := range strings.SplitSeq(raw, ",") {
+		if value = strings.TrimSpace(value); value == "" {
+			continue
+		}
+		hash, err := hex.DecodeString(strings.ReplaceAll(value, ":", ""))
+		if err != nil || len(hash) != sha256.Size {
+			return "", linkverdict.New(linkverdict.Invalid, "certificate pin must be a hexadecimal SHA-256 digest")
+		}
+		found = true
+	}
+	// xray silently drops a list with no digests, leaving the connection unpinned.
+	if !found {
+		return "", linkverdict.New(linkverdict.Invalid, "certificate pin list has no SHA-256 digest")
+	}
+	return raw, nil
 }
 
 func isPublicHost(host string) bool {

@@ -457,18 +457,8 @@ func TestNamedTargets_XhttpDownloadLegDialsThroughTheHopBefore(t *testing.T) {
 	if got := dialerProxyOf(hop); got != "rc-c1-0" {
 		t.Fatalf("upload leg dialerProxy = %q", got)
 	}
-	var extra struct {
-		DownloadSettings struct {
-			Sockopt struct {
-				DialerProxy string `json:"dialerProxy"`
-			} `json:"sockopt"`
-		} `json:"downloadSettings"`
-	}
-	if err := json.Unmarshal(hop.StreamSetting.XHTTPSettings.Extra, &extra); err != nil {
-		t.Fatal(err)
-	}
-	if extra.DownloadSettings.Sockopt.DialerProxy != "rc-c1-0" {
-		t.Errorf("download leg dialerProxy = %q, want rc-c1-0: %s", extra.DownloadSettings.Sockopt.DialerProxy, hop.StreamSetting.XHTTPSettings.Extra)
+	if got := hop.StreamSetting.XHTTPSettings.DownloadSettings.SocketSettings.DialerProxy; got != "rc-c1-0" {
+		t.Errorf("download leg dialerProxy = %q, want rc-c1-0", got)
 	}
 
 	entry, err := BuildConfig([]string{poolLink}, BalancerOptions{}, chainProfile(xhttpLink(downloadExtra), linkOne), "none")
@@ -506,23 +496,18 @@ func TestNamedTargets_LaterHopEchLookupIsRefused(t *testing.T) {
 // hands the dial to the dialer proxy, so a hop after the first keeps neither.
 func TestNamedTargets_LaterHopSocketOptionsDoNotResolveLocally(t *testing.T) {
 	resolveAs(t, map[string]string{"one.example": "192.0.2.11"})
-	extra := strings.Replace(downloadExtra, `"network":"xhttp"`, `"network":"xhttp","sockopt":{"domainStrategy":"UseIP","addressPortStrategy":"SrvPortOnly","tcpKeepAliveInterval":15}`, 1)
+	extra := strings.NewReplacer(
+		`"downloadSettings"`, `"DOWNLOADSETTINGS"`,
+		`"network":"xhttp"`, `"network":"xhttp","SOCKOPT":{"DOMAINSTRATEGY":"UseIP","ADDRESSPORTSTRATEGY":"SrvPortOnly","TCPKEEPALIVEINTERVAL":15}`,
+	).Replace(downloadExtra)
 	res, err := BuildConfig([]string{poolLink}, BalancerOptions{}, chainProfile(linkOne, xhttpLink(extra)), "none")
 	if err != nil {
 		t.Fatal(err)
 	}
 	hop := outboundByTag(t, res.Config, "rc-c1-1")
-	var doc struct {
-		DownloadSettings struct {
-			Sockopt map[string]any `json:"sockopt"`
-		} `json:"downloadSettings"`
-	}
-	if err := json.Unmarshal(hop.StreamSetting.XHTTPSettings.Extra, &doc); err != nil {
-		t.Fatal(err)
-	}
-	sockopt := doc.DownloadSettings.Sockopt
-	if sockopt["dialerProxy"] != "rc-c1-0" || sockopt["domainStrategy"] != nil || sockopt["addressPortStrategy"] != nil || sockopt["tcpKeepAliveInterval"] != float64(15) {
-		t.Errorf("download leg sockopt = %v, want the dialer proxy and the keepalive only", sockopt)
+	sockopt := hop.StreamSetting.XHTTPSettings.DownloadSettings.SocketSettings
+	if sockopt.DialerProxy != "rc-c1-0" || sockopt.DomainStrategy != "" || sockopt.AddressPortStrategy != "" || sockopt.TCPKeepAliveInterval != 15 {
+		t.Errorf("download leg sockopt = %+v, want the dialer proxy and the keepalive only", sockopt)
 	}
 
 	own := xrayConf.OutboundDetourConfig{StreamSetting: &xrayConf.StreamConfig{SocketSettings: &xrayConf.SocketConfig{DomainStrategy: "UseIP", AddressPortStrategy: "SrvPortOnly"}}}

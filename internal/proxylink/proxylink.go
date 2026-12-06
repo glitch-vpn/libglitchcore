@@ -20,6 +20,8 @@ const (
 	HTTP  = "http"
 )
 
+var ErrSkipTLSVerification = errors.New("https: skipping certificate verification is not supported; pin the certificate with pcs")
+
 // socks4:// is not here: no engine has a SOCKS4 outbound, and reading it as
 // SOCKS5 would talk a protocol the server does not speak.
 var schemes = map[string]string{
@@ -86,7 +88,7 @@ func Parse(link string) (Link, error) {
 		return server, fmt.Errorf("%s: malformed query", protocol)
 	}
 	if sharelink.SkipsVerification(q) {
-		return server, errors.New("https: skipping certificate verification is not supported; pin the certificate with pcs")
+		return server, ErrSkipTLSVerification
 	}
 	l.SNI = strings.TrimSpace(q.Get("sni"))
 	l.Pin = strings.TrimSpace(q.Get("pcs"))

@@ -219,8 +219,6 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	if err := xrayconfig.ApplyMux(&cfg, res.OutboundTags, res.VisionTags, o.muxConcurrency, o.xudpConcurrency); err != nil {
 		return fmt.Errorf("[Xray] mux settings: %w", err)
 	}
-	xrayconfig.ApplyFingerprint(&cfg, res.OutboundTags, o.fingerprint)
-
 	cfg.Stats = &xrayConf.StatsConfig{}
 	cfg.Policy = &xrayConf.PolicyConfig{
 		System: &xrayConf.SystemPolicy{
@@ -239,7 +237,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 			return fmt.Errorf("[Xray] proxy inbound: %w", perr)
 		}
 		xrayconfig.ApplySniffing(&cfg, o.sniffing, routing.LocalNetworks)
-		builtCfg, berr := cfg.Build()
+		builtCfg, berr := xrayconfig.BuildCoreConfig(&cfg, res.OutboundTags, o.fingerprint)
 		if berr != nil {
 			return fmt.Errorf("[Xray] Config build failed: %w", berr)
 		}
@@ -283,7 +281,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		return nil
 	}
 
-	builtCfg, err := cfg.Build()
+	builtCfg, err := xrayconfig.BuildCoreConfig(&cfg, res.OutboundTags, o.fingerprint)
 	if err != nil {
 		return fmt.Errorf("[Xray] Config build failed: %w", err)
 	}

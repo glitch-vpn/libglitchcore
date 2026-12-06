@@ -1,0 +1,220 @@
+//go:build !no_xray
+
+package xrayconfig
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
+	xrayLog "github.com/xtls/xray-core/common/log"
+	"github.com/xtls/xray-core/transport/internet"
+)
+
+func TestCheckLink(t *testing.T) {
+	const secret = "never-echo-this-check-input"
+	const badSSKey = "ss://2022-blake3-aes-128-gcm:AAAA@127.0.0.1:1"
+	reality := testVLESSLink + "security=reality&pbk=" + strings.Repeat("A", 43)
+	vmess := "vmess://" + testVMessUUID + "@127.0.0.1:1?"
+
+	for _, tt := range []struct {
+		name        string
+		link        string
+		fingerprint string
+		code        string
+		laterHop    bool
+	}{
+		{name: "VLESS", link: "vless://" + testVMessUUID + "@no-lookup.invalid:1?security=tls", laterHop: true},
+		{name: "VMess", link: vmess, laterHop: true},
+		{name: "Trojan", link: testTrojanLink, laterHop: true},
+		{name: "Shadowsocks", link: "ss://aes-128-gcm:example@127.0.0.1:1", laterHop: true},
+		{name: "SOCKS", link: "socks5://127.0.0.1:1"},
+		{name: "HTTP", link: "http://127.0.0.1:1"},
+		{name: "HTTPS", link: "https://127.0.0.1:1"},
+		{name: "ECH uses own DNS", link: vmess + "security=tls&ech=https://unreachable.invalid/dns-query"},
+		{name: "blank", link: " \t", code: linkverdict.Malformed},
+		{name: "protocol", link: "hysteria2://example@127.0.0.1:1", code: linkverdict.Protocol},
+		{name: "malformed proxy", link: "https://example@127.0.0.1:1", code: linkverdict.Malformed},
+		{name: "malformed VMess", link: "vmess://" + secret, code: linkverdict.Malformed},
+		{name: "malformed SS", link: "ss://not-an-ss-payload", code: linkverdict.Malformed},
+		{name: "unsafe VLESS", link: testVLESSLink + "security=none", code: linkverdict.Unsafe},
+		{name: "unsafe HTTPS", link: "https://127.0.0.1:1?insecure=1", code: linkverdict.Unsafe},
+		{name: "unsafe before fallback", link: testVLESSLink + "security=tls&allowInsecure=1&type=h2", code: linkverdict.Unsafe},
+		{name: "unsupported header", link: testLocalVLESS + "headerType=" + secret, code: linkverdict.Unsupported},
+		{name: "unsupported transport", link: testLocalVLESS + "type=" + secret, code: linkverdict.Unsupported},
+		{name: "unsupported security", link: testLocalVLESS + "security=" + secret, code: linkverdict.Unsupported},
+		{name: "unsupported cipher", link: "ss://" + secret + ":example@127.0.0.1:1", code: linkverdict.Unsupported},
+		{name: "SOCKS credential length", link: "socks5://" + strings.Repeat("a", 256) + ":pass@127.0.0.1:1", code: linkverdict.Invalid},
+		{name: "unknown fingerprint", link: testVLESSLink + "security=tls&fp=" + secret, code: linkverdict.Invalid},
+		{name: "fingerprint override", link: testVLESSLink + "security=tls&fp=" + secret, fingerprint: " chrome ", laterHop: true},
+		{name: "unknown override ignored", link: testVLESSLink + "security=tls&fp=firefox", fingerprint: secret, laterHop: true},
+		{name: "plain TLS intentional", link: testVLESSLink + "security=tls&fp=unsafe", laterHop: true},
+		{name: "plain TLS on REALITY", link: reality, fingerprint: "unsafe", code: linkverdict.Invalid},
+		{name: "missing REALITY key", link: testVLESSLink + "security=reality", code: linkverdict.Invalid},
+		{name: "invalid REALITY key", link: testVLESSLink + "security=reality&pbk=" + secret, code: linkverdict.Engine},
+		{name: "invalid REALITY spider path", link: reality + "&spx=/%ZZ", code: linkverdict.Invalid},
+		{name: "invalid vision transport", link: testVLESSLink + "security=tls&type=ws&flow=xtls-rprx-vision", code: linkverdict.Unsupported},
+		{name: "vision TCP", link: testVLESSLink + "security=tls&flow=xtls-rprx-vision", laterHop: true},
+		{name: "flow refused by conf Build", link: testVLESSLink + "security=tls&flow=" + secret, code: linkverdict.Engine},
+		{name: "SS 2022 key refused by core New", link: badSSKey, code: linkverdict.Engine},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			laterHop, err := CheckLink(tt.link, tt.fingerprint)
+			got := linkverdict.From(laterHop, err)
+			if got.Carried != (tt.code == "") || got.LaterHop != tt.laterHop || got.Code != tt.code {
+				t.Fatalf("CheckLink verdict = %+v, want laterHop %t and code %q", got, tt.laterHop, tt.code)
+			}
+			if strings.Contains(got.Detail, secret) {
+				t.Errorf("verdict detail carries raw link input: %q", got.Detail)
+			}
+		})
+	}
+}
+
+func TestCheckLinkValidatesCertificatePins(t *testing.T) {
+	colonPin := strings.TrimSuffix(strings.Repeat("AB:", 32), ":")
+	for _, base := range []string{
+		testVLESSLink + "security=tls&",
+		testTrojanLink,
+		"vmess://" + testVMessUUID + "@127.0.0.1:1?security=tls&",
+		"https://127.0.0.1:1?",
+	} {
+		for _, raw := range []string{testPin, colonPin, " ," + testPin + ", " + colonPin + ","} {
+			if _, err := CheckLink(base+"pcs="+url.QueryEscape(raw), ""); err != nil {
+				t.Errorf("valid pin refused: %v", err)
+			}
+		}
+		for _, raw := range []string{", ,", "abc", strings.Repeat("Z", 64), testPin + ",abc"} {
+			link := base + "pcs=" + url.QueryEscape(raw)
+			if _, err := BuildConfigResolvingAtDial(link); linkverdict.From(false, err).Code != linkverdict.Invalid {
+				t.Errorf("invalid pin reached the engine builder: %v", err)
+			}
+			if _, err := CheckLink(link, ""); linkverdict.From(false, err).Code != linkverdict.Invalid {
+				t.Errorf("invalid pin passed link checking: %v", err)
+			}
+		}
+	}
+}
+
+func TestCheckLinkValidatesXHTTPDownloadTLS(t *testing.T) {
+	const download = `{"address":"download.invalid","port":443,"network":"xhttp","security":"tls",`
+	for _, tt := range []struct {
+		tls  string
+		code string
+	}{
+		{`{"pinnedPeerCertSha256":"` + testPin + `"}`, ""},
+		{`{"pinnedPeerCertSha256":", ,"}`, linkverdict.Invalid},
+		{`{"allowInsecure":true}`, linkverdict.Unsafe},
+	} {
+		extra := `{"downloadSettings":` + download + `"tlsSettings":` + tt.tls + `}}`
+		_, err := CheckLink(testVLESSLink+"security=tls&type=xhttp&extra="+url.QueryEscape(extra), "")
+		if got := linkverdict.From(false, err); got.Code != tt.code {
+			t.Errorf("xhttp download TLS settings = %s: code = %q, want %q", tt.tls, got.Code, tt.code)
+		}
+	}
+}
+
+func TestCheckLinkDoesNotUseTheStartupResolver(t *testing.T) {
+	old := lookupIPv4
+	lookupIPv4 = func(context.Context, string) ([]net.IP, error) {
+		t.Error("check performed a DNS lookup")
+		return nil, errors.New("unexpected DNS lookup")
+	}
+	t.Cleanup(func() { lookupIPv4 = old })
+	if _, err := CheckLink("vless://"+testVMessUUID+"@no-lookup.invalid:1?security=tls", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestXHTTPBuildRefusesEnvironmentDependentSettings(t *testing.T) {
+	const download = `{"downloadSettings":{"address":"down.example","port":443,"network":"xhttp","security":"tls",`
+	for _, tt := range []struct {
+		name, extra, code string
+	}{
+		{"certificate file", download + `"tlsSettings":{"certificates":[{"certificateFile":"fixture.pem"}]}}}`, linkverdict.Unsafe},
+		{"nested certificate file", download + `"finalmask":{"udp":[{"type":"realm","settings":{"tlsConfig":{"certificates":[{"certificateFile":"fixture.pem"}]}}}]}}}`, linkverdict.Unsafe},
+		{"key log", download + `"tlsSettings":{"masterKeyLog":"fixture.log"}}}`, linkverdict.Unsafe},
+		{"debug flag", download + `"finalmask":{"quicParams":{"debug":true}}}}`, linkverdict.Unsafe},
+		{"DNS mask", download + `"finalmask":{"udp":[{"type":"xdns"}]}}}`, linkverdict.Unsupported},
+		{"session length", `{"sessionIDTable":"abcdef","sessionIDLength":"1-1025"}`, linkverdict.Invalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			link := xhttpLink(tt.extra)
+			if _, err := CheckLink(link, ""); linkverdict.From(false, err).Code != tt.code {
+				t.Errorf("check refusal = %v, want %s", err, tt.code)
+			}
+			if _, err := BuildConfigResolvingAtDial(link); linkverdict.From(false, err).Code != tt.code {
+				t.Errorf("start build refusal = %v, want %s", err, tt.code)
+			}
+		})
+	}
+}
+
+func TestCheckLinkKeepsTheSessionDNSAndLogHandler(t *testing.T) {
+	res, err := BuildConfigResolvingAtDial(testLocalVLESS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "session-host.test"
+	const ip = "192.0.2.1"
+	ApplyDNS(res.Config, dnsconfig.Config{
+		Mode:    dnsconfig.ModeFakeIP,
+		Servers: []string{"127.0.0.1:1"},
+		Hosts:   map[string][]string{host: {ip}},
+	}, RoutingProfile{})
+	built, err := BuildCoreConfig(res.Config, res.OutboundTags, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := instance.NewSession(context.Background(), built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		instance.EndSession(inst)
+		_ = inst.Close()
+		instance.Release()
+	})
+	handler := &checkLogHandler{marker: &xrayLog.GeneralMessage{Content: "current session log handler"}}
+	xrayLog.RegisterHandler(handler)
+
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		for range 100 {
+			_, _ = CheckLink(testLocalVLESS, "")
+			_, _ = CheckLink("ss://2022-blake3-aes-128-gcm:AAAA@127.0.0.1:1", "")
+		}
+	}()
+	defer func() { <-checked }()
+	for range 100 {
+		ips, err := internet.LookupForIP(host, internet.DomainStrategy_USE_IP4, nil)
+		if err != nil || len(ips) != 1 || ips[0].String() != ip {
+			t.Fatalf("lookup during check = %v, %v; want the session's static host", ips, err)
+		}
+		handler.seen.Store(false)
+		xrayLog.Record(handler.marker)
+		if !handler.seen.Load() {
+			t.Fatal("check replaced the active session's log handler")
+		}
+	}
+}
+
+type checkLogHandler struct {
+	marker xrayLog.Message
+	seen   atomic.Bool
+}
+
+func (h *checkLogHandler) Handle(m xrayLog.Message) {
+	if m == h.marker {
+		h.seen.Store(true)
+	}
+}
+func (*checkLogHandler) Severity() xrayLog.Severity { return xrayLog.Severity_Unknown }

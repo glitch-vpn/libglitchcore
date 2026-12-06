@@ -2,7 +2,9 @@ package xrayconfig
 
 import (
 	"encoding/json"
+	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/xhttplink"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
@@ -10,6 +12,111 @@ import (
 func checkXHTTPFinalMask(raw []byte) error {
 	var mask xrayConf.FinalMask
 	return json.Unmarshal(raw, &mask)
+}
+
+func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig, error) {
+	if cfg.Extra == nil {
+		return cfg, nil
+	}
+	var extra xrayConf.SplitHTTPConfig
+	if err := json.Unmarshal(cfg.Extra, &extra); err != nil {
+		return nil, linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp settings", err)
+	}
+	extra.Host, extra.Path, extra.Mode = cfg.Host, cfg.Path, cfg.Mode
+	extra.Extra = nil
+	return &extra, nil
+}
+
+func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
+	cfg, err := resolveXHTTPExtra(cfg)
+	if err != nil {
+		return err
+	}
+	// Xray enumerates this range with big integers during Build.
+	if l := cfg.SessionIDLength; cfg.SessionIDTable != "" && (l.From < 1 || l.To > 1024 || l.To < l.From) {
+		return linkverdict.New(linkverdict.Invalid, "xhttp session ID length must be between 1 and 1024")
+	}
+	download := cfg.DownloadSettings
+	if download == nil {
+		return nil
+	}
+	if download.RAWSettings != nil || download.TCPSettings != nil || download.KCPSettings != nil ||
+		download.GRPCSettings != nil || download.WSSettings != nil || download.HTTPUPGRADESettings != nil ||
+		download.HysteriaSettings != nil || download.MASQUESettings != nil || download.XDRIVESettings != nil {
+		return linkverdict.New(linkverdict.Unsupported, "xhttp download settings cannot configure another transport")
+	}
+	if strings.EqualFold(download.Security, "tls") {
+		if err := checkXHTTPTLS(download.TLSSettings); err != nil {
+			return err
+		}
+	}
+	if reality := download.REALITYSettings; strings.EqualFold(download.Security, "reality") && reality != nil {
+		if reality.MasterKeyLog != "" || reality.Target != nil || reality.Dest != nil {
+			return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot use REALITY server settings or log TLS keys")
+		}
+	}
+	if err := checkXHTTPMask(download.FinalMask); err != nil {
+		return err
+	}
+	settings := download.XHTTPSettings
+	if settings == nil {
+		settings = download.SplitHTTPSettings
+	}
+	if settings != nil {
+		return checkXHTTPBuild(settings)
+	}
+	return nil
+}
+
+func checkXHTTPTLS(tls *xrayConf.TLSConfig) error {
+	if tls == nil {
+		return nil
+	}
+	if tls.AllowInsecure {
+		return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot skip certificate verification")
+	}
+	for _, cert := range tls.Certs {
+		if cert == nil {
+			return linkverdict.New(linkverdict.Invalid, "xhttp download certificate is missing")
+		}
+		if cert.CertFile != "" || cert.KeyFile != "" {
+			return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot load certificates or keys from files")
+		}
+	}
+	if tls.MasterKeyLog != "" {
+		return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot log TLS keys")
+	}
+	_, err := certificatePin(tls.PinnedPeerCertSha256)
+	return err
+}
+
+func checkXHTTPMask(mask *xrayConf.FinalMask) error {
+	if mask == nil {
+		return nil
+	}
+	if mask.QuicParams != nil && mask.QuicParams.Debug {
+		return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot change process-wide QUIC debugging")
+	}
+	for _, masks := range [][]xrayConf.Mask{mask.Tcp, mask.Udp} {
+		for _, m := range masks {
+			switch strings.ToLower(m.Type) {
+			case "xdns", "xmc":
+				return linkverdict.New(linkverdict.Unsupported, "xhttp download does not support masks that can log link settings")
+			case "realm":
+				if m.Settings == nil {
+					continue
+				}
+				var realm xrayConf.Realm
+				if err := json.Unmarshal(*m.Settings, &realm); err != nil {
+					return linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp download realm settings", err)
+				}
+				if err := checkXHTTPTLS(realm.TlsConfig); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 type xhttpDownloadEndpoint struct {

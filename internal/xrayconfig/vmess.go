@@ -9,6 +9,7 @@ import (
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
 
@@ -25,22 +26,22 @@ var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305"}
 func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
 	l, err := vmesslink.Parse(link)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed VMess link", err)
 	}
 	if l.ID == "" || l.Host == "" {
-		return nil, "", "", fmt.Errorf("vmess: missing uuid or server host")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "VMess requires a user ID and server host")
 	}
 	var gap error
 	if l.AlterID > 0 {
-		gap = NotCarriedError{fmt.Errorf("vmess: alterId %d (the legacy handshake) is not supported; xray speaks only AEAD, alterId 0", l.AlterID)}
+		gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "vmess: legacy alterId is not supported; xray speaks only AEAD, alterId 0")}
 	}
 	cipher := strings.ToLower(l.Cipher)
 	if !slices.Contains(vmessCiphers, cipher) {
-		return nil, "", "", fmt.Errorf("vmess: cipher %q is not supported", l.Cipher)
+		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "VMess cipher is not supported")
 	}
 	q := l.Params
 	if strings.ToLower(strings.TrimSpace(q.Get("security"))) == "reality" {
-		return nil, "", "", fmt.Errorf("vmess: security \"reality\" is not supported")
+		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "VMess does not support REALITY")
 	}
 	stream, streamGap, err := buildStreamSettings(l.Host, q)
 	if err != nil {
@@ -70,7 +71,7 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		switch ech := strings.TrimSpace(q.Get("ech")); strings.ToLower(ech) {
 		case "", "0", "false":
 		case "1", "true":
-			return nil, "", "", fmt.Errorf("vmess: ech must name a config list or a DNS server to query")
+			return nil, "", "", linkverdict.New(linkverdict.Invalid, "VMess ECH must name a config list or a DNS server to query")
 		default:
 			tls.ECHConfigList = ech
 		}
