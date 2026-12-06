@@ -86,6 +86,12 @@ func TestManagedXHTTPRejectsFoldedDownloadKeys(t *testing.T) {
 	} {
 		t.Run(key, func(t *testing.T) {
 			extra := strings.Replace(exact, `"`+key+`"`, `"`+strings.ToUpper(key[:1])+key[1:]+`"`, 1)
+			switch key {
+			case "address":
+				extra = strings.Replace(exact, `"address":"dl.test"`, `"address":"dl.test","Address":"other.test"`, 1)
+			case "port":
+				extra = strings.Replace(exact, `"port":443`, `"port":443,"Port":8443`, 1)
+			}
 			link := "vless://01234567-89ab-cdef-0123-456789abcdef@127.0.0.1:443?type=xhttp&extra=" + url.QueryEscape(extra)
 			managed, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
 			if err != nil {
@@ -116,10 +122,6 @@ func TestManagedXHTTPValidatesDownloadTransport(t *testing.T) {
 		name, settings string
 		want           error
 	}{
-		{"missing address", `{"port":443,"network":"xhttp"}`, owntraffic.Unsupported},
-		{"null address", `{"address":"dl.test","address":null,"port":443,"network":"xhttp"}`, owntraffic.Unsupported},
-		{"missing port", `{"address":"dl.test","network":"xhttp"}`, owntraffic.Unsupported},
-		{"non-xhttp method", `{"address":"dl.test","port":443,"network":"xhttp","method":"tcp"}`, owntraffic.Unsupported},
 		{"socket mask", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"udp":[{}]}}`, owntraffic.Unsupported},
 		{"QUIC parameters", `{"address":"dl.test","port":443,"method":"splithttp","finalmask":{"quicParams":{}}}`, nil},
 	} {
@@ -167,10 +169,6 @@ func TestManagedXHTTPPreservesExtraMarksDownloadSettingsAndAllowsAllTransports(t
 		t.Fatal(err)
 	}
 	ob := &res.Config.OutboundConfigs[0]
-	dlHost, hasDL, err := XHTTPDownloadHost(ob)
-	if err != nil || !hasDL || dlHost != "dl.test" {
-		t.Fatalf("XHTTPDownloadHost = %q, %v, %v", dlHost, hasDL, err)
-	}
 	if err := MarkManagedServerDial(ob, "up-marker", "dl-marker"); err != nil {
 		t.Fatal(err)
 	}
@@ -209,9 +207,6 @@ func TestManagedXHTTPPreservesExtraMarksDownloadSettingsAndAllowsAllTransports(t
 	resECH, err := BuildConfigWithManagedServerDials([]string{echLink}, BalancerOptions{}, routing.Profile{}, "none")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, _, err := XHTTPDownloadHost(&resECH.Config.OutboundConfigs[0]); !errors.Is(err, owntraffic.Unsupported) {
-		t.Fatalf("downloadSettings dynamic ECH = %v, want Unsupported", err)
 	}
 	if err := MarkManagedServerDial(&resECH.Config.OutboundConfigs[0], "up", "dl"); !errors.Is(err, owntraffic.Unsupported) {
 		t.Fatalf("MarkManagedServerDial downloadSettings dynamic ECH = %v, want Unsupported", err)

@@ -244,6 +244,30 @@ func TestStream_XHTTPExtraDecodedOnceAndPreservesAllFields(t *testing.T) {
 	}
 }
 
+func TestStream_XHTTPRejectsIncompleteDownloadAtParseTime(t *testing.T) {
+	for _, tc := range []struct{ name, settings, reason string }{
+		{"missing address", `{"network":"xhttp","port":443}`, "require an address"},
+		{"null address", `{"address":"dl.test","Address":null,"network":"xhttp","port":443}`, "require an address"},
+		{"missing port", `{"address":"dl.test","network":"xhttp"}`, "require a port"},
+		{"zero port", `{"address":"dl.test","network":"xhttp","port":0}`, "require a port"},
+		{"missing transport", `{"address":"dl.test","port":443}`, "require an xhttp transport"},
+		{"null transport", `{"address":"dl.test","port":443,"network":"xhttp","Network":null}`, "require an xhttp transport"},
+		{"different transport", `{"address":"dl.test","port":443,"network":"xhttp","method":"tcp"}`, "require an xhttp transport"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(`{"DownloadSettings":`+tc.settings+`}`)
+			for _, build := range []func([]string, BalancerOptions, RoutingProfile, string) (*BuildResult, error){
+				BuildConfig, BuildConfigWithManagedServerDials,
+			} {
+				_, err := build([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+				if err == nil || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("build error = %v, want %q", err, tc.reason)
+				}
+			}
+		})
+	}
+}
+
 func TestStream_XHTTPExtraAcceptsDoublyEncodedAndRejectsInvalidJSON(t *testing.T) {
 	raw := `{"noGRPCHeader":true,"headers":{"X-A":"1"}}`
 	doubly := testVLESSLink + "type=xhttp&security=tls&extra=" + url.QueryEscape(url.QueryEscape(raw))
