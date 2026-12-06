@@ -78,6 +78,64 @@ func TestManagedServerDialsPreserveProtocolIdentityWithoutSystemDNS(t *testing.T
 	}
 }
 
+func TestManagedXHTTPRejectsFoldedDownloadKeys(t *testing.T) {
+	const exact = `{"downloadSettings":{"address":"dl.test","port":443,"network":"xhttp","method":"xhttp","security":"tls","finalmask":{},"tlsSettings":{"echConfigList":""},"sockopt":{"dialerProxy":"","domainStrategy":"","addressPortStrategy":"","penetrate":false,"interface":""}}}`
+	for _, key := range []string{
+		"downloadSettings", "address", "port", "network", "method", "finalmask", "tlsSettings", "echConfigList", "sockopt",
+		"dialerProxy", "domainStrategy", "addressPortStrategy", "penetrate", "interface",
+	} {
+		t.Run(key, func(t *testing.T) {
+			extra := strings.Replace(exact, `"`+key+`"`, `"`+strings.ToUpper(key[:1])+key[1:]+`"`, 1)
+			link := "vless://01234567-89ab-cdef-0123-456789abcdef@127.0.0.1:443?type=xhttp&extra=" + url.QueryEscape(extra)
+			managed, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ob := &managed.Config.OutboundConfigs[0]
+			if err := MarkManagedServerDial(ob, "up-marker", "down-marker"); !errors.Is(err, owntraffic.Unsupported) {
+				t.Fatalf("managed socket marking = %v, want Unsupported", err)
+			}
+			// The legacy config still passes the variant to xray.
+			legacy, err := BuildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(legacy.Config.OutboundConfigs[0].StreamSetting.XHTTPSettings.Extra); got != extra {
+				t.Fatalf("legacy extra = %s, want %s", got, extra)
+			}
+			if _, err := legacy.Config.Build(); err != nil {
+				t.Fatalf("legacy config rejected the case variant: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedXHTTPValidatesDownloadTransport(t *testing.T) {
+	const link = "vless://01234567-89ab-cdef-0123-456789abcdef@127.0.0.1:443?type=xhttp&extra="
+	for _, tc := range []struct {
+		name, settings string
+		want           error
+	}{
+		{"missing address", `{"port":443,"network":"xhttp"}`, owntraffic.Unsupported},
+		{"null address", `{"address":"dl.test","address":null,"port":443,"network":"xhttp"}`, owntraffic.Unsupported},
+		{"missing port", `{"address":"dl.test","network":"xhttp"}`, owntraffic.Unsupported},
+		{"non-xhttp method", `{"address":"dl.test","port":443,"network":"xhttp","method":"tcp"}`, owntraffic.Unsupported},
+		{"socket mask", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"udp":[{}]}}`, owntraffic.Unsupported},
+		{"QUIC parameters", `{"address":"dl.test","port":443,"method":"splithttp","finalmask":{"quicParams":{}}}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := `{"downloadSettings":` + tc.settings + `}`
+			res, err := BuildConfigWithManagedServerDials([]string{link + url.QueryEscape(extra)}, BalancerOptions{}, RoutingProfile{}, "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := MarkManagedServerDial(&res.Config.OutboundConfigs[0], "up-marker", "down-marker"); !errors.Is(err, tc.want) {
+				t.Fatalf("managed download marking = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestManagedXHTTPPreservesExtraMarksDownloadSettingsAndAllowsAllTransports(t *testing.T) {
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	pubKey := strings.Repeat("A", 43)
