@@ -26,6 +26,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	xrayCtx "github.com/xtls/xray-core/common/ctx"
 	xrayNet "github.com/xtls/xray-core/common/net"
+	xrayCore "github.com/xtls/xray-core/core"
 	xrayProxy "github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -36,7 +37,10 @@ import (
 // Install the atomic-gated dialer once before any test goroutine starts,
 // keeping managed sockets off by default so test toggles never race with
 // xray's unsynchronised effectiveSystemDialer.
-func init() { EnableManagedSockets()() }
+func init() {
+	EnableManagedSockets()
+	DisableManagedSockets()
+}
 
 func TestManagedBindingRefusesBeforeActivation(t *testing.T) {
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{"socks5://entry.test:1080"}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
@@ -358,8 +362,9 @@ func TestManagedHTTPSocketReleasedAfterGotConnSurvivesSubmitError(t *testing.T) 
 }
 
 func TestFlowTrackersDoNotOverwriteOrDeleteExistingEntry(t *testing.T) {
-	type ctxKey struct{}
-	outerBase := context.WithValue(xrayCtx.ContextWithID(t.Context(), 42), ctxKey{}, "outer")
+	var notified atomic.Int32
+	outerBase := WithRecursionGuard(xrayCtx.ContextWithID(t.Context(), 42), "outer")
+	outerBase = WithOutboundDialObserver(outerBase, func(*xrayCore.Instance, string) { notified.Add(1) })
 	outerCtx, outer := attachManagedError(outerBase)
 	defer outer.finish()
 	if outer.flowID != 42 {
@@ -377,9 +382,16 @@ func TestFlowTrackersDoNotOverwriteOrDeleteExistingEntry(t *testing.T) {
 		inner.finish()
 		t.Fatalf("outer tracker entry overwritten: got %p, want %p", got, outer)
 	}
-	if got := FlowValue(idOnlyOuter, ctxKey{}); got != "outer" {
+	if got := RecursionGuard(idOnlyOuter); got != "outer" {
 		inner.finish()
-		t.Fatalf("FlowValue(idOnlyOuter) = %v, want outer", got)
+		t.Fatalf("RecursionGuard(idOnlyOuter) = %v, want outer", got)
+	}
+	EnableManagedSockets()
+	NotifyOutboundDial(idOnlyOuter, &xrayCore.Instance{}, "proxy")
+	DisableManagedSockets()
+	if notified.Load() != 1 {
+		inner.finish()
+		t.Fatalf("NotifyOutboundDial(idOnlyOuter) calls = %d, want 1", notified.Load())
 	}
 	idOnlyInner := xrayCtx.ContextWithID(t.Context(), inner.flowID)
 	if got := flowTrackerFor(idOnlyInner); got != inner || xrayCtx.IDFromContext(innerCtx) != inner.flowID {
@@ -403,6 +415,24 @@ func TestFlowTrackersDoNotOverwriteOrDeleteExistingEntry(t *testing.T) {
 	outer.finish()
 	if got := flowTrackerFor(idOnlyOuter); got != third {
 		t.Fatalf("repeat outer finish deleted replacement tracker: got %p, want %p", got, third)
+	}
+}
+
+func TestNotifyOutboundDialReturnsImmediatelyWhenManagedSocketsDisabled(t *testing.T) {
+	var calls atomic.Int32
+	ctx := WithOutboundDialObserver(t.Context(), func(*xrayCore.Instance, string) { calls.Add(1) })
+	inst := &xrayCore.Instance{}
+
+	NotifyOutboundDial(ctx, inst, "proxy")
+	if calls.Load() != 0 {
+		t.Fatalf("NotifyOutboundDial invoked observer %d times while managed sockets were disabled", calls.Load())
+	}
+
+	EnableManagedSockets()
+	defer DisableManagedSockets()
+	NotifyOutboundDial(ctx, inst, "proxy")
+	if calls.Load() != 1 {
+		t.Fatalf("NotifyOutboundDial calls while enabled = %d, want 1", calls.Load())
 	}
 }
 
@@ -443,8 +473,8 @@ func TestEnableManagedSocketsToggleDoesNotRaceConcurrentDials(t *testing.T) {
 		}()
 	}
 	for range 50 {
-		disable := EnableManagedSockets()
-		disable()
+		EnableManagedSockets()
+		DisableManagedSockets()
 	}
 	close(stop)
 	wg.Wait()

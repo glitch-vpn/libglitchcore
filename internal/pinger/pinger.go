@@ -40,7 +40,7 @@ type Request struct {
 	OwnTraffic  json.RawMessage `json:"ownTraffic,omitempty"`
 }
 
-// JSON null or whitespace counts as absent.
+// HasOwnTraffic treats JSON null and whitespace as absent.
 func (r Request) HasOwnTraffic() bool {
 	raw := bytes.TrimSpace(r.OwnTraffic)
 	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))

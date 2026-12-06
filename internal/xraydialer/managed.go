@@ -44,23 +44,27 @@ var (
 	})
 )
 
-// EnableManagedSockets installs xray's managed system dialer once and turns
-// managed sockets on until the returned stop function runs. Shipped code calls
-// it from init without stopping.
-func EnableManagedSockets() func() {
+// EnableManagedSockets installs xray's managed system dialer once and enables
+// managed sockets.
+func EnableManagedSockets() {
 	managedDialerMu.Lock()
 	installSystemDialer()
 	managedDialerRef++
 	managedSocketsEnabled.Store(true)
 	managedDialerMu.Unlock()
-	return sync.OnceFunc(func() {
-		managedDialerMu.Lock()
+}
+
+// DisableManagedSockets balances EnableManagedSockets and disables managed
+// sockets when none remain active.
+func DisableManagedSockets() {
+	managedDialerMu.Lock()
+	if managedDialerRef > 0 {
 		managedDialerRef--
 		if managedDialerRef == 0 {
 			managedSocketsEnabled.Store(false)
 		}
-		managedDialerMu.Unlock()
-	})
+	}
+	managedDialerMu.Unlock()
 }
 
 type managedSystemDialer struct{ internet.DefaultSystemDialer }
@@ -879,31 +883,39 @@ func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr str
 }
 
 type managedError struct {
-	mu       sync.Mutex
-	socket   error
-	terminal error
-	failed   bool
-	finished bool
-	sockets  map[*socketConn]bool
-	flowID   xrayCtx.ID
-	flowCtx  context.Context
-	flowDone <-chan struct{}
-	retried  atomic.Bool
+	mu             sync.Mutex
+	socket         error
+	terminal       error
+	failed         bool
+	finished       bool
+	sockets        map[*socketConn]bool
+	flowID         xrayCtx.ID
+	dialObserver   func(*xrayCore.Instance, string)
+	recursionGuard any
+	flowDone       <-chan struct{}
+	retried        atomic.Bool
 }
 
 type (
 	managedErrorKey         struct{}
 	outboundDialObserverKey struct{}
+	recursionGuardKey       struct{}
 )
 
-// FlowValue looks up key on ctx, falling back to the tracked flow's context
-// when a transport dial (such as gRPC) preserves only the flow ID.
-func FlowValue(ctx context.Context, key any) any {
-	if v := ctx.Value(key); v != nil {
+// WithRecursionGuard attaches a recursion-guard value that survives transport
+// dials preserving only the flow ID.
+func WithRecursionGuard(ctx context.Context, guard any) context.Context {
+	return context.WithValue(ctx, recursionGuardKey{}, guard)
+}
+
+// RecursionGuard returns the recursion-guard value attached to ctx or its
+// tracked flow.
+func RecursionGuard(ctx context.Context) any {
+	if v := ctx.Value(recursionGuardKey{}); v != nil {
 		return v
 	}
-	if tracker := flowTrackerFor(ctx); tracker != nil && tracker.flowCtx != nil {
-		return tracker.flowCtx.Value(key)
+	if tracker := flowTrackerFor(ctx); tracker != nil {
+		return tracker.recursionGuard
 	}
 	return nil
 }
@@ -914,8 +926,21 @@ func WithOutboundDialObserver(ctx context.Context, fn func(*xrayCore.Instance, s
 	return context.WithValue(ctx, outboundDialObserverKey{}, fn)
 }
 
+func outboundDialObserverFor(ctx context.Context) func(*xrayCore.Instance, string) {
+	if fn, _ := ctx.Value(outboundDialObserverKey{}).(func(*xrayCore.Instance, string)); fn != nil {
+		return fn
+	}
+	if tracker := flowTrackerFor(ctx); tracker != nil {
+		return tracker.dialObserver
+	}
+	return nil
+}
+
 func NotifyOutboundDial(ctx context.Context, inst *xrayCore.Instance, tag string) {
-	if fn, _ := FlowValue(ctx, outboundDialObserverKey{}).(func(*xrayCore.Instance, string)); fn != nil && inst != nil && tag != "" {
+	if !managedSocketsEnabled.Load() || inst == nil || tag == "" {
+		return
+	}
+	if fn := outboundDialObserverFor(ctx); fn != nil {
 		fn(inst, tag)
 	}
 }
@@ -932,7 +957,12 @@ func TrackFlow(ctx context.Context) (context.Context, func()) {
 }
 
 func attachManagedError(ctx context.Context) (context.Context, *managedError) {
-	tracker := &managedError{flowCtx: ctx, flowDone: ctx.Done()}
+	observer, _ := ctx.Value(outboundDialObserverKey{}).(func(*xrayCore.Instance, string))
+	tracker := &managedError{
+		dialObserver:   observer,
+		recursionGuard: ctx.Value(recursionGuardKey{}),
+		flowDone:       ctx.Done(),
+	}
 	id := xrayCtx.IDFromContext(ctx)
 	if id != 0 {
 		if _, loaded := flowTrackers.LoadOrStore(id, tracker); loaded {

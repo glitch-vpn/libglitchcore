@@ -315,15 +315,13 @@ type resolvingNode struct {
 	parent *resolvingNode
 }
 
-type resolvingGuardKey struct{}
-
 func withResolvingGuard(ctx context.Context, host string, guard *resolvingGuard) context.Context {
-	parent, _ := ctx.Value(resolvingGuardKey{}).(*resolvingNode)
-	return context.WithValue(ctx, resolvingGuardKey{}, &resolvingNode{host: host, guard: guard, parent: parent})
+	parent, _ := xraydialer.RecursionGuard(ctx).(*resolvingNode)
+	return xraydialer.WithRecursionGuard(ctx, &resolvingNode{host: host, guard: guard, parent: parent})
 }
 
 func selfRecursionGuard(ctx context.Context, host string) *resolvingGuard {
-	for node, _ := xraydialer.FlowValue(ctx, resolvingGuardKey{}).(*resolvingNode); node != nil; node = node.parent {
+	for node, _ := xraydialer.RecursionGuard(ctx).(*resolvingNode); node != nil; node = node.parent {
 		if owntraffic.SameHost(node.host, host) {
 			return node.guard
 		}
