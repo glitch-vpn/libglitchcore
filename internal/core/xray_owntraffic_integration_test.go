@@ -369,6 +369,98 @@ func TestXrayManagedStartFailsWhenNoMainExitCanBeManaged(t *testing.T) {
 	}
 }
 
+func TestXrayManagedBalancerFallbackScopedToOwnSelector(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSockets())
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	mainPort := startLocalVMessServer(t, id, "")
+	echA := fmt.Sprintf("vmess://%s@ech-a.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
+	echB := fmt.Sprintf("vmess://%s@ech-b.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
+	mainGood := fmt.Sprintf("vmess://%s@127.0.0.1:%d", id, mainPort)
+	groupGood := fmt.Sprintf("vmess://%s@group-good.test:443", id)
+
+	profile := routing.Profile{
+		Tiers: []routing.Tier{{Routes: []routing.Route{
+			{To: "mixed", Match: []string{"full:mixed.example.test"}},
+			{To: "dead", Match: []string{"full:dead.example.test"}},
+		}}},
+		Targets: &routing.Targets{
+			Servers: []routing.TargetServer{
+				{ID: "bad1", Link: echA},
+				{ID: "bad2", Link: echB},
+				{ID: "good1", Link: groupGood},
+			},
+			Groups: []routing.TargetGroup{
+				{ID: "mixed", Servers: []string{"bad1", "good1"}},
+				{ID: "dead", Servers: []string{"bad1", "bad2"}},
+			},
+		},
+	}
+
+	// Main pool has proxy-0 disabled and proxy-1 usable; mixed group has rg-mixed-0 disabled and rg-mixed-1 usable;
+	// dead group has every member disabled.
+	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{echA, mainGood}, xrayconfig.BalancerOptions{}, profile, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := ownTrafficRoute{
+		session: owntraffic.NewSession(),
+		policy:  owntraffic.Policy{Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.PhysicalDirect},
+		backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
+			return owntraffic.Path{
+				ID:   "underlay",
+				Dial: (&net.Dialer{}).DialContext,
+			}, nil
+		}},
+	}
+	defer route.session.Close()
+
+	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return route })
+	if err != nil {
+		t.Fatalf("bindXrayManagedSession: %v", err)
+	}
+	defer managed.release()
+
+	fallbacks := map[string]string{}
+	for _, bal := range res.Config.RouterConfig.Balancers {
+		fallbacks[bal.Tag] = bal.FallbackTag
+	}
+	if got := fallbacks["vpn"]; got != "proxy-1" {
+		t.Fatalf("main pool balancer FallbackTag = %q, want proxy-1", got)
+	}
+	if got := fallbacks["rb-mixed"]; got != "rg-mixed-1" {
+		t.Fatalf("mixed group balancer FallbackTag = %q, want rg-mixed-1", got)
+	}
+	if got := fallbacks["rb-dead"]; got != "rg-dead-0" {
+		t.Fatalf("all-disabled group balancer FallbackTag = %q, want rg-dead-0 (fail closed)", got)
+	}
+
+	// Build and route a request matching the dead group: it must fail closed on rg-dead-0 instead of leaving via proxy-1.
+	built, err := res.Config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := xraydialer.NewProbe(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	managed.instance.Store(inst)
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	conn, err := xraydialer.DialManagedTCP(ctx, inst, "", "dead.example.test:80")
+	if err == nil {
+		_, _ = conn.Write([]byte("GET / HTTP/1.1\r\nHost: dead.example.test\r\n\r\n"))
+		_, err = conn.Read(make([]byte, 16))
+		_ = conn.Close()
+	}
+	if !errors.Is(err, owntraffic.Unsupported) {
+		t.Fatalf("all-disabled group dial error = %v, want Unsupported", err)
+	}
+}
+
 func TestXrayManagedSocks5UDPAcceptsRelayAddress(t *testing.T) {
 	t.Cleanup(xraydialer.EnableManagedSockets())
 	udpEcho, err := net.ListenPacket("udp", "127.0.0.1:0")

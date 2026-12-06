@@ -23,6 +23,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 	xrayCore "github.com/xtls/xray-core/core"
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
 
 func (xrayEngine) ownTrafficAdapter() ownTrafficAdapter {
@@ -179,7 +180,6 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 		return nil, err
 	}
 	var firstExitFailure error
-	firstUsableExit := ""
 	managedExits := 0
 	for _, tag := range res.OutboundTags {
 		if ferr, failed := failures[tag]; failed {
@@ -188,19 +188,19 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 			}
 			continue
 		}
-		if firstUsableExit == "" {
-			firstUsableExit = tag
-		}
 		managedExits++
 	}
 	if len(res.OutboundTags) > 0 && managedExits == 0 {
 		release()
 		return nil, firstExitFailure
 	}
-	if res.Config.RouterConfig != nil && firstUsableExit != "" {
+	if res.Config.RouterConfig != nil {
 		for _, bal := range res.Config.RouterConfig.Balancers {
-			if _, failed := failures[bal.FallbackTag]; failed {
-				bal.FallbackTag = firstUsableExit
+			if _, failed := failures[bal.FallbackTag]; !failed {
+				continue
+			}
+			if replacement := firstUsableBalancerMember(res.Config.OutboundConfigs, bal.Selectors, failures); replacement != "" {
+				bal.FallbackTag = replacement
 			}
 		}
 	}
@@ -214,6 +214,20 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 		release()
 	})
 	return managed, nil
+}
+
+func firstUsableBalancerMember(outbounds []xrayConf.OutboundDetourConfig, selectors []string, failures map[string]error) string {
+	for _, ob := range outbounds {
+		if _, failed := failures[ob.Tag]; failed {
+			continue
+		}
+		for _, prefix := range selectors {
+			if prefix != "" && strings.HasPrefix(ob.Tag, prefix) {
+				return ob.Tag
+			}
+		}
+	}
+	return ""
 }
 
 type chainAddressOrderKey struct{}
