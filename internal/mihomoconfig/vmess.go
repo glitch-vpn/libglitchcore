@@ -1,12 +1,12 @@
 package mihomoconfig
 
 import (
-	"fmt"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
@@ -20,14 +20,14 @@ var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305", "none", 
 func vmessProxy(link, name string) (map[string]any, error) {
 	l, err := vmesslink.Parse(link)
 	if err != nil {
-		return nil, err
+		return nil, linkverdict.Wrap(linkverdict.Malformed, "Malformed VMess link.", err)
 	}
 	if l.ID == "" || l.Host == "" {
-		return nil, fmt.Errorf("vmess: missing uuid or server host")
+		return nil, linkverdict.New(linkverdict.Malformed, "Missing VMess user ID or server host.")
 	}
 	cipher := strings.ToLower(l.Cipher)
 	if !slices.Contains(vmessCiphers, cipher) {
-		return nil, fmt.Errorf("vmess: cipher %q is not supported", l.Cipher)
+		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported VMess cipher.")
 	}
 	q := l.Params
 	p := map[string]any{
@@ -66,11 +66,11 @@ func vmessProxy(link, name string) (map[string]any, error) {
 		if alpn := splitCSV(q.Get("alpn")); len(alpn) > 0 {
 			p["alpn"] = alpn
 		}
-		if err := applyCertChecks(p, q, "vmess"); err != nil {
+		if err := applyCertChecks(p, q); err != nil {
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("vmess: security %q is not supported", security)
+		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported VMess security.")
 	}
 	return p, nil
 }
@@ -91,7 +91,7 @@ func applyVmessTransport(p map[string]any, q url.Values) error {
 			}
 			p["http-opts"] = opts
 		default:
-			return fmt.Errorf("vmess: tcp header %q is not supported", header)
+			return linkverdict.New(linkverdict.Unsupported, "Unsupported VMess TCP header.")
 		}
 	case "h2":
 		p["network"] = "h2"
@@ -130,7 +130,7 @@ func applyVmessTransport(p map[string]any, q url.Values) error {
 		p["network"] = "grpc"
 		p["grpc-opts"] = map[string]any{"grpc-service-name": q.Get("serviceName")}
 	default:
-		return fmt.Errorf("vmess: transport %q is not supported", network)
+		return linkverdict.New(linkverdict.Unsupported, "Unsupported VMess transport.")
 	}
 	return nil
 }
@@ -158,7 +158,7 @@ func splitEarlyData(path string) (string, int, error) {
 	}
 	n, err := strconv.Atoi(ed)
 	if err != nil || n < 0 {
-		return "", 0, fmt.Errorf("vmess: invalid early-data size %q", ed)
+		return "", 0, linkverdict.New(linkverdict.Invalid, "Invalid VMess WebSocket early-data size.")
 	}
 	q.Del("ed")
 	u.RawQuery = q.Encode()

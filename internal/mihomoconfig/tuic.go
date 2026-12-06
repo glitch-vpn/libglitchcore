@@ -1,10 +1,10 @@
 package mihomoconfig
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 )
 
@@ -21,7 +21,7 @@ func tuicProxy(link, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	port, err := portOrDefault(u, "tuic")
+	port, err := portOrDefault(u)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +30,7 @@ func tuicProxy(link, name string) (map[string]any, error) {
 		user = u.User.Username()
 	}
 	if user == "" {
-		return nil, fmt.Errorf("tuic: missing uuid")
+		return nil, linkverdict.New(linkverdict.Malformed, "Missing TUIC user ID or token.")
 	}
 
 	p := map[string]any{
@@ -48,7 +48,7 @@ func tuicProxy(link, name string) (map[string]any, error) {
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
-	if err := requireTLSSecurity(q, "tuic"); err != nil {
+	if err := requireTLSSecurity(q); err != nil {
 		return nil, err
 	}
 	if sni := q.Get("sni"); sni != "" {
@@ -62,17 +62,17 @@ func tuicProxy(link, name string) (map[string]any, error) {
 	}
 	if cc := strings.ToLower(strings.TrimSpace(q.Get("congestion_control"))); cc != "" {
 		if !slices.Contains(tuicCongestionControls, cc) {
-			return nil, fmt.Errorf("tuic: congestion control %q is not supported", cc)
+			return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported TUIC congestion control.")
 		}
 		p["congestion-controller"] = cc
 	}
 	if mode := strings.ToLower(strings.TrimSpace(q.Get("udp_relay_mode"))); mode != "" {
 		if mode != "native" && mode != "quic" {
-			return nil, fmt.Errorf("tuic: udp relay mode %q is not supported", mode)
+			return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported TUIC UDP relay mode.")
 		}
 		p["udp-relay-mode"] = mode
 	}
-	if err := applyCertChecks(p, q, "tuic"); err != nil {
+	if err := applyCertChecks(p, q); err != nil {
 		return nil, err
 	}
 	return p, nil

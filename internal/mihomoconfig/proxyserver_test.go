@@ -82,7 +82,7 @@ func TestEveryOutboundCarriesUDP(t *testing.T) {
 	wireguard := "[Interface]\nPrivateKey = gTsOy/CY9QScEmonjo7Wt6yF7WxLJXOBgpd24MmUH0Y=\nAddress = 10.0.0.2/32\n" +
 		"[Peer]\nPublicKey = kVNWJ0pOFM11/p62BQNCmJQIffiVca8AipT6DTXxeVA=\nEndpoint = 203.0.113.5:51820\n"
 	for name, link := range map[string]string{
-		"vless reality": "vless://" + testUUID + "@203.0.113.5:443?type=tcp&security=reality&sni=www.example.com&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f9e232c6fb72d&flow=xtls-rprx-vision",
+		"vless reality": "vless://" + testUUID + "@203.0.113.5:443?type=tcp&security=reality&sni=www.example.com&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f9e232c6fb72d&flow=xtls-rprx-vision",
 		"vless ws tls":  "vless://" + testUUID + "@203.0.113.5:443?type=ws&security=tls&sni=cdn.example.com&path=%2Fws",
 		"vmess":         vmess,
 		"shadowsocks":   "ss://aes-128-gcm:pass@203.0.113.5:8388",

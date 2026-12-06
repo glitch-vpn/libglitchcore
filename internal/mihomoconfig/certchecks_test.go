@@ -24,7 +24,7 @@ func TestCertChecks_VLESSAndTrojan(t *testing.T) {
 			map[string]any{"servername": "a.example.com", "fingerprint": testCertPin, "name-cert-verify": "cert.example.com", "skip-cert-verify": nil},
 		},
 		"vless_reality_has_no_certificate": {
-			testVLESSLink + "security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&allowInsecure=1",
+			testVLESSLink + "security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&allowInsecure=1",
 			map[string]any{"skip-cert-verify": nil},
 		},
 		"trojan_allowInsecure_true": {testTrojanLink + "allowInsecure=true", map[string]any{"skip-cert-verify": true}},

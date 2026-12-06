@@ -13,6 +13,8 @@ import (
 	"github.com/metacubex/mihomo/component/proxydialer"
 	C "github.com/metacubex/mihomo/constant"
 	D "github.com/miekg/dns"
+
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 )
 
 // hopLookupTimeout bounds one name's lookup through the hops before it.
@@ -26,7 +28,7 @@ var udpProxyTypes = []any{"hysteria2", "tuic", "wireguard"}
 // asked of, through the hop before it, when the caller names none.
 const DefaultHopResolver = "1.1.1.1:53"
 
-var errEchLookup = errors.New("a hop after the first cannot look up its ECH config, which would leave outside the hop before it; give the config list in the link")
+var errEchLookup = linkverdict.New(linkverdict.Unsafe, "A later hop must provide its ECH config list so the lookup does not bypass the preceding hop.")
 
 // refuseEchLookup: ech=1 with no config list makes mihomo look the name up
 // with its own resolver.

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/xhttplink"
 )
 
@@ -60,7 +61,7 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 	}
 	_, extra, err := xhttplink.ParseExtra(q.Get("extra"), nil)
 	if err != nil {
-		return nil, err
+		return nil, linkverdict.Wrap(linkverdict.Invalid, "Invalid XHTTP extra settings.", err)
 	}
 	fields, err := xhttpObject(extra, xhttpExtraPath)
 	if err != nil {
@@ -82,7 +83,7 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 	}
 	if download != nil {
 		if opts["mode"] == "stream-one" {
-			return nil, fmt.Errorf("%s.downloadSettings cannot be used with stream-one mode", xhttpExtraPath)
+			return nil, linkverdict.New(linkverdict.Unsupported, "XHTTP downloadSettings cannot be used with stream-one mode.")
 		}
 		if err := xhttpCheckSplitRequest(opts); err != nil {
 			return nil, err
@@ -143,16 +144,16 @@ func xhttpNormalizeUpload(opts map[string]any) error {
 	}
 	if table, _ := opts["session-table"].(string); table != "" {
 		if table == "uuid" {
-			return fmt.Errorf("%s.sessionIDTable uuid is not supported on mihomo", xhttpExtraPath)
+			return linkverdict.New(linkverdict.Unsupported, "XHTTP sessionIDTable uuid is not supported on mihomo.")
 		}
 		if length, _ := opts["session-length"].(string); length == "" {
-			return fmt.Errorf("%s.sessionIDTable requires sessionIDLength", xhttpExtraPath)
+			return linkverdict.New(linkverdict.Invalid, "XHTTP sessionIDTable requires sessionIDLength.")
 		}
 	}
 	placement := opts["uplink-data-placement"]
 	if placement == "header" || placement == "cookie" {
 		if !packetUp {
-			return fmt.Errorf("%s.uplinkDataPlacement requires packet-up mode", xhttpExtraPath)
+			return linkverdict.New(linkverdict.Invalid, "XHTTP uplinkDataPlacement requires packet-up mode.")
 		}
 		if value, _ := opts["uplink-data-key"].(string); value == "" {
 			opts["uplink-data-key"] = "X-Data"
@@ -169,7 +170,7 @@ func xhttpNormalizeUpload(opts map[string]any) error {
 			return xhttpInvalid(xhttpExtraPath + ".uplinkHTTPMethod")
 		}
 		if method == "GET" && !packetUp {
-			return fmt.Errorf("%s.uplinkHTTPMethod GET requires packet-up mode", xhttpExtraPath)
+			return linkverdict.New(linkverdict.Invalid, "XHTTP uplinkHTTPMethod GET requires packet-up mode.")
 		}
 		opts["uplink-http-method"] = method
 	}
@@ -188,11 +189,13 @@ func xhttpCheckSplitRequest(upload map[string]any) error {
 		{"seq-key", "seqKey", ""},
 	} {
 		if value, _ := upload[field.key].(string); value != "" && value != field.fallback {
-			return fmt.Errorf("%s.%s cannot be separated from downloadSettings on mihomo", xhttpExtraPath, field.source)
+			return linkverdict.Wrap(linkverdict.Unsupported, "Mihomo cannot separate this XHTTP setting from the download request.",
+				fmt.Errorf("%s.%s cannot be separated from downloadSettings on mihomo", xhttpExtraPath, field.source))
 		}
 	}
 	if upload["x-padding-obfs-mode"] == true {
-		return fmt.Errorf("%s.xPaddingObfsMode cannot be separated from downloadSettings on mihomo", xhttpExtraPath)
+		return linkverdict.Wrap(linkverdict.Unsupported, "Mihomo cannot separate XHTTP padding obfuscation from the download request.",
+			fmt.Errorf("%s.xPaddingObfsMode cannot be separated from downloadSettings on mihomo", xhttpExtraPath))
 	}
 	return nil
 }
@@ -238,7 +241,7 @@ func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error)
 		return nil, err
 	}
 	if tlsFields != nil && security != "tls" || realityFields != nil && security != "reality" {
-		return nil, fmt.Errorf("%s has security settings that do not match security", path)
+		return nil, linkverdict.New(linkverdict.Invalid, "XHTTP download has security settings that do not match security.")
 	}
 
 	// A separate xray stream's security is independent; mihomo inherits omitted options.
@@ -272,7 +275,7 @@ func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error)
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("%s.security is not supported on mihomo", path)
+		return nil, linkverdict.Wrap(linkverdict.Unsupported, "Unsupported XHTTP download security.", fmt.Errorf("%s.security is not supported on mihomo", path))
 	}
 
 	var hasTransport bool
@@ -285,7 +288,7 @@ func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error)
 			continue
 		}
 		if hasTransport {
-			return nil, fmt.Errorf("%s cannot combine xhttpSettings and splithttpSettings", path)
+			return nil, linkverdict.New(linkverdict.Invalid, "XHTTP download cannot combine xhttpSettings and splithttpSettings.")
 		}
 		hasTransport = true
 		if err := xhttpDownloadTransport(transport, ds, path+"."+name); err != nil {
@@ -293,7 +296,7 @@ func xhttpDownload(fields, proxy, upload map[string]any) (map[string]any, error)
 		}
 	}
 	if value, _ := ds["path"].(string); strings.Contains(value, "?") {
-		return nil, fmt.Errorf("%s path cannot carry a query on mihomo", path)
+		return nil, linkverdict.New(linkverdict.Unsupported, "XHTTP download path cannot carry a query on mihomo.")
 	}
 	return ds, xhttpRejectFields(fields, path, "sockopt", "finalmask", "rawSettings", "tcpSettings", "kcpSettings",
 		"grpcSettings", "wsSettings", "httpupgradeSettings", "hysteriaSettings", "masqueSettings", "xdriveSettings")
@@ -349,7 +352,8 @@ func xhttpDownloadTLS(fields, ds map[string]any, path string) error {
 		return err
 	}
 	if ds["skip-cert-verify"] == true {
-		return fmt.Errorf("%s.allowInsecure is not supported on mihomo for xhttp download", path)
+		return linkverdict.Wrap(linkverdict.Unsupported, "Mihomo cannot skip certificate verification for an XHTTP download.",
+			fmt.Errorf("%s.allowInsecure is not supported on mihomo for xhttp download", path))
 	}
 	fp, _ := ds["client-fingerprint"].(string)
 	switch fp = strings.ToLower(fp); fp {
@@ -360,15 +364,16 @@ func xhttpDownloadTLS(fields, ds map[string]any, path string) error {
 	case "unsafe":
 		fp = ""
 	default:
-		if !xhttpClientFingerprint(fp) {
+		if !validLinkFingerprint(fp) {
 			return xhttpInvalid(path + ".fingerprint")
 		}
 		if isXHTTPH3(ds["alpn"]) {
-			return fmt.Errorf("%s.fingerprint is not supported with HTTP/3", path)
+			return linkverdict.New(linkverdict.Unsupported, "XHTTP download client fingerprint is not supported with HTTP/3.")
 		}
 	}
 	if alpn, _ := ds["alpn"].([]string); fp != "" && len(alpn) == 1 && alpn[0] == "http/1.1" {
-		return fmt.Errorf("%s.fingerprint cannot enforce HTTP/1.1 ALPN on mihomo", path)
+		return linkverdict.Wrap(linkverdict.Unsupported, "Mihomo cannot enforce HTTP/1.1 ALPN with an XHTTP download client fingerprint.",
+			fmt.Errorf("%s.fingerprint cannot enforce HTTP/1.1 ALPN on mihomo", path))
 	}
 	ds["client-fingerprint"] = fp
 	if raw, ok := fields["echconfiglist"]; ok {
@@ -378,11 +383,14 @@ func xhttpDownloadTLS(fields, ds map[string]any, path string) error {
 		}
 		if value = strings.TrimSpace(value); value != "" {
 			if _, err := base64.StdEncoding.DecodeString(value); err != nil {
-				return fmt.Errorf("%s.echConfigList must be a static base64 ECHConfigList", path)
+				return linkverdict.New(linkverdict.Invalid, "XHTTP download echConfigList must be a static base64 ECHConfigList.")
 			}
 			ds["ech-opts"] = map[string]any{"enable": true, "config": value}
 		}
 		delete(fields, "echconfiglist")
+	}
+	if err := validateCertPin(ds); err != nil {
+		return err
 	}
 	return xhttpRejectFields(fields, path, "certificates", "enableSessionResumption", "disableSystemRoot", "minVersion", "maxVersion",
 		"cipherSuites", "rejectUnknownSni", "curvePreferences", "masterKeyLog", "echServerKeys", "echSockopt", "useSystemCA")
@@ -400,7 +408,7 @@ func xhttpDownloadReality(fields, ds map[string]any, path string) error {
 	if fp == "" {
 		fp = "chrome"
 	}
-	if !xhttpClientFingerprint(fp) {
+	if !validLinkFingerprint(fp) {
 		return xhttpInvalid(path + ".fingerprint")
 	}
 	ds["client-fingerprint"] = fp
@@ -420,7 +428,7 @@ func xhttpDownloadReality(fields, ds map[string]any, path string) error {
 		delete(fields, "password")
 	}
 	if reality["public-key"] == nil || reality["public-key"] == "" {
-		return fmt.Errorf("%s requires a public key", path)
+		return linkverdict.New(linkverdict.Invalid, "XHTTP download realitySettings requires a public key.")
 	}
 	ds["reality-opts"] = reality
 	return xhttpRejectFields(fields, path, "spiderX", "mldsa65Verify", "show", "masterKeyLog", "target", "dest", "type",
@@ -433,16 +441,6 @@ func isXHTTPH3(raw any) bool {
 	return len(alpn) == 1 && alpn[0] == "h3"
 }
 
-func xhttpClientFingerprint(fp string) bool {
-	switch fp {
-	case "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random",
-		"chrome120", "firefox120", "safari16", "chrome_psk", "chrome_psk_shuffle",
-		"chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk", "randomized":
-		return true
-	}
-	return false
-}
-
 func xhttpObject(raw any, path string) (map[string]any, error) {
 	obj, ok := raw.(xhttplink.Object)
 	if !ok {
@@ -452,7 +450,7 @@ func xhttpObject(raw any, path string) (map[string]any, error) {
 	for _, field := range obj {
 		k := xhttplink.FoldName(field.Name)
 		if _, exists := fields[k]; exists {
-			return nil, fmt.Errorf("%s contains a duplicate field", path)
+			return nil, linkverdict.Wrap(linkverdict.Invalid, "XHTTP settings contain a duplicate field.", fmt.Errorf("%s contains a duplicate field", path))
 		}
 		fields[k] = field.Value
 	}
@@ -489,17 +487,17 @@ func xhttpMapFields(fields, dest map[string]any, path string, specs []xhttpField
 func xhttpRejectFields(fields map[string]any, path string, unsupported ...string) error {
 	for _, name := range unsupported {
 		if _, ok := fields[strings.ToLower(name)]; ok {
-			return fmt.Errorf("%s.%s is not supported on mihomo", path, name)
+			return linkverdict.Wrap(linkverdict.Unsupported, "Mihomo does not support this XHTTP setting.", fmt.Errorf("%s.%s is not supported on mihomo", path, name))
 		}
 	}
 	if len(fields) != 0 {
-		return fmt.Errorf("%s contains an unsupported field", path)
+		return linkverdict.Wrap(linkverdict.Unsupported, "Mihomo does not support this XHTTP setting.", fmt.Errorf("%s contains an unsupported field", path))
 	}
 	return nil
 }
 
 func xhttpInvalid(path string) error {
-	return fmt.Errorf("%s has an invalid value", path)
+	return linkverdict.Wrap(linkverdict.Invalid, "Invalid XHTTP setting.", fmt.Errorf("%s has an invalid value", path))
 }
 
 func xhttpReuse(fields, opts map[string]any, path string) error {
@@ -512,7 +510,8 @@ func xhttpReuse(fields, opts map[string]any, path string) error {
 		return err
 	}
 	if xhttpRangeIsSet(mapped["max-connections"]) && xhttpRangeIsSet(mapped["max-concurrency"]) {
-		return fmt.Errorf("%s.xmux cannot combine maxConnections and maxConcurrency", path)
+		return linkverdict.Wrap(linkverdict.Invalid, "XHTTP xmux cannot combine maxConnections and maxConcurrency.",
+			fmt.Errorf("%s.xmux cannot combine maxConnections and maxConcurrency", path))
 	}
 	keepAlive, _ := mapped["h-keep-alive-period"].(int)
 	nonzero := keepAlive != 0

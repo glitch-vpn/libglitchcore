@@ -250,7 +250,7 @@ func TestBuildConfig_ValidatesViaMihomoParser(t *testing.T) {
 		{
 			name: "multi_link_url_test_group",
 			links: []string{
-				"vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision",
+				"vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision",
 				"ss://aes-128-gcm:pass@5.6.7.8:8388",
 			},
 			proxies: 2,
@@ -468,7 +468,7 @@ AllowedIPs = 0.0.0.0/0, ::/0
 Endpoint = 144.31.233.161:585`
 
 	links := []string{
-		"vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision",
+		"vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision",
 		awgconfig.EncodeLink(awgINI, "wg"),
 	}
 	cfg, err := BuildConfig(links, Inbound{MixedPort: 17890}, Options{}, routing.Profile{})
@@ -486,7 +486,7 @@ Endpoint = 144.31.233.161:585`
 
 func TestLinkNames(t *testing.T) {
 	links := []string{
-		"vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision#%F0%9F%87%B3%F0%9F%87%B1%20NL",
+		"vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision#%F0%9F%87%B3%F0%9F%87%B1%20NL",
 		"ss://aes-128-gcm:pass@5.6.7.8:8388#\U0001F1F3\U0001F1F1 NL", // same display name -> deduped
 		"ss://aes-128-gcm:pass@9.9.9.9:8388",                         // no fragment -> proxy-2
 	}
@@ -671,7 +671,7 @@ func TestBalancerStrategy(t *testing.T) {
 }
 
 func TestBuildConfig_TunInbound(t *testing.T) {
-	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
+	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
 
 	dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"https://dns.google/dns-query"}}
 	fd, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{FileDescriptor: 42, DNS: dns}}, Options{}, routing.Profile{})
@@ -704,7 +704,7 @@ func TestBuildConfig_TunInbound(t *testing.T) {
 func TestBuildConfig_TunDNSAnswersAAAAUnlessIPv6Off(t *testing.T) {
 	// mihomo drops the v6 fake-ip range on a host without global IPv6.
 	t.Setenv("SKIP_SYSTEM_IPV6_CHECK", "1")
-	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
+	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
 	for _, mode := range []string{dnsconfig.ModeFakeIP, dnsconfig.ModeNormal} {
 		dns := dnsconfig.Config{Mode: mode, Servers: []string{"1.1.1.1"}}
 		on, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{FileDescriptor: 42, DNS: dns}}, Options{}, routing.Profile{})
@@ -732,7 +732,7 @@ func TestBuildConfig_TunDNSAnswersAAAAUnlessIPv6Off(t *testing.T) {
 }
 
 func TestBuildConfig_GeoAssetsAreCallerSupplied(t *testing.T) {
-	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
+	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
 	home := t.TempDir()
 	prev := C.Path.HomeDir()
 	C.SetHomeDir(home)
@@ -783,7 +783,7 @@ func TestBuildConfig_GeoAssetsAreCallerSupplied(t *testing.T) {
 }
 
 func TestBuildConfig_HostsAndDirectNameServer(t *testing.T) {
-	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
+	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
 	dns := dnsconfig.Config{
 		Mode:          dnsconfig.ModeFakeIP,
 		Servers:       []string{"https://dns.google/dns-query"},
@@ -815,7 +815,7 @@ func TestBuildConfig_HostsAndDirectNameServer(t *testing.T) {
 }
 
 func TestBuildConfig_BridgeFakeIP(t *testing.T) {
-	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
+	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
 	dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"https://dns.google/dns-query"}}
 
 	cfg, err := BuildConfig([]string{link}, Inbound{Bridge: true, DNS: dns}, Options{}, routing.Profile{})
@@ -1002,7 +1002,7 @@ func TestBuildConfig_FakeIPFilterAgreesWithDNSValidation(t *testing.T) {
 }
 
 func TestVlessProxy_RealityOnlyOverTransportsMihomoRunsItOver(t *testing.T) {
-	base := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?security=reality&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com"
+	base := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com"
 	for _, transport := range []string{"", "&type=tcp", "&type=raw", "&type=grpc&serviceName=s", "&type=xhttp&path=%2Fp", "&type=h2", "&type=http"} {
 		if _, err := ProxyMapFromLink(base + transport); err != nil {
 			t.Errorf("%q: %v", transport, err)
@@ -1017,7 +1017,7 @@ func TestVlessProxy_RealityOnlyOverTransportsMihomoRunsItOver(t *testing.T) {
 
 func TestVlessProxy_RealityIsReadTrimmedAndCaseFolded(t *testing.T) {
 	for _, security := range []string{"Reality", "%20reality", "REALITY%20"} {
-		link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?security=" + security + "&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com"
+		link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?security=" + security + "&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com"
 		p, err := ProxyMapFromLink(link)
 		if err != nil {
 			t.Fatalf("%q: %v", security, err)

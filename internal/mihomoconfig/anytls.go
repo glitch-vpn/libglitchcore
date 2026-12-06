@@ -1,9 +1,9 @@
 package mihomoconfig
 
 import (
-	"fmt"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 )
 
@@ -16,7 +16,7 @@ func anytlsProxy(link, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	port, err := portOrDefault(u, "anytls")
+	port, err := portOrDefault(u)
 	if err != nil {
 		return nil, err
 	}
@@ -28,17 +28,17 @@ func anytlsProxy(link, name string) (map[string]any, error) {
 		}
 	}
 	if password == "" {
-		return nil, fmt.Errorf("anytls: missing password")
+		return nil, linkverdict.New(linkverdict.Malformed, "Missing AnyTLS password.")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
-	if err := requireTLSSecurity(q, "anytls"); err != nil {
+	if err := requireTLSSecurity(q); err != nil {
 		return nil, err
 	}
 	switch network := strings.ToLower(strings.TrimSpace(q.Get("type"))); network {
 	case "", "tcp", "raw":
 	default:
-		return nil, fmt.Errorf("anytls: transport %q is not supported", network)
+		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported AnyTLS transport.")
 	}
 
 	p := map[string]any{
@@ -62,7 +62,7 @@ func anytlsProxy(link, name string) (map[string]any, error) {
 	if alpn := splitCSV(q.Get("alpn")); len(alpn) > 0 {
 		p["alpn"] = alpn
 	}
-	if err := applyCertChecks(p, q, "anytls"); err != nil {
+	if err := applyCertChecks(p, q); err != nil {
 		return nil, err
 	}
 	return p, nil

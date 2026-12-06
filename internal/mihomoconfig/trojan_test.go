@@ -121,14 +121,14 @@ func TestBuildConfig_TrojanRealityThroughMihomoParser(t *testing.T) {
 	if proxy, ok := cfg.Proxies["Reality"]; !ok || proxy.Type().String() != "Trojan" {
 		t.Fatalf("trojan proxy missing; have %v", cfg.Proxies)
 	}
-	bad := "trojan://made-up-password@203.0.113.5:443?security=reality&pbk=not-a-key&sid=ab12"
+	bad := "trojan://made-up-password@203.0.113.5:443?security=reality&fp=chrome&pbk=not-a-key&sid=ab12"
 	if _, err := BuildConfig([]string{bad}, Inbound{MixedPort: 17890}, Options{}, routing.Profile{}); err == nil {
 		t.Fatal("BuildConfig accepted a Trojan REALITY link with an invalid public key")
 	}
 }
 
 func TestTrojanProxy_RealityOnlyOverTransportsMihomoRunsItOver(t *testing.T) {
-	base := "trojan://made-up-password@203.0.113.5:443?security=reality&sni=sni.example.com&pbk=" + trojanRealityPublicKey + "&sid=ab12"
+	base := "trojan://made-up-password@203.0.113.5:443?security=reality&sni=sni.example.com&fp=chrome&pbk=" + trojanRealityPublicKey + "&sid=ab12"
 	for _, transport := range []string{"", "&type=tcp", "&type=raw", "&type=grpc&serviceName=s"} {
 		if _, err := ProxyMapFromLink(base + transport); err != nil {
 			t.Errorf("%q: %v", transport, err)
