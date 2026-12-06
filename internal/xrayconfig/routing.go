@@ -134,10 +134,10 @@ func isDirectAddress(e routing.Entry) bool {
 	return e.Target == routing.TargetDirect && e.ByAddress()
 }
 
-// directFinalRules mirrors the tier's address entries up to its last direct
+// directFirewallRules mirrors the tier's address entries up to its last direct
 // one: the outbound resolves a name again, and an address an entry ahead of a
 // direct one sends elsewhere must not be dialed direct.
-func directFinalRules(entries []routing.Entry) []freedomFinalRule {
+func directFirewallRules(entries []routing.Entry) []freedomFirewallRule {
 	var addresses []routing.Entry
 	end := 0
 	for _, e := range entries {
@@ -148,7 +148,7 @@ func directFinalRules(entries []routing.Entry) []freedomFinalRule {
 			end = len(addresses)
 		}
 	}
-	var rules []freedomFinalRule
+	var rules []freedomFirewallRule
 	for _, e := range addresses[:end] {
 		action := "block"
 		if isDirectAddress(e) {
@@ -158,7 +158,7 @@ func directFinalRules(entries []routing.Entry) []freedomFinalRule {
 			rules[n-1].IP = append(rules[n-1].IP, xrayMatcher(e))
 			continue
 		}
-		rules = append(rules, freedomFinalRule{Action: action, IP: []string{xrayMatcher(e)}})
+		rules = append(rules, freedomFirewallRule{Action: action, IP: []string{xrayMatcher(e)}})
 	}
 	return rules
 }
@@ -183,7 +183,9 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 		ensureOutbound(cfg, directTag, directOutbound(p, directTag))
 	}
 	if needBlock {
-		ensureOutbound(cfg, blockTag, xrayConf.OutboundDetourConfig{Protocol: "blackhole", Tag: blockTag})
+		noDelay := 0
+		settings := freedomFirewallSettings([]freedomFirewallRule{{Action: "block", Delay: &noDelay, LogLevel: "none"}})
+		ensureOutbound(cfg, blockTag, xrayConf.OutboundDetourConfig{Protocol: "freedom", Tag: blockTag, Settings: settings})
 	}
 
 	// IPIfNonMatch resolves a name only when no rule matched it, so the app's
@@ -269,7 +271,7 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 		directByIP := direct
 		if slices.ContainsFunc(entries, isDirectAddress) && p.ResolvedMode() == ModeProxyAll {
 			directByIP = target{tag: tierDirectTag(i)}
-			ensureOutbound(cfg, directByIP.tag, tierDirectOutbound(p, directByIP.tag, directFinalRules(entries)))
+			ensureOutbound(cfg, directByIP.tag, tierDirectOutbound(p, directByIP.tag, directFirewallRules(entries)))
 		}
 		rules = append(rules, stepRules(tier.Steps(), nil, func(step routing.Step) target {
 			switch {
@@ -402,11 +404,7 @@ func blockAddresses(tiers []routing.Tier) []string {
 // forceDirectOutbound dials any address but the blocked ones.
 func forceDirectOutbound(p RoutingProfile, tag string, blocked []string) xrayConf.OutboundDetourConfig {
 	ob := directOutbound(p, tag)
-	settings, _ := json.Marshal(struct {
-		FinalRules []freedomFinalRule `json:"finalRules"`
-	}{[]freedomFinalRule{{Action: "block", IP: blocked}}})
-	raw := json.RawMessage(settings)
-	ob.Settings = &raw
+	ob.Settings = freedomFirewallSettings([]freedomFirewallRule{{Action: "block", IP: blocked}})
 	return ob
 }
 
@@ -414,26 +412,31 @@ func tierDirectTag(tierIndex int) string {
 	return fmt.Sprintf("%s-%d", directTag, tierIndex)
 }
 
-type freedomFinalRule struct {
-	Action     string   `json:"action"`
-	IP         []string `json:"ip,omitempty"`
-	BlockDelay *int     `json:"blockDelay,omitempty"`
+type freedomFirewallRule struct {
+	Action   string   `json:"action"`
+	IP       []string `json:"ip,omitempty"`
+	Delay    *int     `json:"delay,omitempty"`
+	LogLevel string   `json:"logLevel,omitempty"`
+}
+
+func freedomFirewallSettings(rules []freedomFirewallRule) *json.RawMessage {
+	settings, _ := json.Marshal(struct {
+		Firewall []freedomFirewallRule `json:"firewall"`
+	}{rules})
+	raw := json.RawMessage(settings)
+	return &raw
 }
 
 // tierDirectOutbound dials only an address its rules allow: the router takes
 // a name when any of its addresses is in a direct entry, and the outbound
-// resolves it again. Its finalRules refuse a name the entries cover in part,
+// resolves it again. Its firewall refuses a name the entries cover in part,
 // or a sniffed flow whose own address they miss, here and at once; xray cannot
 // move a flow to another outbound once routing has chosen this one, so it is
 // not tunnelled.
-func tierDirectOutbound(p RoutingProfile, tag string, rules []freedomFinalRule) xrayConf.OutboundDetourConfig {
+func tierDirectOutbound(p RoutingProfile, tag string, rules []freedomFirewallRule) xrayConf.OutboundDetourConfig {
 	ob := directOutbound(p, tag)
 	noDelay := 0
-	settings, _ := json.Marshal(struct {
-		FinalRules []freedomFinalRule `json:"finalRules"`
-	}{append(rules, freedomFinalRule{Action: "block", BlockDelay: &noDelay})})
-	raw := json.RawMessage(settings)
-	ob.Settings = &raw
+	ob.Settings = freedomFirewallSettings(append(rules, freedomFirewallRule{Action: "block", Delay: &noDelay}))
 	return ob
 }
 

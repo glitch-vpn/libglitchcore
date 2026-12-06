@@ -215,17 +215,26 @@ func TestApply_DisableIPv6AndUDP(t *testing.T) {
 	if len(rules[3].Domain) != 1 || rules[3].Domain[0] != "domain:ads.example" {
 		t.Fatalf("explicit block matchers must follow the exit-echo rule: %+v", rules[3])
 	}
-	if !hasOutbound(cfg, blockTag) {
-		t.Fatal("blackhole outbound missing")
+	var foundBlock bool
+	for _, ob := range cfg.OutboundConfigs {
+		if ob.Tag == blockTag {
+			foundBlock = true
+			if ob.Protocol != "freedom" || ob.Settings == nil ||
+				string(*ob.Settings) != `{"firewall":[{"action":"block","delay":0,"logLevel":"none"}]}` {
+				t.Fatal("blocking outbound must use an immediate, silent firewall rule")
+			}
+		}
+	}
+	if !foundBlock {
+		t.Fatal("blocking outbound missing")
 	}
 	if _, err := cfg.Build(); err != nil {
 		t.Fatalf("xray rejected disable rules: %v", err)
 	}
 
-	// Either flag alone still forces the blackhole outbound.
 	cfg, _ = applyTo(t, RoutingProfile{DisableUDP: true}, "proxy", false)
 	if !hasOutbound(cfg, blockTag) {
-		t.Fatal("DisableUDP alone must add the blackhole outbound")
+		t.Fatal("DisableUDP alone must add the blocking outbound")
 	}
 	if _, err := cfg.Build(); err != nil {
 		t.Fatalf("xray rejected DisableUDP-only rules: %v", err)
@@ -419,7 +428,7 @@ func TestApply_TierDirectOutboundRefusesNarrowerAddresses(t *testing.T) {
 		}},
 	}, "proxy", false)
 	var settings struct {
-		FinalRules []freedomFinalRule `json:"finalRules"`
+		Firewall []freedomFirewallRule `json:"firewall"`
 	}
 	for _, ob := range cfg.OutboundConfigs {
 		if ob.Tag == tierDirectTag(0) {
@@ -429,7 +438,7 @@ func TestApply_TierDirectOutboundRefusesNarrowerAddresses(t *testing.T) {
 		}
 	}
 	var got []string
-	for _, r := range settings.FinalRules {
+	for _, r := range settings.Firewall {
 		got = append(got, r.Action+" "+strings.Join(r.IP, ","))
 	}
 	want := []string{
@@ -440,6 +449,10 @@ func TestApply_TierDirectOutboundRefusesNarrowerAddresses(t *testing.T) {
 		"block ",
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("final rules = %q, want %q", got, want)
+		t.Fatalf("firewall rules = %q, want %q", got, want)
+	}
+	last := settings.Firewall[len(settings.Firewall)-1]
+	if last.Delay == nil || *last.Delay != 0 {
+		t.Fatalf("fallback block delay = %v, want explicit zero", last.Delay)
 	}
 }
