@@ -3,15 +3,20 @@
 package core
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
-	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	"github.com/xtls/xray-core/common/buf"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/features/outbound"
 	vmessOutbound "github.com/xtls/xray-core/proxy/vmess/outbound"
 	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/pipe"
 )
 
 func newXrayMuxTestHandler(t *testing.T, link string, opts engineOpts) outbound.Handler {
@@ -23,25 +28,17 @@ func newXrayMuxTestHandler(t *testing.T, link string, opts engineOpts) outbound.
 	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, opts.muxConcurrency, opts.xudpConcurrency); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := res.Config.Build()
-	if err != nil {
-		t.Fatal(err)
-	}
-	inst, err := xraydialer.NewProbe(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(xraydialer.Release)
-	t.Cleanup(func() { _ = inst.Close() })
-	if err := attachXrayMultiplex(inst, nil, xrayMuxTags(res.OutboundTags, opts)); err != nil {
-		t.Fatal(err)
-	}
-	manager := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
-	return manager.GetHandler(xrayconfig.OutboundTag)
+	handler, _ := buildXrayMuxFixture(t, res, nil, xrayMuxTags(res.OutboundTags, opts))
+	return handler
 }
 
 func TestXrayMuxNegativeXUDPBypassesTCPPool(t *testing.T) {
-	const link = "vmess://01234567-89ab-cdef-0123-456789abcdef@127.0.0.1:1"
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	echo := addrPortOf(udpEcho(t))
+	port := startLocalVMessServer(t, id, fmt.Sprintf(`"outbounds":[
+		{"protocol":"freedom","settings":{"redirect":%q,"firewall":[{"action":"allow"}]}}
+	]`, echo.String()))
+	link := fmt.Sprintf("vmess://%s@127.0.0.1:%d", id, port)
 	handler, ok := newXrayMuxTestHandler(t, link, engineOpts{muxConcurrency: 8, xudpConcurrency: -1}).(*managedMuxHandler)
 	if !ok || handler.plain == nil || handler.managed || handler.settings.GetConcurrency() != 8 {
 		t.Fatal("negative XUDP must add an unpooled UDP handler without replacing native TCP multiplex")
@@ -53,6 +50,61 @@ func TestXrayMuxNegativeXUDPBypassesTCPPool(t *testing.T) {
 	if settings.(*vmessOutbound.Config).GetMultiplex() != nil {
 		t.Fatal("UDP fallback still has multiplex enabled")
 	}
+
+	const payload = "negative XUDP"
+	t.Run("UDP/443 rejected", func(t *testing.T) {
+		reply, _, _, err := dispatchXrayMuxUDP(t, handler, 443, payload, true)
+		if reply != "" || err == nil || !strings.Contains(err.Error(), "XUDP rejected UDP/443 traffic") {
+			t.Fatalf("UDP/443 reply = %q, outbound error = %v; want policy rejection", reply, err)
+		}
+	})
+	t.Run("other UDP bypasses TCP pool", func(t *testing.T) {
+		reply, name, readErr, err := dispatchXrayMuxUDP(t, handler, echo.Port(), payload, false)
+		if readErr != nil || reply != payload {
+			t.Fatalf("UDP reply = %q, read error = %v, outbound error = %v; want %q", reply, readErr, err, payload)
+		}
+		// A native pool sets the protocol on its carrier's outbound, not this flow's.
+		if name != "vmess" {
+			t.Fatalf("flow outbound protocol = %q, want an unpooled VMess dispatch", name)
+		}
+	})
+}
+
+func dispatchXrayMuxUDP(t *testing.T, handler outbound.Handler, port uint16, payload string, closeUplink bool) (reply, protocol string, readErr, dispatchErr error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var feedback xrayMuxErrorFeedback
+	target := xrayNet.UDPDestination(xrayNet.LocalHostIP, xrayNet.Port(port))
+	ob := &session.Outbound{Target: target, OriginalTarget: target}
+	ctx = session.ContextWithOutbounds(session.TrackedConnectionError(ctx, &feedback), []*session.Outbound{ob})
+	uplink, send := pipe.New()
+	receive, downlink := pipe.New()
+	if err := send.WriteMultiBuffer(buf.MergeBytes(nil, []byte(payload))); err != nil {
+		t.Fatal(err)
+	}
+	if closeUplink {
+		_ = send.Close()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.Dispatch(ctx, &transport.Link{Reader: uplink, Writer: downlink})
+	}()
+	batch, readErr := receive.ReadMultiBufferTimeout(5 * time.Second)
+	defer buf.ReleaseMulti(batch)
+	cancel()
+	uplink.Interrupt()
+	receive.Interrupt()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dispatch did not end after cancellation")
+	}
+	for _, packet := range batch {
+		reply += string(packet.Bytes())
+	}
+	return reply, ob.Name, readErr, feedback.err
 }
 
 type xrayMuxErrorFeedback struct{ err error }

@@ -109,7 +109,7 @@ func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) 
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if h.settings == nil {
-		// The legacy UDP/443 reject applied even with no active pools.
+		// A mux request rejects UDP/443 even without an active pool.
 		if ob.Target.Network == xrayNet.Network_UDP && ob.Target.Port == 443 {
 			session.SubmitOutboundErrorToOriginator(ctx, errors.New("XUDP rejected UDP/443 traffic"))
 			common.Interrupt(link.Reader)

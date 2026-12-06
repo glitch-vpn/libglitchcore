@@ -81,7 +81,7 @@ type engineOpts struct {
 	sniffing bool
 	probeURL string
 	liveness livenessTimings
-	// xray Mux (mihomo ignores); muxConcurrency==0 = off.
+	// Only xray VLESS and VMess get mux pools; muxConcurrency == 0 disables mux.
 	muxConcurrency  int
 	xudpConcurrency int
 	fingerprint     string
