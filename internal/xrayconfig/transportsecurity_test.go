@@ -29,6 +29,8 @@ func TestTransportSecurity_VLESSWithoutTLSToAPublicServerIsRefused(t *testing.T)
 		"no_security":   "vless://" + testVMessUUID + "@1.2.3.4:443?type=ws&path=/x",
 		"public_domain": "vless://" + testVMessUUID + "@vpn.example.org:443?type=grpc&serviceName=s",
 		"public_ipv6":   "vless://" + testVMessUUID + "@[2001:4860:4860::8888]:443",
+		"cgnat":         "vless://" + testVMessUUID + "@100.64.0.9:443",
+		"unspecified":   "vless://" + testVMessUUID + "@0.0.0.0:443",
 	} {
 		_, err := BuildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
 		if err == nil || !strings.Contains(err.Error(), "no TLS, REALITY or VLESS encryption") {
@@ -42,7 +44,7 @@ func TestTransportSecurity_PrivateServersAndSecuredLinksPass(t *testing.T) {
 	for name, link := range map[string]string{
 		"lan_ip":        "vless://" + testVMessUUID + "@192.168.1.10:443",
 		"loopback":      "vless://" + testVMessUUID + "@127.0.0.1:443",
-		"cgnat":         "vless://" + testVMessUUID + "@100.64.0.9:443",
+		"link_local":    "vless://" + testVMessUUID + "@169.254.1.1:443",
 		"ula_ipv6":      "vless://" + testVMessUUID + "@[fd00::1]:443",
 		"localhost":     "vless://" + testVMessUUID + "@localhost:443",
 		"tls_public":    "vless://" + testVMessUUID + "@1.2.3.4:443?security=tls&sni=a.example.com",

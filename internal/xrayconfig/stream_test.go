@@ -14,6 +14,7 @@ import (
 const (
 	testVMessUUID  = "6f4b7a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 	testVLESSLink  = "vless://" + testVMessUUID + "@203.0.113.5:443?"
+	testLocalVLESS = "vless://" + testVMessUUID + "@127.0.0.1:443?"
 	testTrojanLink = "trojan://made-up-password@203.0.113.5:443?"
 	testPin        = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
@@ -52,7 +53,7 @@ func TestStream_SkipVerificationIsRefusedNamingPCS(t *testing.T) {
 
 func TestStream_SkipVerificationWithoutTLSIsHarmless(t *testing.T) {
 	for name, link := range map[string]string{
-		"vless": testVLESSLink + "security=none&allowInsecure=1",
+		"vless": testLocalVLESS + "security=none&allowInsecure=1",
 		"vmess": vmessShared(t, map[string]any{"tls": "", "insecure": "1"}),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -79,12 +80,12 @@ func TestStream_PinnedCertificateReachesVLESSAndTrojan(t *testing.T) {
 
 func TestStream_UnmappedTransportOrSecurityIsRefused(t *testing.T) {
 	cases := map[string]string{
-		"vless_kcp":         testVLESSLink + "type=kcp",
+		"vless_kcp":         testLocalVLESS + "type=kcp",
 		"vless_h2":          testVLESSLink + "type=h2&security=tls",
 		"vless_http":        testVLESSLink + "type=http&security=tls",
 		"vless_quic":        testVLESSLink + "type=quic&security=tls",
-		"vless_unknown":     testVLESSLink + "type=meek",
-		"vless_tcp_header":  testVLESSLink + "type=tcp&headerType=http",
+		"vless_unknown":     testLocalVLESS + "type=meek",
+		"vless_tcp_header":  testLocalVLESS + "type=tcp&headerType=http",
 		"vless_security":    testVLESSLink + "security=xtls",
 		"trojan_kcp":        testTrojanLink + "type=kcp",
 		"trojan_grpc_typo":  testTrojanLink + "type=gprc",
@@ -102,11 +103,11 @@ func TestStream_UnmappedTransportOrSecurityIsRefused(t *testing.T) {
 
 func TestStream_EachMappedTransportReachesXray(t *testing.T) {
 	for name, c := range map[string]struct{ link, network string }{
-		"vless_raw":         {testVLESSLink + "type=raw", "tcp"},
-		"vless_websocket":   {testVLESSLink + "type=websocket&path=/w", "websocket"},
+		"vless_raw":         {testLocalVLESS + "type=raw", "tcp"},
+		"vless_websocket":   {testLocalVLESS + "type=websocket&path=/w", "websocket"},
 		"vless_splithttp":   {testVLESSLink + "type=splithttp&security=tls", "xhttp"},
-		"vless_grpc":        {testVLESSLink + "type=grpc&serviceName=svc", "grpc"},
-		"vless_httpupgrade": {testVLESSLink + "type=httpupgrade&path=/up", "httpupgrade"},
+		"vless_grpc":        {testLocalVLESS + "type=grpc&serviceName=svc", "grpc"},
+		"vless_httpupgrade": {testLocalVLESS + "type=httpupgrade&path=/up", "httpupgrade"},
 		"trojan_tcp_plain":  {testTrojanLink + "type=tcp&headerType=none", "tcp"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -294,7 +295,7 @@ func TestStream_XHTTPRejectsEnvironmentReferencesAtParseTime(t *testing.T) {
 		})
 	}
 
-	buildLink(t, testVLESSLink+"type=xhttp&extra="+url.QueryEscape(
+	buildLink(t, testLocalVLESS+"type=xhttp&extra="+url.QueryEscape(
 		`{"headers":{"X-Literal":"env:example"},"downloadSettings":{`+entry+`,"path":"env:example"}}`))
 }
 

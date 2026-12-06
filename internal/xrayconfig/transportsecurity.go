@@ -31,7 +31,7 @@ func checkSSCipher(method string) error {
 // not on a private address. address is the one handed to xray, the
 // pre-resolved IPv4 when the lookup succeeds, because that is what xray
 // judges. A link with none of them is refused here with its reason instead
-// of failing the engine start. xray's own private-address lists decide.
+// of failing the engine start.
 func requireTransportSecurity(protocol, address string, secured bool) error {
 	if secured || !isPublicHost(address) {
 		return nil
@@ -43,8 +43,12 @@ func requireTransportSecurity(protocol, address string, secured bool) error {
 }
 
 func isPublicHost(host string) bool {
+	if host == "" {
+		return true
+	}
 	if parsed := xrayNet.ParseAddress(host); parsed.Family().IsIP() {
-		return !geodata.GetPrivateIPMatcher().Match(parsed.IP())
+		ip := parsed.IP()
+		return !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
 	}
 	name := strings.TrimSuffix(strings.ToLower(host), ".")
 	return !geodata.GetPrivateDomainMatcher().MatchAny(name)

@@ -121,7 +121,7 @@ func startRoutedInstance(t *testing.T, prof routing.Profile, proxyAddress string
 // routeFlows runs each flow through xray's own router on the built config.
 func routeFlows(t *testing.T, prof routing.Profile, flows []routedFlow) {
 	t.Helper()
-	inst := startRoutedInstance(t, prof, "192.0.2.1:443", fakeIPHosts(map[string][]string{
+	inst := startRoutedInstance(t, prof, "127.0.0.1:1", fakeIPHosts(map[string][]string{
 		"mixed.test": {"10.255.255.1", "203.0.113.7"},
 		"cn.test":    {"203.0.113.7"},
 	}))
@@ -321,7 +321,7 @@ func TestApply_PerAppNamesAreNotLookedUp(t *testing.T) {
 		LocalNetworks:  true,
 		DomainStrategy: "IPIfNonMatch",
 	}
-	inst := startRoutedInstance(t, prof, "192.0.2.1:443", dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{resolver}})
+	inst := startRoutedInstance(t, prof, "127.0.0.1:1", dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{resolver}})
 	tcp := xnet.Network_TCP
 	pickRoutes(t, inst, []routedFlow{{"force unmatched name", ForceProxyTag, tcp, "unmatched.test", 443, OutboundTag}})
 	if n := queries.Load(); n != 0 {
@@ -533,7 +533,7 @@ func routeTierFlows(t *testing.T, tier routing.Tier, hosts map[string][]string, 
 			t.Run(mode+"/"+strategy, func(t *testing.T) {
 				useGeoFiles(t)
 				prof := routing.Profile{Mode: mode, Tiers: []routing.Tier{tier}, DomainStrategy: strategy}
-				inst := startRoutedInstance(t, prof, "192.0.2.1:443", fakeIPHosts(hosts))
+				inst := startRoutedInstance(t, prof, "127.0.0.1:1", fakeIPHosts(hosts))
 				for _, f := range flows {
 					want := f.want[strategy]
 					switch {

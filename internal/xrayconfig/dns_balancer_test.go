@@ -158,7 +158,7 @@ func TestApplyDNS_RoutingLookupsFollowTheBalancerPastADeadFirstServer(t *testing
 // The resolvers' queries take the balancer where there is one, and the
 // first server otherwise, by a rule ahead of the tiers.
 func TestApplyDNS_ResolverQueriesFollowTheBalancer(t *testing.T) {
-	links := []string{dnsTestLink, "vless://11111111-1111-1111-1111-111111111111@192.0.2.2:443?type=tcp&security=none"}
+	links := []string{dnsTestLink, "vless://11111111-1111-1111-1111-111111111111@192.0.2.2:443?type=tcp&security=tls"}
 	cases := []struct {
 		name  string
 		links []string

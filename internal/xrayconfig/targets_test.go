@@ -26,7 +26,7 @@ const (
 	poolLink  = "ss://chacha20-ietf-poly1305:pw@192.0.2.10:8388#pool"
 	linkOne   = "ss://chacha20-ietf-poly1305:pw@one.example:8388#one"
 	linkTwo   = "ss://chacha20-ietf-poly1305:pw@two.example:8388#two"
-	linkThree = "vless://11111111-1111-1111-1111-111111111111@192.0.2.13:443?type=tcp&security=none#three"
+	linkThree = "vless://11111111-1111-1111-1111-111111111111@192.0.2.13:443?type=tcp&security=tls#three"
 )
 
 func namedProfile(routes ...routing.Route) routing.Profile {

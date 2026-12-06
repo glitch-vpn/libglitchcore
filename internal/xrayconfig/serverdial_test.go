@@ -118,7 +118,7 @@ func TestManagedXHTTPRejectsFoldedDownloadKeys(t *testing.T) {
 
 func TestManagedXHTTPDownloadIPv6Literal(t *testing.T) {
 	const extra = `{"downloadSettings":{"address":"2001:db8::1","port":443,"network":"xhttp"}}`
-	link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(extra)
+	link := testLocalVLESS + "type=xhttp&extra=" + url.QueryEscape(extra)
 	res, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
 	if err != nil {
 		t.Fatal(err)

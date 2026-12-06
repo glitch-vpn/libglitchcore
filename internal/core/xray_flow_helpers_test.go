@@ -102,7 +102,7 @@ func requireNoThirdPartyReply(t *testing.T, e xrayEntry) {
 	}
 }
 
-const vlessTestLink = "vless://11111111-1111-1111-1111-111111111111@192.0.2.1:443?type=tcp&security=none#t"
+const vlessTestLink = "vless://11111111-1111-1111-1111-111111111111@192.0.2.1:443?type=tcp&security=tls#t"
 
 // tcpEcho echoes until the client half-closes, then writes "eof" and closes,
 // so a client that half-closes sees "eof" only if its FIN reached the server.
