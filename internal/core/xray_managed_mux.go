@@ -5,8 +5,10 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xrayNet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/retry"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -138,7 +141,7 @@ func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) 
 	attribution := dialAttribution(ctx)
 	lane, err := pool.acquire(h, attribution, limit, pool == &h.udp)
 	if err != nil {
-		session.SubmitOutboundErrorToOriginator(ctx, owntraffic.Unavailable)
+		session.SubmitOutboundErrorToOriginator(ctx, muxCarrierFailure(err))
 		common.Interrupt(link.Reader)
 		common.Interrupt(link.Writer)
 		return
@@ -152,7 +155,7 @@ func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) 
 		}
 	}
 	err = lane.proxy.Process(ctx, link, lane)
-	common.Interrupt(reader)
+	defer common.Interrupt(reader)
 	var completion interface{ DeferWriterClose() bool }
 	switch {
 	case errors.As(err, &completion) && completion.DeferWriterClose():
@@ -160,9 +163,15 @@ func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) 
 	case err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled):
 		common.Close(writer)
 	case errors.Is(err, io.ErrClosedPipe):
+		pool.mu.Lock()
+		closed := pool.closed
+		pool.mu.Unlock()
+		if closed {
+			session.SubmitOutboundErrorToOriginator(ctx, owntraffic.Stale)
+		}
 		common.Interrupt(writer)
 	default:
-		session.SubmitOutboundErrorToOriginator(ctx, owntraffic.Unavailable)
+		session.SubmitOutboundErrorToOriginator(ctx, muxCarrierFailure(err))
 		common.Interrupt(writer)
 	}
 }
@@ -222,7 +231,42 @@ func (l *managedMuxLane) Dial(ctx context.Context, dest xrayNet.Destination) (st
 	if stop() {
 		finish()
 	}
+	// Xray's retry error renders attempts without unwrapping them.
+	var reason owntraffic.Failure
+	if errors.As(err, &reason) {
+		return conn, fmt.Errorf("%s%w]", muxDialFailurePrefix, reason)
+	}
 	return conn, err
+}
+
+const muxDialFailurePrefix = "[managed mux carrier: "
+
+func muxCarrierFailure(err error) error {
+	var reason owntraffic.Failure
+	if errors.As(err, &reason) {
+		return err
+	}
+	if xraydialer.IsIdentityError(err) {
+		return owntraffic.Identity
+	}
+	if errors.Is(err, retry.ErrRetryFailed) {
+		for _, attempt := range strings.Split(err.Error(), muxDialFailurePrefix)[1:] {
+			value, _, ok := strings.Cut(attempt, "]")
+			resolved := owntraffic.Failure(value)
+			if ok && owntraffic.Reason(resolved) == resolved {
+				if resolved == owntraffic.Identity {
+					return resolved
+				}
+				if reason == "" || resolved == owntraffic.Stale {
+					reason = resolved
+				}
+			}
+		}
+		if reason != "" {
+			return reason
+		}
+	}
+	return owntraffic.Unavailable
 }
 
 type managedMuxLaneConfig struct {

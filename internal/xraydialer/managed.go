@@ -740,23 +740,26 @@ func (e *managedError) recordSocketAttempt(err error) {
 	e.mu.Unlock()
 }
 
+// IsIdentityError also recognizes handshake failures rendered by Xray's retry wrapper.
+func IsIdentityError(err error) bool {
+	text := err.Error()
+	return strings.Contains(text, "pinnedPeerCertSha256") || strings.Contains(text, "peer cert is invalid") ||
+		strings.Contains(text, "x509:") || strings.Contains(text, "REALITY: processed invalid connection")
+}
+
 func (e *managedError) SubmitError(err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// Xray's retry error renders, but does not unwrap, the individual attempts.
-	text := err.Error()
-	switch {
-	case strings.Contains(text, "pinnedPeerCertSha256"), strings.Contains(text, "peer cert is invalid"),
-		strings.Contains(text, "x509:"), strings.Contains(text, "REALITY: processed invalid connection"):
+	if IsIdentityError(err) {
 		e.terminal = owntraffic.Identity
-	default:
-		reason := owntraffic.Reason(err)
-		if reason == owntraffic.Destination && e.socket != nil {
-			reason = owntraffic.Reason(e.socket)
-		}
-		if e.terminal != owntraffic.Identity {
-			e.terminal = reason
-		}
+		return
+	}
+	reason := owntraffic.Reason(err)
+	if reason == owntraffic.Destination && e.socket != nil {
+		reason = owntraffic.Reason(e.socket)
+	}
+	if e.terminal != owntraffic.Identity {
+		e.terminal = reason
 	}
 }
 
