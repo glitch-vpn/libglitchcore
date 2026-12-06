@@ -538,10 +538,38 @@ type managedError struct {
 	failed   bool
 	sockets  map[*socketConn]bool
 	flowID   xrayCtx.ID
+	flowCtx  context.Context
 	retried  atomic.Bool
 }
 
-type managedErrorKey struct{}
+type (
+	managedErrorKey         struct{}
+	outboundDialObserverKey struct{}
+)
+
+// FlowValue looks up key on ctx, falling back to the tracked flow's context
+// when a transport dial (such as gRPC) preserves only the flow ID.
+func FlowValue(ctx context.Context, key any) any {
+	if v := ctx.Value(key); v != nil {
+		return v
+	}
+	if tracker := flowTrackerFor(ctx); tracker != nil && tracker.flowCtx != nil {
+		return tracker.flowCtx.Value(key)
+	}
+	return nil
+}
+
+// WithOutboundDialObserver attaches a callback invoked when a tracked dial
+// targets an outbound tag on an xray instance.
+func WithOutboundDialObserver(ctx context.Context, fn func(*xrayCore.Instance, string)) context.Context {
+	return context.WithValue(ctx, outboundDialObserverKey{}, fn)
+}
+
+func NotifyOutboundDial(ctx context.Context, inst *xrayCore.Instance, tag string) {
+	if fn, _ := FlowValue(ctx, outboundDialObserverKey{}).(func(*xrayCore.Instance, string)); fn != nil && inst != nil && tag != "" {
+		fn(inst, tag)
+	}
+}
 
 func TrackFlow(ctx context.Context) (context.Context, func()) {
 	if !managedSocketsEnabled.Load() {
@@ -555,13 +583,24 @@ func TrackFlow(ctx context.Context) (context.Context, func()) {
 }
 
 func attachManagedError(ctx context.Context) (context.Context, *managedError) {
+	tracker := &managedError{flowCtx: ctx}
 	id := xrayCtx.IDFromContext(ctx)
-	if id == 0 {
-		id = xraySession.NewID()
-		ctx = xrayCtx.ContextWithID(ctx, id)
+	if id != 0 {
+		if _, loaded := flowTrackers.LoadOrStore(id, tracker); loaded {
+			id = 0
+		}
 	}
-	tracker := &managedError{flowID: id}
-	flowTrackers.Store(id, tracker)
+	for id == 0 {
+		cand := xraySession.NewID()
+		if cand == 0 {
+			continue
+		}
+		if _, loaded := flowTrackers.LoadOrStore(cand, tracker); !loaded {
+			id = cand
+			ctx = xrayCtx.ContextWithID(ctx, id)
+		}
+	}
+	tracker.flowID = id
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn:              func(info httptrace.GotConnInfo) { tracker.releaseHTTPConn(info) },
 		GotFirstResponseByte: func() { tracker.releasePendingHTTPConns() },
@@ -625,7 +664,7 @@ func (e *managedError) releasePendingHTTPConns() {
 
 func (e *managedError) finish() {
 	if e.flowID != 0 {
-		flowTrackers.Delete(e.flowID)
+		flowTrackers.CompareAndDelete(e.flowID, e)
 	}
 	e.mu.Lock()
 	var toClose []*socketConn
@@ -743,6 +782,9 @@ func (c managedConn) checked(err error) error {
 
 func DialManaged(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, addr string) (net.Conn, error) {
 	ctx, tracker := attachManagedError(ctx)
+	if outboundTag != "" {
+		NotifyOutboundDial(ctx, inst, outboundTag)
+	}
 	conn, err := Dial(ctx, inst, outboundTag, network, addr)
 	if err != nil {
 		tracker.closeSockets()

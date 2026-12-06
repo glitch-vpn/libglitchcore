@@ -17,6 +17,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	xrayCtx "github.com/xtls/xray-core/common/ctx"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xrayProxy "github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
@@ -281,6 +282,55 @@ func TestManagedHTTPSocketReleasedAfterGotConnSurvivesSubmitError(t *testing.T) 
 	_ = conn.Close()
 	if open.Load() != 0 {
 		t.Fatalf("socket stayed open after transport closed it: open=%d", open.Load())
+	}
+}
+
+func TestFlowTrackersDoNotOverwriteOrDeleteExistingEntry(t *testing.T) {
+	type ctxKey struct{}
+	outerBase := context.WithValue(xrayCtx.ContextWithID(t.Context(), 42), ctxKey{}, "outer")
+	outerCtx, outer := attachManagedError(outerBase)
+	defer outer.finish()
+	if outer.flowID != 42 {
+		t.Fatalf("outer flowID = %d, want 42", outer.flowID)
+	}
+
+	// Simulate a chain hop's DialManaged running with the outer flow's context and ID.
+	innerCtx, inner := attachManagedError(outerCtx)
+	if inner.flowID == outer.flowID {
+		inner.finish()
+		t.Fatalf("inner tracker reused occupied outer flowID %d", outer.flowID)
+	}
+	idOnlyOuter := xrayCtx.ContextWithID(t.Context(), outer.flowID)
+	if got := flowTrackerFor(idOnlyOuter); got != outer {
+		inner.finish()
+		t.Fatalf("outer tracker entry overwritten: got %p, want %p", got, outer)
+	}
+	if got := FlowValue(idOnlyOuter, ctxKey{}); got != "outer" {
+		inner.finish()
+		t.Fatalf("FlowValue(idOnlyOuter) = %v, want outer", got)
+	}
+	idOnlyInner := xrayCtx.ContextWithID(t.Context(), inner.flowID)
+	if got := flowTrackerFor(idOnlyInner); got != inner || xrayCtx.IDFromContext(innerCtx) != inner.flowID {
+		inner.finish()
+		t.Fatalf("inner tracker not bound to fresh ID %d", inner.flowID)
+	}
+
+	inner.finish()
+	if got := flowTrackerFor(idOnlyOuter); got != outer {
+		t.Fatalf("inner finish deleted outer tracker entry: got %p, want %p", got, outer)
+	}
+
+	outer.finish()
+	if got := flowTrackerFor(idOnlyOuter); got != nil {
+		t.Fatalf("outer finish left entry behind: %p", got)
+	}
+
+	// Reusing ID 42 after outer finishes must not be deleted by a repeat outer.finish().
+	_, third := attachManagedError(xrayCtx.ContextWithID(t.Context(), 42))
+	defer third.finish()
+	outer.finish()
+	if got := flowTrackerFor(idOnlyOuter); got != third {
+		t.Fatalf("repeat outer finish deleted replacement tracker: got %p, want %p", got, third)
 	}
 }
 

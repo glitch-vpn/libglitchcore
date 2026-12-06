@@ -367,6 +367,7 @@ func (x *CoreController) newXrayInstance(cfg *xrayCore.Config, exitTags []string
 		cancel()
 		return nil, err
 	}
+	counter.inst.Store(inst)
 	x.xrayUserTraffic.Store(counter)
 	x.xrayLife, x.xrayLifeCancel = life, cancel
 	// The instance registered its own log app as xray's handler, which holds

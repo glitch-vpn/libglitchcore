@@ -39,6 +39,7 @@ import (
 // server that answers but reaches nothing moves.
 type xrayUserTraffic struct {
 	exit   map[string]bool
+	inst   atomic.Pointer[xrayCore.Instance]
 	rx, tx atomic.Uint64
 }
 
@@ -128,7 +129,7 @@ func init() {
 		// the dispatcher an outbound manager whose handlers of the main exit tell a
 		// flow when its route reaches them.
 		err = xrayCore.RequireFeatures(ctx, func(handlers outbound.Manager, router routing.Router, policies policy.Manager, statistics stats.Manager, _ dns.Client) error {
-			return defaultDispatcher.Init(&dispatcher.Config{}, &xrayExitManager{Manager: handlers, exit: counted.exit}, router, policies, statistics)
+			return defaultDispatcher.Init(&dispatcher.Config{}, &xrayExitManager{Manager: handlers, exit: counted.exit, traffic: counted}, router, policies, statistics)
 		})
 		if err != nil {
 			return nil, err
@@ -155,7 +156,8 @@ func countUserTraffic(cfg *xrayCore.Config) bool {
 // other handler is the instance's own.
 type xrayExitManager struct {
 	outbound.Manager
-	exit map[string]bool
+	exit    map[string]bool
+	traffic *xrayUserTraffic
 }
 
 func (m *xrayExitManager) GetHandler(tag string) outbound.Handler {
@@ -170,13 +172,14 @@ func (m *xrayExitManager) announcing(handler outbound.Handler) outbound.Handler 
 	if handler == nil {
 		return nil
 	}
-	return xrayExitHandler{Handler: handler, isExit: m.exit[handler.Tag()]}
+	return xrayExitHandler{Handler: handler, isExit: m.exit[handler.Tag()], traffic: m.traffic}
 }
 
 // xrayExitHandler tracks managed flow cleanup and reports main-exit flows.
 type xrayExitHandler struct {
 	outbound.Handler
-	isExit bool
+	isExit  bool
+	traffic *xrayUserTraffic
 }
 
 func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
@@ -187,6 +190,9 @@ func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
 	}
 	ctx, finish := xraydialer.TrackFlow(ctx)
 	defer finish()
+	if h.traffic != nil {
+		xraydialer.NotifyOutboundDial(ctx, h.traffic.inst.Load(), h.Handler.Tag())
+	}
 	h.Handler.Dispatch(ctx, link)
 }
 
