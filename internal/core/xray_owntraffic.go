@@ -281,6 +281,7 @@ func (c *chainConn) Read(p []byte) (int, error) {
 
 type resolvingGuard struct {
 	recursed atomic.Bool
+	done     atomic.Bool
 	mu       sync.Mutex
 	cancels  []context.CancelFunc
 }
@@ -351,11 +352,14 @@ var (
 )
 
 func registerActiveOutboundGuard(session *owntraffic.Session, inst *xrayCore.Instance, tag, host string, guard *resolvingGuard) {
-	if session == nil || inst == nil || tag == "" {
+	if session == nil || inst == nil || tag == "" || guard == nil {
 		return
 	}
 	activeOutboundGuardsMu.Lock()
 	defer activeOutboundGuardsMu.Unlock()
+	if guard.done.Load() {
+		return
+	}
 	for _, entry := range activeOutboundGuards {
 		if entry.guard == guard && entry.inst == inst && entry.tag == tag {
 			return
@@ -367,6 +371,10 @@ func registerActiveOutboundGuard(session *owntraffic.Session, inst *xrayCore.Ins
 }
 
 func unregisterActiveOutboundGuards(guard *resolvingGuard) {
+	if guard == nil {
+		return
+	}
+	guard.done.Store(true)
 	activeOutboundGuardsMu.Lock()
 	activeOutboundGuards = slices.DeleteFunc(activeOutboundGuards, func(entry activeOutboundGuardEntry) bool {
 		return entry.guard == guard
@@ -381,6 +389,9 @@ func findActiveOutboundGuard(session *owntraffic.Session, inst *xrayCore.Instanc
 	activeOutboundGuardsMu.Lock()
 	defer activeOutboundGuardsMu.Unlock()
 	for _, entry := range activeOutboundGuards {
+		if entry.guard.done.Load() {
+			continue
+		}
 		if entry.session == session && entry.inst == inst && entry.tag == tag && owntraffic.SameHost(entry.host, host) {
 			return entry.guard
 		}

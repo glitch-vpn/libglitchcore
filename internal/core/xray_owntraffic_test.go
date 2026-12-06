@@ -1211,6 +1211,64 @@ func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
 	}
 }
 
+func TestXrayManagedLateOutboundDialNotificationDoesNotStickGuard(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSockets())
+	session := owntraffic.NewSession()
+	defer session.Close()
+	inst := &xrayCore.Instance{}
+	var guard resolvingGuard
+
+	var capturedCtx context.Context
+	wrapped := wrapActiveServerGuard(owntraffic.Path{
+		ID: "active",
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			capturedCtx = ctx
+			return nil, owntraffic.Unavailable
+		},
+	}, session, "entry.test", &guard)
+	if _, err := wrapped.Dial(t.Context(), "tcp", "[3000::53]:443"); !errors.Is(err, owntraffic.Unavailable) {
+		t.Fatalf("wrapped dial = %v, want Unavailable", err)
+	}
+	unregisterActiveOutboundGuards(&guard)
+
+	// Simulate xrayExitHandler.Dispatch notifying after unregisterActiveOutboundGuards has already run.
+	xraydialer.NotifyOutboundDial(capturedCtx, inst, xrayconfig.OutboundTag)
+
+	if got := findActiveOutboundGuard(session, inst, xrayconfig.OutboundTag, "entry.test"); got != nil {
+		t.Fatalf("late NotifyOutboundDial left stale guard %p registered", got)
+	}
+
+	// A subsequent dial of that outbound with openConns==0 must proceed normally rather than abort as recursion.
+	checkedIP := netip.MustParseAddr("3000::12")
+	route := ownTrafficRoute{
+		session: session,
+		policy:  owntraffic.Policy{Version: 1, Revision: 1, Scope: "vpn", Kind: owntraffic.PhysicalDirect},
+		backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
+			return owntraffic.Path{
+				ID: "underlay", ResolverID: "system",
+				Lookup: func(_ context.Context, _ string, family owntraffic.Family) (owntraffic.Answers, error) {
+					if family != owntraffic.IPv6 {
+						return owntraffic.Answers{}, owntraffic.Destination
+					}
+					return owntraffic.Answers{Addresses: []netip.Addr{checkedIP}}, nil
+				},
+				Dial: func(_ context.Context, _, _ string) (net.Conn, error) {
+					local, remote := net.Pipe()
+					remote.Close()
+					return local, nil
+				},
+			}, nil
+		}},
+	}
+	var openConns atomic.Int32
+	ctx := context.WithValue(t.Context(), managedOutboundContextKey{}, managedOutboundContext{inst: inst, openConns: &openConns})
+	conn, err := route.dialXrayServer(ctx, xrayconfig.ServerDialTarget{Tag: xrayconfig.OutboundTag, Link: "vmess://entry", Host: "entry.test"}, "tcp", "entry.test:443", owntraffic.Path{})
+	if err != nil {
+		t.Fatalf("later dial after late NotifyOutboundDial failed: %v", err)
+	}
+	conn.Close()
+}
+
 func TestXrayManagedFirstHopAnswerKeptAcrossZeroTTLAndDialRetries(t *testing.T) {
 	t.Cleanup(xraydialer.EnableManagedSockets())
 	first := netip.MustParseAddr("3000::1")
