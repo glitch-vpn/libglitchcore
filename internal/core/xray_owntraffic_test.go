@@ -1254,22 +1254,24 @@ func TestXrayManagedMuxRejectsRecursionInEitherOrder(t *testing.T) {
 	defer guard.finish()
 	node := &resolvingNode{guard: guard}
 	var dependency muxDialDependency
+	carrier := xrayDialAttribution{dependency: &dependency}
+	lookup := xrayDialAttribution{node: node}
 	cycle := false
 	wait := &muxResolutionWait{resolution: guard.resolution, aborts: func(n *resolvingNode) bool {
 		cycle = n.guard == guard
 		return cycle
 	}}
-	if !dependency.waitOn(wait) || cycle {
+	if !carrier.waitOn(wait) || cycle {
 		t.Fatal("a cache join without an admitted lookup was refused")
 	}
-	if dependency.tryTrackLookup(node) || cycle {
+	if dependency.tryTrackLookup(lookup) || cycle {
 		t.Fatal("lookup must skip the waiting lane without aborting its own resolution")
 	}
 	dependency.resolved(wait)
-	if !dependency.tryTrackLookup(node) {
+	if !dependency.tryTrackLookup(lookup) {
 		t.Fatal("lane without a pending resolution refused the lookup")
 	}
-	if dependency.waitOn(wait) || !cycle {
+	if carrier.waitOn(wait) || !cycle {
 		t.Fatal("worker joined a resolution it was already carrying")
 	}
 }

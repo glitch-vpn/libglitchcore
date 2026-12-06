@@ -135,15 +135,15 @@ func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) 
 		return
 	}
 
-	node, _ := dialAttribution(ctx)
-	lane, err := pool.acquire(h, node, limit, pool == &h.udp)
+	attribution := dialAttribution(ctx)
+	lane, err := pool.acquire(h, attribution, limit, pool == &h.udp)
 	if err != nil {
 		session.SubmitOutboundErrorToOriginator(ctx, owntraffic.Unavailable)
 		common.Interrupt(link.Reader)
 		common.Interrupt(link.Writer)
 		return
 	}
-	defer pool.release(lane)
+	defer pool.release(lane, attribution)
 	reader, writer := link.Reader, link.Writer
 	if ob.Target.Network == xrayNet.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != ob.Target.Address {
 		link = &transport.Link{
@@ -186,26 +186,40 @@ type managedMuxPool struct {
 // that needs its answer. The lane admits streams below the native pool's limits.
 type managedMuxLane struct {
 	*xrayOutbound.Handler
-	proxy      proxy.Outbound
-	first      *resolvingNode
-	dependency muxDialDependency
-	started    atomic.Bool
-	active     int32
-	uses       int
-	idleSince  time.Time
+	proxy       proxy.Outbound
+	dependency  muxDialDependency
+	carrierDone atomic.Pointer[<-chan struct{}]
+	active      int32
+	uses        int
+	idleSince   time.Time
+}
+
+func (l *managedMuxLane) warm() bool {
+	done := l.carrierDone.Load()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-*done:
+		return false
+	default:
+		return true
+	}
 }
 
 func (l *managedMuxLane) Dial(ctx context.Context, dest xrayNet.Destination) (stat.Connection, error) {
-	var node *resolvingNode
-	if l.started.CompareAndSwap(false, true) {
-		node = l.first
-	}
-	ctx = xraydialer.WithRecursionGuard(ctx, muxAttribution{node, &l.dependency})
+	l.carrierDone.Store(nil)
+	ctx = xraydialer.WithRecursionGuard(ctx, xrayDialAttribution{dependency: &l.dependency})
 	ctx, finish := xraydialer.TrackFlow(ctx)
 	// XHTTP can use the flow ID to open sockets after Dial has returned.
 	stop := context.AfterFunc(ctx, finish)
 	conn, err := l.Handler.Dial(ctx, dest)
-	if err != nil && stop() {
+	if err == nil {
+		done := ctx.Done()
+		l.carrierDone.Store(&done)
+		return conn, nil
+	}
+	if stop() {
 		finish()
 	}
 	return conn, err
@@ -250,40 +264,41 @@ func withXrayMux(settings any, mux *vless.Multiplex) proto.Message {
 
 const managedMuxMaxUses = 128
 
-func (p *managedMuxPool) acquire(h *managedMuxHandler, node *resolvingNode, limit int32, udp bool) (*managedMuxLane, error) {
+func (p *managedMuxPool) acquire(h *managedMuxHandler, attribution xrayDialAttribution, limit int32, udp bool) (*managedMuxLane, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, owntraffic.Stale
 	}
 	p.lanes = slices.DeleteFunc(p.lanes, func(l *managedMuxLane) bool {
-		if l.active != 0 || l.uses < managedMuxMaxUses && time.Since(l.idleSince) < 16*time.Second {
+		if l.active != 0 || l.warm() && l.uses < managedMuxMaxUses && time.Since(l.idleSince) < 16*time.Second {
 			return false
 		}
 		common.Close(l.proxy)
 		return true
 	})
 	for _, l := range p.lanes {
-		if l.started.Load() && l.active < limit && l.uses < managedMuxMaxUses && l.dependency.tryTrackLookup(node) {
+		if l.warm() && l.active < limit && l.uses < managedMuxMaxUses && l.dependency.tryTrackLookup(attribution) {
 			l.active++
 			l.uses++
 			return l, nil
 		}
 	}
-	l := &managedMuxLane{Handler: h.Handler, first: node, active: 1, uses: 1}
-	l.dependency.tryTrackLookup(node)
+	l := &managedMuxLane{Handler: h.Handler, active: 1, uses: 1}
 	obj, err := xrayCore.CreateObject(h.instance, &managedMuxLaneConfig{lane: l, udp: udp})
 	if err != nil {
 		return nil, err
 	}
 	l.proxy = obj.(proxy.Outbound)
+	l.dependency.tryTrackLookup(attribution)
 	p.lanes = append(p.lanes, l)
 	return l, nil
 }
 
-func (p *managedMuxPool) release(l *managedMuxLane) {
+func (p *managedMuxPool) release(l *managedMuxLane, attribution xrayDialAttribution) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	l.dependency.untrackLookup(attribution)
 	l.active--
 	if l.active == 0 {
 		l.idleSince = time.Now()

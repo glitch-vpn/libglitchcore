@@ -147,10 +147,12 @@ func (s *xrayManagedSession) attach(inst *xrayCore.Instance, mux ...xrayMuxTag) 
 	return nil
 }
 
+// Admission and DNS waits share this lock because ancestry can cross lanes.
+var muxDependenciesMu sync.Mutex
+
 type muxDialDependency struct {
-	mu      sync.Mutex
 	waits   []*muxResolutionWait
-	lookups []*resolvingNode
+	lookups map[xrayDialAttribution]int
 }
 
 type muxResolutionWait struct {
@@ -158,50 +160,58 @@ type muxResolutionWait struct {
 	aborts     func(*resolvingNode) bool
 }
 
-func (d *muxDialDependency) tryTrackLookup(node *resolvingNode) bool {
-	for node != nil && node.guard.done.Load() {
-		node = node.parent
-	}
-	if node == nil {
+func (d *muxDialDependency) tryTrackLookup(a xrayDialAttribution) bool {
+	if a == (xrayDialAttribution{}) {
 		return true
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for n := node; n != nil; n = n.parent {
-		if !n.guard.done.Load() && slices.ContainsFunc(d.waits, func(w *muxResolutionWait) bool {
+	muxDependenciesMu.Lock()
+	defer muxDependenciesMu.Unlock()
+	if a.anyLookup(func(n *resolvingNode) bool {
+		return slices.ContainsFunc(d.waits, func(w *muxResolutionWait) bool {
 			return n.matchesResolution(w.resolution)
-		}) {
-			return false
-		}
+		})
+	}) {
+		return false
 	}
-	d.lookups = slices.DeleteFunc(d.lookups, func(n *resolvingNode) bool {
-		for ; n != nil; n = n.parent {
-			if !n.guard.done.Load() {
-				return false
-			}
-		}
-		return true
-	})
-	if !slices.Contains(d.lookups, node) {
-		d.lookups = append(d.lookups, node)
+	if d.lookups == nil {
+		d.lookups = make(map[xrayDialAttribution]int)
 	}
+	d.lookups[a]++
 	return true
 }
 
+func (d *muxDialDependency) untrackLookup(a xrayDialAttribution) {
+	if a == (xrayDialAttribution{}) {
+		return
+	}
+	muxDependenciesMu.Lock()
+	defer muxDependenciesMu.Unlock()
+	if d.lookups[a] <= 1 {
+		delete(d.lookups, a)
+	} else {
+		d.lookups[a]--
+	}
+}
+
 // A mux stream and the worker's socket can reach each other in either order.
-func (d *muxDialDependency) waitOn(wait *muxResolutionWait) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if wait.aborts != nil && slices.ContainsFunc(d.lookups, wait.aborts) {
+func (a xrayDialAttribution) waitOn(wait *muxResolutionWait) bool {
+	if a == (xrayDialAttribution{}) {
+		return true
+	}
+	muxDependenciesMu.Lock()
+	defer muxDependenciesMu.Unlock()
+	if wait.aborts != nil && a.anyLookup(wait.aborts) {
 		return false
 	}
-	d.waits = append(d.waits, wait)
+	if d := a.dependency; d != nil {
+		d.waits = append(d.waits, wait)
+	}
 	return true
 }
 
 func (d *muxDialDependency) resolved(wait *muxResolutionWait) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	muxDependenciesMu.Lock()
+	defer muxDependenciesMu.Unlock()
 	d.waits = slices.DeleteFunc(d.waits, func(w *muxResolutionWait) bool { return w == wait })
 }
 
@@ -348,7 +358,7 @@ func (c *chainConn) Read(p []byte) (int, error) {
 
 type resolvingGuard struct {
 	resolution <-chan struct{}
-	parent     *resolvingNode
+	parent     xrayDialAttribution
 	recursed   atomic.Bool
 	done       atomic.Bool
 	mu         sync.Mutex
@@ -395,7 +405,7 @@ type resolvingNode struct {
 	host    string
 	guard   *resolvingGuard
 	lookup  <-chan struct{}
-	parent  *resolvingNode
+	parent  xrayDialAttribution
 	mu      sync.Mutex
 	dials   []resolvingOutbound
 }
@@ -412,25 +422,49 @@ func (n *resolvingNode) matchesResolution(id <-chan struct{}) bool {
 	}
 }
 
-type muxAttribution struct {
+type xrayDialAttribution struct {
 	node       *resolvingNode
 	dependency *muxDialDependency
 }
 
-func dialAttribution(ctx context.Context) (*resolvingNode, *muxDialDependency) {
+func dialAttribution(ctx context.Context) xrayDialAttribution {
 	switch a := xraydialer.RecursionGuard(ctx).(type) {
 	case *resolvingNode:
-		return a, nil
-	case muxAttribution:
-		return a.node, a.dependency
+		return xrayDialAttribution{node: a}
+	case xrayDialAttribution:
+		return a
 	default:
-		return nil, nil
+		return xrayDialAttribution{}
 	}
 }
 
+// anyLookup walks live ancestry under muxDependenciesMu, including across shared carriers.
+func (a xrayDialAttribution) anyLookup(match func(*resolvingNode) bool) bool {
+	seen := make(map[xrayDialAttribution]bool)
+	var visit func(xrayDialAttribution) bool
+	visit = func(at xrayDialAttribution) bool {
+		if at == (xrayDialAttribution{}) || seen[at] {
+			return false
+		}
+		seen[at] = true
+		if n := at.node; n != nil && (!n.guard.done.Load() && match(n) || visit(n.parent)) {
+			return true
+		}
+		if d := at.dependency; d != nil {
+			for lookup := range d.lookups {
+				if visit(lookup) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(a)
+}
+
 func withResolvingGuard(ctx context.Context, session *owntraffic.Session, host string, guard *resolvingGuard) context.Context {
-	parent, _ := dialAttribution(ctx)
-	if parent == nil {
+	parent := dialAttribution(ctx)
+	if parent == (xrayDialAttribution{}) {
 		parent = guard.parent
 	}
 	node := &resolvingNode{
@@ -455,21 +489,15 @@ func (g *resolvingGuard) finish() {
 }
 
 func selfRecursionGuard(node *resolvingNode, session *owntraffic.Session, inst *xrayCore.Instance, tag, host string, resolution <-chan struct{}) *resolvingGuard {
-	if node == nil || session == nil || inst == nil || tag == "" {
+	if node == nil || session == nil || inst == nil || tag == "" ||
+		node.guard.done.Load() || !node.matchesResolution(resolution) || node.session != weak.Make(session) || !owntraffic.SameHost(node.host, host) {
 		return nil
 	}
 	outbound := resolvingOutbound{inst: weak.Make(inst), tag: tag}
-	sessionRef := weak.Make(session)
-	for ; node != nil; node = node.parent {
-		if node.guard.done.Load() || !node.matchesResolution(resolution) || node.session != sessionRef || !owntraffic.SameHost(node.host, host) {
-			continue
-		}
-		node.mu.Lock()
-		matches := slices.Contains(node.dials, outbound)
-		node.mu.Unlock()
-		if matches {
-			return node.guard
-		}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if slices.Contains(node.dials, outbound) {
+		return node.guard
 	}
 	return nil
 }
@@ -736,9 +764,13 @@ func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfi
 		}
 	}
 	inst, _ := ctx.Value(managedOutboundContextKey{}).(*xrayCore.Instance)
-	node, muxDependency := dialAttribution(ctx)
+	attribution := dialAttribution(ctx)
 	watchResolution := func(resolution <-chan struct{}, cancelWait func()) (func(), error) {
 		aborts := func(node *resolvingNode) bool {
+			// A back edge to the exact endpoint lookup is a cycle even through another outbound.
+			if cancelWait == nil && node.guard.resolution == resolution && node.matchesResolution(resolution) {
+				return node.guard.abort()
+			}
 			guard := selfRecursionGuard(node, r.session, inst, target.Tag, target.Host, resolution)
 			if guard == nil {
 				return false
@@ -749,15 +781,12 @@ func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfi
 			}
 			return guard.abort()
 		}
-		if aborts(node) {
+		wait := &muxResolutionWait{resolution: resolution, aborts: aborts}
+		if !attribution.waitOn(wait) {
 			return nil, owntraffic.Unavailable
 		}
-		if muxDependency != nil {
-			wait := &muxResolutionWait{resolution: resolution, aborts: aborts}
-			if !muxDependency.waitOn(wait) {
-				return nil, owntraffic.Unavailable
-			}
-			return func() { muxDependency.resolved(wait) }, nil
+		if d := attribution.dependency; d != nil {
+			return func() { d.resolved(wait) }, nil
 		}
 		return nil, nil
 	}
@@ -772,12 +801,12 @@ func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfi
 		return err
 	}
 	return r.session.ResolveCachedWithJoinCheck(ctx, serverCacheKey(r.policy, target), target.Host, checkJoin, func(work context.Context, resolution <-chan struct{}) (owntraffic.Endpoint, func(), error) {
-		if muxDependency != nil {
+		if d := attribution.dependency; d != nil {
 			wait := &muxResolutionWait{resolution: resolution}
-			muxDependency.waitOn(wait)
-			defer muxDependency.resolved(wait)
+			attribution.waitOn(wait)
+			defer d.resolved(wait)
 		}
-		guard := resolvingGuard{resolution: resolution, parent: node}
+		guard := resolvingGuard{resolution: resolution, parent: attribution}
 		work, cancelWork := context.WithCancelCause(work)
 		defer cancelWork(nil)
 		guard.addCancel(func() { cancelWork(owntraffic.Unavailable) })
