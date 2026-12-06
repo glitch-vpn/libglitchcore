@@ -3,13 +3,17 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -34,6 +38,7 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayProxy "github.com/xtls/xray-core/proxy"
 	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
+	"golang.org/x/net/http2"
 )
 
 func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing.T) {
@@ -629,5 +634,504 @@ func TestXrayManagedFailedHandshakeClosesSocketsImmediatelyAcrossTransports(t *t
 				t.Fatalf("%s accumulated %d simultaneous sockets across retries (total=%d)", tc.name, maxOpen.Load(), total.Load())
 			}
 		})
+	}
+}
+
+func testSelfSignedCertWithPin(t *testing.T, name string) (tls.Certificate, string) {
+	t.Helper()
+	certPEM, keyPEM := testSelfSignedCertPEM(t, name)
+	cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cert.Certificate[0])
+	return cert, hex.EncodeToString(sum[:])
+}
+
+func startLineEchoServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sc := bufio.NewScanner(c)
+				for sc.Scan() {
+					if _, err := fmt.Fprintf(c, "echo:%s\n", sc.Text()); err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestXrayManagedXHTTPSharedH2SurvivesFirstFlowError(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	echoAddr := startLineEchoServer(t)
+
+	// Backend VLESS+xhttp server over h2c on loopback.
+	backendPort := pickLoopbackPort(t)
+	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+		"settings":{"clients":[{"id":%q}],"decryption":"none"},
+		"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/xh","mode":"packet-up"}}}],
+		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, backendPort, id)
+	srv, err := xrayCore.StartInstance("json", []byte(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	backendAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(backendPort))
+	backendTransport := &http.Transport{}
+	t.Cleanup(backendTransport.CloseIdleConnections)
+
+	var failFirstSession atomic.Bool
+	var firstSession atomic.Value
+	firstSession.Store("")
+	abortFirstGet := make(chan struct{})
+	abortFirstGetOnce := sync.OnceFunc(func() { close(abortFirstGet) })
+
+	// TLS h2 front proxy that answers 502 to flow 1's later upload POST and resets flow 1's GET stream while forwarding everything else.
+	cert, pin := testSelfSignedCertWithPin(t, "entry.test")
+	frontLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = frontLn.Close() })
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		isFirstGet := false
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/xh/") {
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/xh/"), "/")
+			if len(parts) > 0 && parts[0] != "" {
+				if firstSession.CompareAndSwap("", parts[0]) {
+					isFirstGet = true
+				}
+			}
+		}
+		if failFirstSession.Load() && r.Method == http.MethodPost {
+			if sid, _ := firstSession.Load().(string); sid != "" && strings.HasPrefix(r.URL.Path, "/xh/"+sid+"/") {
+				abortFirstGetOnce()
+				http.Error(w, "upstream error", http.StatusBadGateway)
+				return
+			}
+		}
+		reqCtx := r.Context()
+		var cancelReq context.CancelFunc
+		if isFirstGet {
+			reqCtx, cancelReq = context.WithCancel(reqCtx)
+			defer cancelReq()
+			go func() {
+				select {
+				case <-abortFirstGet:
+					cancelReq()
+				case <-reqCtx.Done():
+				}
+			}()
+		}
+		outReq, err := http.NewRequestWithContext(reqCtx, r.Method, "http://"+backendAddr+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		outReq.Header = r.Header.Clone()
+		outReq.Host = r.Host
+		resp, err := backendTransport.RoundTrip(outReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vv := range resp.Header {
+			for _, v := range vv {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		flusher, _ := w.(http.Flusher)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			if rerr != nil {
+				if isFirstGet && failFirstSession.Load() {
+					// Reset only flow 1's h2 stream (RST_STREAM) so flow 1 ends with a transport error.
+					panic(http.ErrAbortHandler)
+				}
+				return
+			}
+		}
+	})
+	httpSrv := &http.Server{Handler: handler}
+	if err := http2.ConfigureServer(httpSrv, &http2.Server{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = httpSrv.Close() })
+	go func() { _ = httpSrv.Serve(frontLn) }()
+
+	frontPort := frontLn.Addr().(*net.TCPAddr).Port
+	var dials, open atomic.Int32
+	extra := `{"xmux":{"maxConcurrency":"4"}}`
+	link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/xh&mode=packet-up&security=tls&alpn=h2&pcs=%s&extra=%s", id, frontPort, pin, extra)
+	dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+		ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return xraydialer.DialChecked(ctx, ep, network, addr, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				raw, err := (&net.Dialer{}).DialContext(ctx, network, frontLn.Addr().String())
+				if err != nil {
+					return nil, err
+				}
+				dials.Add(1)
+				open.Add(1)
+				return &trackedCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
+			})
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Release()
+
+	ctx1, cancel1 := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel1()
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel2()
+
+	// Flow 1 opens the shared h2 TCP connection.
+	flow1, err := dialer.Dial(ctx1, "tcp", echoAddr)
+	if err != nil {
+		t.Fatalf("flow1 dial: %v", err)
+	}
+	defer flow1.Close()
+	r1 := bufio.NewReader(flow1)
+	if _, err := io.WriteString(flow1, "f1-init\n"); err != nil {
+		t.Fatalf("flow1 write: %v", err)
+	}
+	if line, err := r1.ReadString('\n'); err != nil || line != "echo:f1-init\n" {
+		t.Fatalf("flow1 read = %q, %v", line, err)
+	}
+
+	// Flow 2 shares the same h2 TCP connection opened by flow 1.
+	flow2, err := dialer.Dial(ctx2, "tcp", echoAddr)
+	if err != nil {
+		t.Fatalf("flow2 dial: %v", err)
+	}
+	defer flow2.Close()
+	r2 := bufio.NewReader(flow2)
+	if _, err := io.WriteString(flow2, "f2-before\n"); err != nil {
+		t.Fatalf("flow2 write: %v", err)
+	}
+	if line, err := r2.ReadString('\n'); err != nil || line != "echo:f2-before\n" {
+		t.Fatalf("flow2 read = %q, %v", line, err)
+	}
+	if dials.Load() != 1 {
+		t.Fatalf("expected flows 1 and 2 to share one h2 connection, got %d dials", dials.Load())
+	}
+
+	// Force flow 1's upload POST to fail with 502 and reset flow 1's stream so flow 1 ends with an error (SubmitError).
+	failFirstSession.Store(true)
+	_, _ = io.WriteString(flow1, "f1-fail\n")
+	if _, err := r1.ReadString('\n'); err == nil {
+		t.Fatal("flow1 unexpectedly survived 502 upload error")
+	}
+	_ = flow1.Close()
+
+	// Flow 2 must keep working over the same shared h2 connection.
+	if _, err := io.WriteString(flow2, "f2-after\n"); err != nil {
+		t.Fatalf("flow2 write after flow1 error: %v", err)
+	}
+	if line, err := r2.ReadString('\n'); err != nil || line != "echo:f2-after\n" {
+		t.Fatalf("flow2 read after flow1 error = %q, %v", line, err)
+	}
+	if dials.Load() != 1 || open.Load() != 1 {
+		t.Fatalf("shared h2 connection was disrupted: dials=%d open=%d, want 1 and 1", dials.Load(), open.Load())
+	}
+}
+
+func TestXrayManagedGRPCRedialAfterGOAWAYKeepsDrainingStreamsOpen(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	echoAddr := startLineEchoServer(t)
+
+	// Backend VLESS+gRPC server over plaintext h2c on loopback.
+	backendPort := pickLoopbackPort(t)
+	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+		"settings":{"clients":[{"id":%q}],"decryption":"none"},
+		"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"svc"}}}],
+		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, backendPort, id)
+	srv, err := xrayCore.StartInstance("json", []byte(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	// TLS front proxy forwarding raw HTTP/2 frames so the test can inject a graceful GOAWAY on conn 1.
+	cert, pin := testSelfSignedCertWithPin(t, "entry.test")
+	frontLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = frontLn.Close() })
+
+	sendGoAway := make(chan struct{})
+	goAwaySent := make(chan struct{})
+	var connNum atomic.Int32
+	go func() {
+		for {
+			clientConn, err := frontLn.Accept()
+			if err != nil {
+				return
+			}
+			n := connNum.Add(1)
+			go func(clientConn net.Conn, connIdx int32) {
+				defer clientConn.Close()
+				backConn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(backendPort)))
+				if err != nil {
+					return
+				}
+				defer backConn.Close()
+
+				var writeMu sync.Mutex
+				if connIdx == 1 {
+					go func() {
+						select {
+						case <-sendGoAway:
+							// RFC 7540 §6.8 graceful GOAWAY (NO_ERROR, LastStreamID=1):
+							// keep stream 1 open while forcing grpc-go to redial for new streams.
+							var frame [17]byte
+							frame[2] = 8    // payload length = 8
+							frame[3] = 0x07 // frame type = GOAWAY
+							binary.BigEndian.PutUint32(frame[9:13], 1)
+							writeMu.Lock()
+							_, _ = clientConn.Write(frame[:])
+							writeMu.Unlock()
+							close(goAwaySent)
+						case <-t.Context().Done():
+						}
+					}()
+				}
+
+				done := make(chan struct{}, 2)
+				go func() {
+					_, _ = io.Copy(backConn, clientConn)
+					done <- struct{}{}
+				}()
+				go func() {
+					// Relay backend -> client frame by frame under writeMu so GOAWAY never splits a frame.
+					var hdr [9]byte
+					for {
+						if _, err := io.ReadFull(backConn, hdr[:]); err != nil {
+							break
+						}
+						length := int(hdr[0])<<16 | int(hdr[1])<<8 | int(hdr[2])
+						payload := make([]byte, length)
+						if _, err := io.ReadFull(backConn, payload); err != nil {
+							break
+						}
+						writeMu.Lock()
+						_, w1 := clientConn.Write(hdr[:])
+						var w2 error
+						if w1 == nil && length > 0 {
+							_, w2 = clientConn.Write(payload)
+						}
+						writeMu.Unlock()
+						if w1 != nil || w2 != nil {
+							break
+						}
+					}
+					done <- struct{}{}
+				}()
+				<-done
+			}(clientConn, n)
+		}
+	}()
+
+	frontPort := frontLn.Addr().(*net.TCPAddr).Port
+	var dials, open atomic.Int32
+	link := fmt.Sprintf("vless://%s@entry.test:%d?type=grpc&serviceName=svc&security=tls&pcs=%s", id, frontPort, pin)
+	dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+		ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return xraydialer.DialChecked(ctx, ep, network, addr, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				raw, err := (&net.Dialer{}).DialContext(ctx, network, frontLn.Addr().String())
+				if err != nil {
+					return nil, err
+				}
+				dials.Add(1)
+				open.Add(1)
+				return &trackedCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
+			})
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+
+	// Stream 1 opens gRPC connection 1.
+	stream1, err := dialer.Dial(ctx, "tcp", echoAddr)
+	if err != nil {
+		t.Fatalf("stream1 dial: %v", err)
+	}
+	defer stream1.Close()
+	r1 := bufio.NewReader(stream1)
+	if _, err := io.WriteString(stream1, "s1-before\n"); err != nil {
+		t.Fatalf("stream1 write: %v", err)
+	}
+	if line, err := r1.ReadString('\n'); err != nil || line != "echo:s1-before\n" {
+		t.Fatalf("stream1 read = %q, %v", line, err)
+	}
+
+	// Send GOAWAY on connection 1, then open stream 2 so grpc-go redials connection 2.
+	close(sendGoAway)
+	<-goAwaySent
+	time.Sleep(50 * time.Millisecond)
+
+	// Stream 2 triggers and runs on the redialed connection 2.
+	stream2, err := dialer.Dial(ctx, "tcp", echoAddr)
+	if err != nil {
+		t.Fatalf("stream2 dial: %v", err)
+	}
+	r2 := bufio.NewReader(stream2)
+	if _, err := io.WriteString(stream2, "s2-ok\n"); err != nil {
+		t.Fatalf("stream2 write: %v", err)
+	}
+	if line, err := r2.ReadString('\n'); err != nil || line != "echo:s2-ok\n" {
+		t.Fatalf("stream2 read = %q, %v", line, err)
+	}
+	_ = stream2.Close()
+	if dials.Load() < 2 {
+		t.Fatalf("grpc did not redial after GOAWAY (dials=%d)", dials.Load())
+	}
+
+	// Stream 1 on the draining connection 1 must still be open and usable.
+	_ = stream1.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.WriteString(stream1, "s1-after\n"); err != nil {
+		t.Fatalf("stream1 write after GOAWAY redial: %v", err)
+	}
+	if line, err := r1.ReadString('\n'); err != nil || line != "echo:s1-after\n" {
+		t.Fatalf("stream1 read after GOAWAY redial = %q, %v", line, err)
+	}
+}
+
+func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowClose(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSocketsForTest())
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	echoAddr := startLineEchoServer(t)
+
+	certPEM, keyPEM := testSelfSignedCertPEM(t, "entry.test")
+	cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cert.Certificate[0])
+	pin := hex.EncodeToString(sum[:])
+
+	port := pickLoopbackPort(t)
+	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+		"settings":{"clients":[{"id":%q}],"decryption":"none"},
+		"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/h3"},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
+		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, port, id, certPEM, keyPEM)
+	srv, err := xrayCore.StartInstance("json", []byte(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	var dials, open atomic.Int32
+	extra := `{"xmux":{"maxConcurrency":"4"}}`
+	link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/h3&security=tls&alpn=h3&pcs=%s&extra=%s", id, port, pin, extra)
+	dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+		ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return xraydialer.DialChecked(ctx, ep, network, addr, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				raw, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+				if err != nil {
+					return nil, err
+				}
+				dials.Add(1)
+				open.Add(1)
+				return &trackedCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
+			})
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Release()
+
+	ctx1, cancel1 := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel1()
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel2()
+
+	flow1, err := dialer.Dial(ctx1, "tcp", echoAddr)
+	if err != nil {
+		t.Fatalf("flow1 dial: %v", err)
+	}
+	r1 := bufio.NewReader(flow1)
+	if _, err := io.WriteString(flow1, "h3-f1\n"); err != nil {
+		t.Fatalf("flow1 write: %v", err)
+	}
+	if line, err := r1.ReadString('\n'); err != nil || line != "echo:h3-f1\n" {
+		t.Fatalf("flow1 read = %q, %v", line, err)
+	}
+
+	flow2, err := dialer.Dial(ctx2, "tcp", echoAddr)
+	if err != nil {
+		t.Fatalf("flow2 dial: %v", err)
+	}
+	defer flow2.Close()
+	r2 := bufio.NewReader(flow2)
+	if _, err := io.WriteString(flow2, "h3-f2-before\n"); err != nil {
+		t.Fatalf("flow2 write: %v", err)
+	}
+	if line, err := r2.ReadString('\n'); err != nil || line != "echo:h3-f2-before\n" {
+		t.Fatalf("flow2 read = %q, %v", line, err)
+	}
+	if dials.Load() != 1 {
+		t.Fatalf("expected flows 1 and 2 to share one h3 UDP socket, got %d dials", dials.Load())
+	}
+
+	_ = flow1.Close()
+	cancel1()
+
+	if _, err := io.WriteString(flow2, "h3-f2-after\n"); err != nil {
+		t.Fatalf("flow2 write after flow1 close: %v", err)
+	}
+	if line, err := r2.ReadString('\n'); err != nil || line != "echo:h3-f2-after\n" {
+		t.Fatalf("flow2 read after flow1 close = %q, %v", line, err)
+	}
+	if dials.Load() != 1 || open.Load() != 1 {
+		t.Fatalf("shared h3 socket was disrupted: dials=%d open=%d, want 1 and 1", dials.Load(), open.Load())
 	}
 }

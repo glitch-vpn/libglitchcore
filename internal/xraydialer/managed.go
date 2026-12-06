@@ -23,6 +23,7 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 const (
@@ -116,6 +117,7 @@ type socketPolicy struct {
 	closeWithCaller    bool
 	replaceOnRetry     bool
 	requireHTTPGotConn bool
+	sharedTransport    bool
 }
 
 type attemptKey struct {
@@ -132,6 +134,7 @@ func registerManagedSocket(dial owntraffic.Dial, policy socketPolicy) (string, f
 		closeWithCaller:    policy.closeWithCaller,
 		replaceOnRetry:     policy.replaceOnRetry,
 		requireHTTPGotConn: policy.requireHTTPGotConn,
+		sharedTransport:    policy.sharedTransport,
 		ctx:                ctx,
 		cancel:             cancel,
 		conns:              make(map[*socketConn]struct{}),
@@ -149,6 +152,7 @@ type managedSocket struct {
 	closeWithCaller    bool
 	replaceOnRetry     bool
 	requireHTTPGotConn bool
+	sharedTransport    bool
 	ctx                context.Context
 	cancel             context.CancelFunc
 	mu                 sync.Mutex
@@ -244,7 +248,7 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 	if replaced != nil {
 		_ = replaced.Close()
 	}
-	if tracker != nil {
+	if tracker != nil && !s.sharedTransport {
 		tracker.addSocket(conn, s.requireHTTPGotConn)
 	}
 	return conn, nil
@@ -415,7 +419,7 @@ func socketPolicyFor(ob *xrayConf.OutboundDetourConfig) socketPolicy {
 	case "tcp", "raw", "httpupgrade", "websocket":
 		return socketPolicy{closeWithCaller: true, replaceOnRetry: true}
 	case "grpc":
-		return socketPolicy{replaceOnRetry: true}
+		return socketPolicy{sharedTransport: true}
 	case "xhttp":
 		return socketPolicy{requireHTTPGotConn: true}
 	default:
@@ -528,14 +532,13 @@ func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr str
 }
 
 type managedError struct {
-	mu            sync.Mutex
-	socket        error
-	terminal      error
-	failed        bool
-	httpConnected bool
-	sockets       map[*socketConn]bool
-	flowID        xrayCtx.ID
-	retried       atomic.Bool
+	mu       sync.Mutex
+	socket   error
+	terminal error
+	failed   bool
+	sockets  map[*socketConn]bool
+	flowID   xrayCtx.ID
+	retried  atomic.Bool
 }
 
 type managedErrorKey struct{}
@@ -560,16 +563,63 @@ func attachManagedError(ctx context.Context) (context.Context, *managedError) {
 	tracker := &managedError{flowID: id}
 	flowTrackers.Store(id, tracker)
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { tracker.markHTTPConnected() },
+		GotConn:              func(info httptrace.GotConnInfo) { tracker.releaseHTTPConn(info) },
+		GotFirstResponseByte: func() { tracker.releasePendingHTTPConns() },
 	})
 	ctx = context.WithValue(ctx, managedErrorKey{}, tracker)
 	ctx = xraySession.TrackedConnectionError(ctx, tracker)
 	return ctx, tracker
 }
 
-func (e *managedError) markHTTPConnected() {
+func unwrapSocketConn(c net.Conn) *socketConn {
+	for range 16 {
+		if c == nil {
+			return nil
+		}
+		if sc, ok := c.(*socketConn); ok {
+			return sc
+		}
+		switch w := c.(type) {
+		case interface{ NetConn() net.Conn }:
+			c = w.NetConn()
+		case interface{ RawConn() net.Conn }:
+			c = w.RawConn()
+		case *stat.CounterConnection:
+			c = w.Connection
+		case interface{ UnderlyingConn() net.Conn }:
+			c = w.UnderlyingConn()
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+func (e *managedError) releaseHTTPConn(info httptrace.GotConnInfo) {
+	if info.Reused {
+		return
+	}
+	sc := unwrapSocketConn(info.Conn)
 	e.mu.Lock()
-	e.httpConnected = true
+	if sc != nil {
+		delete(e.sockets, sc)
+	} else {
+		for conn, needsGotConn := range e.sockets {
+			if needsGotConn {
+				delete(e.sockets, conn)
+			}
+		}
+	}
+	e.mu.Unlock()
+}
+
+func (e *managedError) releasePendingHTTPConns() {
+	e.mu.Lock()
+	for conn, needsGotConn := range e.sockets {
+		if needsGotConn {
+			delete(e.sockets, conn)
+		}
+	}
 	e.mu.Unlock()
 }
 
@@ -578,10 +628,9 @@ func (e *managedError) finish() {
 		flowTrackers.Delete(e.flowID)
 	}
 	e.mu.Lock()
-	connected := e.httpConnected
 	var toClose []*socketConn
 	for conn, needsGotConn := range e.sockets {
-		if needsGotConn && !connected {
+		if needsGotConn {
 			toClose = append(toClose, conn)
 		}
 	}

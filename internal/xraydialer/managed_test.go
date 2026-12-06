@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http/httptrace"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -247,6 +248,39 @@ func TestManagedSocketRetriesReplacePreviousAndSubmitErrorClosesImmediately(t *t
 	tracker.SubmitError(errors.New("x509: certificate signed by unknown authority"))
 	if open.Load() != 0 {
 		t.Fatalf("failed handshake left %d open sockets", open.Load())
+	}
+}
+
+func TestManagedHTTPSocketReleasedAfterGotConnSurvivesSubmitError(t *testing.T) {
+	var open atomic.Int32
+	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+		c, peer := net.Pipe()
+		peer.Close()
+		open.Add(1)
+		return &countingCloseConn{Conn: c, onClose: func() { open.Add(-1) }}, nil
+	}, socketPolicy{requireHTTPGotConn: true})
+	defer release()
+
+	ctx, tracker := attachManagedError(t.Context())
+	opts := &internet.SocketConfig{Interface: marker}
+	conn, err := (&managedSystemDialer{}).Dial(ctx, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := httptrace.ContextClientTrace(ctx)
+	if trace == nil || trace.GotConn == nil {
+		t.Fatal("missing httptrace GotConn hook")
+	}
+	trace.GotConn(httptrace.GotConnInfo{Conn: conn, Reused: false})
+
+	tracker.SubmitError(errors.New("upstream 502"))
+	tracker.finish()
+	if open.Load() != 1 {
+		t.Fatalf("shared HTTP socket closed after GotConn: open=%d, want 1", open.Load())
+	}
+	_ = conn.Close()
+	if open.Load() != 0 {
+		t.Fatalf("socket stayed open after transport closed it: open=%d", open.Load())
 	}
 }
 
