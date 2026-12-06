@@ -1,6 +1,8 @@
 package xrayconfig
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 
 	xnet "github.com/xtls/xray-core/common/net"
@@ -84,5 +86,54 @@ func TestApplyDNS_ResolverQueriesIgnoreTheTiers(t *testing.T) {
 				t.Errorf("mode %q: a query from %s to %s -> %s, want %s", dns.Mode, c.inbound, c.address, got, c.want)
 			}
 		}
+	}
+}
+
+func TestApplyDNS_UDPResolverSchemes(t *testing.T) {
+	for _, tc := range []struct {
+		scheme string
+		routed bool
+	}{
+		{scheme: "udp", routed: true},
+		{scheme: "udp+local", routed: false},
+	} {
+		t.Run(tc.scheme, func(t *testing.T) {
+			configured, configuredQueries := countDNSQueries(t)
+			redirected, redirectedQueries := countDNSQueries(t)
+			prof := RoutingProfile{
+				Mode:           ModeProxyAll,
+				DomainStrategy: "IPOnDemand",
+				Tiers:          []routing.Tier{{Block: []string{"198.51.100.9/32"}}},
+			}
+			cfg, _ := applyTo(t, prof, "proxy", false)
+			// Only queries that pass through xray's router take this redirect.
+			settings := json.RawMessage(fmt.Sprintf(`{"redirect":%q}`, redirected))
+			cfg.OutboundConfigs[0].Settings = &settings
+			server := tc.scheme + "://" + configured
+			ApplyDNS(cfg, dnsconfig.Config{Servers: []string{server}, DisableIPv6: true}, prof)
+			wantServers(t, cfg, server)
+
+			built, err := cfg.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			inst, err := xrayCore.New(built)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close() })
+			if err := inst.Start(); err != nil {
+				t.Fatal(err)
+			}
+
+			dest := xnet.TCPDestination(xnet.ParseAddress("lookup.test"), 443)
+			if tag, err := pickRoute(inst, AppTrafficTag, dest, ""); err != nil || tag != blockTag {
+				t.Fatalf("route for lookup.test = %q, %v; want %q from the resolver's A record", tag, err, blockTag)
+			}
+			local, routed := configuredQueries.Load(), redirectedQueries.Load()
+			if tc.routed && (routed == 0 || local != 0) || !tc.routed && (local == 0 || routed != 0) {
+				t.Errorf("UDP queries: configured resolver %d, redirected resolver %d (want routed: %t)", local, routed, tc.routed)
+			}
+		})
 	}
 }
