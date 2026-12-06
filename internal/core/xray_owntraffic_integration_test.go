@@ -479,12 +479,12 @@ func TestXrayManagedBalancerFallbackScopedToOwnSelector(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing balancers: %v", want)
 	}
-	foundDeadMember := false
+	deadMembers := map[string]bool{"rg-dead-0": true, "rg-dead-1": true}
 	for _, ob := range res.Config.OutboundConfigs {
-		if ob.Tag != "rg-dead-0" {
+		if !strings.HasPrefix(ob.Tag, "rg-dead-") {
 			continue
 		}
-		foundDeadMember = true
+		delete(deadMembers, ob.Tag)
 		marker := ob.StreamSetting.SocketSettings.Interface
 		dest := xrayNet.TCPDestination(xrayNet.ParseAddress("127.0.0.1"), 1)
 		conn, err := internet.DialSystem(t.Context(), dest, &internet.SocketConfig{Interface: marker})
@@ -492,12 +492,12 @@ func TestXrayManagedBalancerFallbackScopedToOwnSelector(t *testing.T) {
 			conn.Close()
 		}
 		if !errors.Is(err, owntraffic.Unsupported) {
-			t.Fatalf("dead group member dial = %v, want Unsupported", err)
+			t.Fatalf("dead group member %s dial = %v, want Unsupported", ob.Tag, err)
 		}
 	}
 
-	if !foundDeadMember {
-		t.Fatal("missing dead group member")
+	if len(deadMembers) != 0 {
+		t.Fatalf("missing dead group members: %v", deadMembers)
 	}
 
 	route, err := res.Config.RouterConfig.Build()
