@@ -133,7 +133,7 @@ func dropXrayGeoMatchersOnFolderChange() error {
 	return nil
 }
 
-func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) (err error) {
+func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) error {
 	engineStartGate("xray", mark)
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
@@ -181,7 +181,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 			return err
 		}
 		defer func() {
-			if err != nil {
+			if managed != nil {
 				managed.release()
 			}
 		}()
@@ -238,6 +238,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
 		x.attachXrayManagedSession(managed)
+		managed = nil
 		stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 		x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
 		x.xraySession.up(mark)
@@ -278,6 +279,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
 	x.attachXrayManagedSession(managed)
+	managed = nil
 	stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 	x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
 

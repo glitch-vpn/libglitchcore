@@ -34,7 +34,6 @@ func TestSmoke_HTTPProxy(t *testing.T) {
 }
 
 func TestSmoke_XrayManagedProxySockets(t *testing.T) {
-	enableManagedSockets(t)
 	t.Run("SOCKS", func(t *testing.T) {
 		_, port := startSocksServer(t)
 		assertManagedXrayExit(t, "socks5://"+base64Login(testProtocolPassword)+"@entry.test:"+strconv.Itoa(port), port, nil)

@@ -2,13 +2,8 @@
 
 package core
 
-import (
-	"sync"
+import "github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 
-	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
-)
-
-func enableXrayManagedSocketsForIntegrationTest() func() {
+func enableXrayManagedSocketsForIntegrationTest() {
 	xraydialer.EnableManagedSockets()
-	return sync.OnceFunc(xraydialer.DisableManagedSockets)
 }

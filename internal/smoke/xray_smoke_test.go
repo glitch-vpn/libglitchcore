@@ -43,51 +43,8 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
-// Prime xray's managed system dialer once before any smoke test starts while
-// leaving managed sockets off by default so per-test toggles stay race-free.
 func init() {
 	xraydialer.EnableManagedSockets()
-	xraydialer.DisableManagedSockets()
-}
-
-func enableManagedSockets(t *testing.T) {
-	t.Helper()
-	xraydialer.EnableManagedSockets()
-	t.Cleanup(xraydialer.DisableManagedSockets)
-}
-
-func smokeManagedSocketsActive(t *testing.T) bool {
-	t.Helper()
-	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{"socks5://entry.test:1080"}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
-	if err != nil {
-		t.Fatal(err)
-	}
-	release, _, err := xraydialer.BindManagedSockets(res, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
-		return func(context.Context, string, string) (net.Conn, error) { return nil, owntraffic.Unsupported }
-	})
-	if err != nil {
-		if !errors.Is(err, owntraffic.Unsupported) {
-			t.Fatalf("BindManagedSockets unexpected error: %v", err)
-		}
-		return false
-	}
-	release()
-	return true
-}
-
-func TestSmoke_ManagedSocketsDisabledByDefault(t *testing.T) {
-	if smokeManagedSocketsActive(t) {
-		t.Fatal("managed sockets were enabled globally in the smoke test binary")
-	}
-	xraydialer.EnableManagedSockets()
-	if !smokeManagedSocketsActive(t) {
-		xraydialer.DisableManagedSockets()
-		t.Fatal("EnableManagedSockets did not enable managed sockets")
-	}
-	xraydialer.DisableManagedSockets()
-	if smokeManagedSocketsActive(t) {
-		t.Fatal("DisableManagedSockets did not disable managed sockets")
-	}
 }
 
 func assertManagedXrayExit(t *testing.T, link string, port int, wantErr error) {
@@ -243,7 +200,6 @@ func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) in
 }
 
 func TestSmoke_XrayManagedServerSockets(t *testing.T) {
-	enableManagedSockets(t)
 	t.Run("vless", func(t *testing.T) {
 		decryption, encryption := vlessEncryptionPair(t, false, "native", "600s", "0rtt")
 		port := startVlessServerTo(t, decryption, "")

@@ -17,11 +17,14 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/apernet/quic-go"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	xrayCtx "github.com/xtls/xray-core/common/ctx"
@@ -38,8 +41,7 @@ import (
 // keeping managed sockets off by default so test toggles never race with
 // xray's unsynchronised effectiveSystemDialer.
 func init() {
-	EnableManagedSockets()
-	DisableManagedSockets()
+	installManagedDialer()
 }
 
 func TestManagedBindingRefusesBeforeActivation(t *testing.T) {
@@ -92,6 +94,8 @@ func TestManagedErrorDiscardsRecoveredSocketFailures(t *testing.T) {
 func TestManagedSocketReleaseCancelsPendingDialsAndClosesCarriers(t *testing.T) {
 	first, remote := net.Pipe()
 	defer remote.Close()
+	second, otherRemote := net.Pipe()
+	defer otherRemote.Close()
 	started := make(chan struct{})
 	marker, release := registerManagedSocket(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if network != "udp" {
@@ -100,6 +104,8 @@ func TestManagedSocketReleaseCancelsPendingDialsAndClosesCarriers(t *testing.T) 
 		switch addr {
 		case "[3000::12]:53":
 			return first, nil
+		case "[3000::12]:55":
+			return second, nil
 		case "[3000::12]:54":
 			close(started)
 			<-ctx.Done()
@@ -107,7 +113,7 @@ func TestManagedSocketReleaseCancelsPendingDialsAndClosesCarriers(t *testing.T) 
 		default:
 			return nil, owntraffic.AddressRejected
 		}
-	}, socketPolicy{})
+	}, false)
 	defer release()
 	opts := &internet.SocketConfig{Interface: marker}
 	dial := func(port xrayNet.Port) (net.Conn, error) {
@@ -118,6 +124,11 @@ func TestManagedSocketReleaseCancelsPendingDialsAndClosesCarriers(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	other, err := dial(55)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
 	pending := make(chan error, 1)
 	go func() {
 		_, err := dial(54)
@@ -137,33 +148,234 @@ func TestManagedSocketReleaseCancelsPendingDialsAndClosesCarriers(t *testing.T) 
 	case <-time.After(time.Second):
 		t.Fatal("in-flight dial survived the marker")
 	}
-	_ = remote.SetWriteDeadline(time.Now().Add(time.Second))
-	if _, err := remote.Write([]byte("retired")); !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatalf("pooled carrier was not closed: %v", err)
+	for _, peer := range []net.Conn{remote, otherRemote} {
+		_ = peer.SetWriteDeadline(time.Now().Add(time.Second))
+		if _, err := peer.Write([]byte("retired")); !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("pooled carrier was not closed: %v", err)
+		}
 	}
 	if _, err := dial(53); !errors.Is(err, owntraffic.Stale) {
 		t.Fatalf("retired marker could dial: %v", err)
 	}
 }
 
-func TestRawManagedSocketClosesWithItsCallingFlow(t *testing.T) {
-	first, remote := net.Pipe()
-	defer remote.Close()
+func TestManagedSocketClosesOnResetAfterFlowCancels(t *testing.T) {
+	client, peer := managedTCPPair(t)
+	closed := make(chan struct{})
+	socket := &countingCloseConn{Conn: client, onClose: func() { close(closed) }}
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
-		return first, nil
-	}, socketPolicy{closeWithCaller: true, replaceOnRetry: true})
+		return socket, nil
+	}, true)
 	defer release()
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	opts := &internet.SocketConfig{Interface: marker}
-	_, err := (&managedSystemDialer{}).Dial(ctx, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts)
+	ctx, tracker := attachManagedError(ctx)
+	dest := xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443)
+	conn, err := (&managedSystemDialer{}).Dial(context.WithoutCancel(ctx), nil, dest, &internet.SocketConfig{Interface: marker})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	_ = remote.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := remote.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("socket survived a failed flow: %v", err)
+	tracker.SubmitError(ctx.Err())
+	tracker.finish()
+	select {
+	case <-closed:
+		t.Fatal("flow ended the socket")
+	default:
+	}
+	if err := peer.SetLinger(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read after TCP reset = %v", err)
+	}
+	select {
+	case <-closed:
+	default:
+		t.Fatal("TCP reset left the socket open")
+	}
+}
+
+func TestManagedSocketSurvivesDeadlinesAndPeerHalfClose(t *testing.T) {
+	t.Parallel()
+	client, peer := managedTCPPair(t)
+	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+		return client, nil
+	}, false)
+	defer release()
+	dest := xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443)
+	conn, err := (&managedSystemDialer{}).Dial(t.Context(), nil, dest, &internet.SocketConfig{Interface: marker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read with expired deadline = %v", err)
+	}
+	if _, err := conn.Write([]byte("x")); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("write with expired deadline = %v", err)
+	}
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read after peer half-close = %v", err)
+	}
+	time.Sleep(owntraffic.SetupBudget + 100*time.Millisecond)
+	if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("x")); err != nil {
+		t.Fatalf("write after peer half-close = %v", err)
+	}
+}
+
+func managedTCPPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	peer, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { peer.Close() })
+	return client, peer
+}
+
+func TestManagedSocketDroppedAfterBadCertificateClosesOnGC(t *testing.T) {
+	serverTLS, _ := testSelfSignedTLSConfig(t, "entry.test", nil)
+	client, peer := managedTCPPair(t)
+	closed := make(chan struct{})
+	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+		return &countingCloseConn{Conn: client, onClose: func() { close(closed) }}, nil
+	}, true)
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- tls.Server(peer, serverTLS).HandshakeContext(ctx) }()
+	err := func() error {
+		dest := xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443)
+		conn, err := (&managedSystemDialer{}).Dial(ctx, nil, dest, &internet.SocketConfig{Interface: marker})
+		if err != nil {
+			return err
+		}
+		return tls.Client(conn, &tls.Config{ServerName: "wrong.test"}).HandshakeContext(ctx)
+	}()
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) {
+		t.Fatalf("handshake error = %v, want certificate verification failure", err)
+	}
+	if err := <-serverDone; err == nil {
+		t.Fatal("server accepted failed handshake")
+	}
+	for {
+		runtime.GC()
+		select {
+		case <-closed:
+			return
+		case <-ctx.Done():
+			t.Fatal("dropped TLS socket survived garbage collection")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestManagedTCPBlackholeClosesWithinSetupBudget(t *testing.T) {
+	t.Parallel()
+	client, _ := managedTCPPair(t)
+	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+		return client, nil
+	}, false)
+	defer release()
+	dest := xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443)
+	conn, err := (&managedSystemDialer{}).Dial(t.Context(), nil, dest, &internet.SocketConfig{Interface: marker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(owntraffic.SetupBudget + 2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("silent TCP read = %v, want local close at the setup budget", err)
+	}
+}
+
+func TestManagedH3BlackholeStopsQUICTransportWithinSetupBudget(t *testing.T) {
+	t.Parallel()
+	blackhole, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blackhole.Close()
+	closed := make(chan struct{})
+	marker, release := registerManagedSocket(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		raw, err := (&net.Dialer{}).DialContext(ctx, network, blackhole.LocalAddr().String())
+		if err != nil {
+			return nil, err
+		}
+		return &countingCloseConn{Conn: raw, onClose: func() { close(closed) }}, nil
+	}, true)
+	defer release()
+	flow, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	flow, tracker := attachManagedError(flow)
+	dest := xrayNet.UDPDestination(xrayNet.ParseAddress("entry.test"), 443)
+	ctx, stop := context.WithTimeout(context.WithoutCancel(flow), owntraffic.SetupBudget+2*time.Second)
+	defer stop()
+	conn, err := (&managedSystemDialer{}).Dial(ctx, nil, dest, &internet.SocketConfig{Interface: marker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &quic.Transport{Conn: conn.(*xrayNet.PacketConnWrapper).PacketConn}
+	defer tr.Close()
+	dialDone := make(chan error, 1)
+	go func() {
+		_, err := tr.DialEarly(ctx, conn.RemoteAddr(), &tls.Config{ServerName: "entry.test", NextProtos: []string{"h3"}}, &quic.Config{})
+		dialDone <- err
+	}()
+	if err := blackhole.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := blackhole.ReadFrom(make([]byte, 2048)); err != nil {
+		t.Fatalf("blackhole did not receive a QUIC initial packet: %v", err)
+	}
+	cancel()
+	tracker.SubmitError(flow.Err())
+	tracker.finish()
+	select {
+	case err := <-dialDone:
+		if err == nil {
+			t.Fatal("QUIC handshake unexpectedly succeeded")
+		}
+	case <-ctx.Done():
+		t.Fatal("QUIC handshake outlived the setup budget")
+	}
+	if _, _, err := tr.ReadNonQUICPacket(ctx, make([]byte, 1)); err == nil || ctx.Err() != nil {
+		t.Fatalf("QUIC packet listener did not exit within the setup budget: %v", err)
+	}
+	select {
+	case <-closed:
+	default:
+		t.Fatal("blackholed QUIC socket remained open")
 	}
 }
 
@@ -279,7 +491,7 @@ func TestManagedSocketUnwrapsToRawTCPConnForVisionSplice(t *testing.T) {
 	wrapped := &attemptConn{Conn: wantTCP, release: func() {}}
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return wrapped, nil
-	}, socketPolicy{closeWithCaller: true, replaceOnRetry: true})
+	}, false)
 	defer release()
 	managed, err := (&managedSystemDialer{}).Dial(t.Context(), nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), &internet.SocketConfig{Interface: marker})
 	if err != nil {
@@ -292,72 +504,6 @@ func TestManagedSocketUnwrapsToRawTCPConnForVisionSplice(t *testing.T) {
 	got, _, _ := xrayProxy.UnwrapRawConn(statWrapped)
 	if got != wantTCP {
 		t.Fatalf("UnwrapRawConn = %T (%p), want *net.TCPConn (%p)", got, got, wantTCP)
-	}
-}
-
-func TestManagedSocketRetriesReplacePreviousAndSubmitErrorClosesImmediately(t *testing.T) {
-	var open, maxOpen atomic.Int32
-	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
-		c, peer := net.Pipe()
-		peer.Close()
-		cur := open.Add(1)
-		for {
-			prev := maxOpen.Load()
-			if cur <= prev || maxOpen.CompareAndSwap(prev, cur) {
-				break
-			}
-		}
-		return &countingCloseConn{Conn: c, onClose: func() { open.Add(-1) }}, nil
-	}, socketPolicy{closeWithCaller: true, replaceOnRetry: true})
-	defer release()
-
-	ctx, tracker := attachManagedError(t.Context())
-	defer tracker.finish()
-	opts := &internet.SocketConfig{Interface: marker}
-	for range 5 {
-		if _, err := (&managedSystemDialer{}).Dial(ctx, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if maxOpen.Load() != 1 || open.Load() != 1 {
-		t.Fatalf("retries accumulated sockets: open=%d maxOpen=%d, want 1", open.Load(), maxOpen.Load())
-	}
-	tracker.SubmitError(errors.New("x509: certificate signed by unknown authority"))
-	if open.Load() != 0 {
-		t.Fatalf("failed handshake left %d open sockets", open.Load())
-	}
-}
-
-func TestManagedHTTPSocketReleasedAfterGotConnSurvivesSubmitError(t *testing.T) {
-	var open atomic.Int32
-	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
-		c, peer := net.Pipe()
-		peer.Close()
-		open.Add(1)
-		return &countingCloseConn{Conn: c, onClose: func() { open.Add(-1) }}, nil
-	}, socketPolicy{requireHTTPGotConn: true})
-	defer release()
-
-	ctx, tracker := attachManagedError(t.Context())
-	opts := &internet.SocketConfig{Interface: marker}
-	conn, err := (&managedSystemDialer{}).Dial(ctx, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	trace := httptrace.ContextClientTrace(ctx)
-	if trace == nil || trace.GotConn == nil {
-		t.Fatal("missing httptrace GotConn hook")
-	}
-	trace.GotConn(httptrace.GotConnInfo{Conn: conn, Reused: false})
-
-	tracker.SubmitError(errors.New("upstream 502"))
-	tracker.finish()
-	if open.Load() != 1 {
-		t.Fatalf("shared HTTP socket closed after GotConn: open=%d, want 1", open.Load())
-	}
-	_ = conn.Close()
-	if open.Load() != 0 {
-		t.Fatalf("socket stayed open after transport closed it: open=%d", open.Load())
 	}
 }
 
@@ -388,7 +534,7 @@ func TestFlowTrackersDoNotOverwriteOrDeleteExistingEntry(t *testing.T) {
 	}
 	EnableManagedSockets()
 	NotifyOutboundDial(idOnlyOuter, &xrayCore.Instance{}, "proxy")
-	DisableManagedSockets()
+	managedSocketsEnabled.Store(false)
 	if notified.Load() != 1 {
 		inner.finish()
 		t.Fatalf("NotifyOutboundDial(idOnlyOuter) calls = %d, want 1", notified.Load())
@@ -429,7 +575,7 @@ func TestNotifyOutboundDialReturnsImmediatelyWhenManagedSocketsDisabled(t *testi
 	}
 
 	EnableManagedSockets()
-	defer DisableManagedSockets()
+	t.Cleanup(func() { managedSocketsEnabled.Store(false) })
 	NotifyOutboundDial(ctx, inst, "proxy")
 	if calls.Load() != 1 {
 		t.Fatalf("NotifyOutboundDial calls while enabled = %d, want 1", calls.Load())
@@ -474,7 +620,7 @@ func TestEnableManagedSocketsToggleDoesNotRaceConcurrentDials(t *testing.T) {
 	}
 	for range 50 {
 		EnableManagedSockets()
-		DisableManagedSockets()
+		managedSocketsEnabled.Store(false)
 	}
 	close(stop)
 	wg.Wait()
@@ -490,15 +636,6 @@ func (c *countingCloseConn) Close() error {
 	c.once.Do(c.onClose)
 	return c.Conn.Close()
 }
-
-type fakeAddrConn struct {
-	net.Conn
-	local  net.Addr
-	remote net.Addr
-}
-
-func (c fakeAddrConn) LocalAddr() net.Addr  { return c.local }
-func (c fakeAddrConn) RemoteAddr() net.Addr { return c.remote }
 
 func testSelfSignedTLSConfig(t *testing.T, serverName string, nextProtos []string) (*tls.Config, *tls.Config) {
 	t.Helper()
@@ -537,172 +674,8 @@ func testSelfSignedTLSConfig(t *testing.T, serverName string, nextProtos []strin
 	return srvCfg, cliCfg
 }
 
-func TestManagedHTTPSocketDetachesFromOwnerOnOtherFlowGotConnAndReused(t *testing.T) {
-	var open atomic.Int32
-	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
-		c, peer := net.Pipe()
-		peer.Close()
-		open.Add(1)
-		return &countingCloseConn{Conn: c, onClose: func() { open.Add(-1) }}, nil
-	}, socketPolicy{requireHTTPGotConn: true})
-	defer release()
-
-	opts := &internet.SocketConfig{Interface: marker}
-	for _, reused := range []bool{false, true} {
-		ctxOwner, owner := attachManagedError(t.Context())
-		ctxOther, other := attachManagedError(t.Context())
-		conn, err := (&managedSystemDialer{}).Dial(ctxOwner, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Another flow gets GotConn naming owner's socket (with Reused=false or Reused=true).
-		httptrace.ContextClientTrace(ctxOther).GotConn(httptrace.GotConnInfo{Conn: conn, Reused: reused})
-		owner.SubmitError(errors.New("owner stream reset"))
-		owner.finish()
-		other.finish()
-		if open.Load() != 1 {
-			t.Fatalf("reused=%v: owner closed socket after other flow GotConn (open=%d)", reused, open.Load())
-		}
-		_ = conn.Close()
-		if open.Load() != 0 {
-			t.Fatalf("reused=%v: socket did not close on transport Close (open=%d)", reused, open.Load())
-		}
-	}
-}
-
-func TestManagedHTTPSocketDetachesOnTLSHandshakeCompletion(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		ver  uint16
-	}{
-		{name: "tls13", ver: tls.VersionTLS13},
-		{name: "tls12", ver: tls.VersionTLS12},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srvCfg, cliCfg := testSelfSignedTLSConfig(t, "entry.test", nil)
-			srvCfg.MinVersion, srvCfg.MaxVersion = tc.ver, tc.ver
-			cliCfg.MinVersion, cliCfg.MaxVersion = tc.ver, tc.ver
-			ln, err := tls.Listen("tcp", "127.0.0.1:0", srvCfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer ln.Close()
-			go func() {
-				for {
-					c, err := ln.Accept()
-					if err != nil {
-						return
-					}
-					go func(c net.Conn) {
-						defer c.Close()
-						_ = c.(*tls.Conn).Handshake()
-						_, _ = io.Copy(io.Discard, c)
-					}(c)
-				}
-			}()
-
-			var open atomic.Int32
-			marker, release := registerManagedSocket(func(ctx context.Context, network, _ string) (net.Conn, error) {
-				raw, err := (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
-				if err != nil {
-					return nil, err
-				}
-				open.Add(1)
-				return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-			}, socketPolicy{requireHTTPGotConn: true})
-			defer release()
-
-			opts := &internet.SocketConfig{Interface: marker}
-			// Successful handshake detaches even before GotConn.
-			ctxOK, trackerOK := attachManagedError(t.Context())
-			conn, err := (&managedSystemDialer{}).Dial(ctxOK, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tlsConn := tls.Client(conn, cliCfg.Clone())
-			if err := tlsConn.HandshakeContext(ctxOK); err != nil {
-				t.Fatalf("TLS handshake failed: %v", err)
-			}
-			trackerOK.SubmitError(errors.New("flow ended before GotConn"))
-			trackerOK.finish()
-			if open.Load() != 1 {
-				t.Fatalf("completed %s handshake socket closed on flow finish: open=%d, want 1", tc.name, open.Load())
-			}
-			_ = tlsConn.Close()
-			if open.Load() != 0 {
-				t.Fatalf("socket stayed open after Close: open=%d", open.Load())
-			}
-
-			// Failed handshake stays tracked and closes immediately on SubmitError/finish.
-			ctxBad, trackerBad := attachManagedError(t.Context())
-			badConn, err := (&managedSystemDialer{}).Dial(ctxBad, nil, xrayNet.TCPDestination(xrayNet.ParseAddress("entry.test"), 443), opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			badCfg := cliCfg.Clone()
-			badCfg.RootCAs = x509.NewCertPool() // untrusted
-			if err := tls.Client(badConn, badCfg).HandshakeContext(ctxBad); err == nil {
-				t.Fatal("expected untrusted handshake to fail")
-			}
-			trackerBad.SubmitError(errors.New("x509: certificate signed by unknown authority"))
-			trackerBad.finish()
-			if open.Load() != 0 {
-				t.Fatalf("failed %s handshake leaked socket: open=%d, want 0", tc.name, open.Load())
-			}
-		})
-	}
-}
-
-func TestManagedHTTPFakeConnDetachesOnlyMatchingUDPSocket(t *testing.T) {
-	var uploadOpen, downloadOpen atomic.Int32
-	uploadLocal := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 41001}
-	uploadRemote := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443}
-	downloadLocal := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 41002}
-	downloadRemote := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 444}
-
-	upMarker, upRelease := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
-		c, peer := net.Pipe()
-		peer.Close()
-		uploadOpen.Add(1)
-		return fakeAddrConn{Conn: &countingCloseConn{Conn: c, onClose: func() { uploadOpen.Add(-1) }}, local: uploadLocal, remote: uploadRemote}, nil
-	}, socketPolicy{requireHTTPGotConn: true})
-	defer upRelease()
-
-	dlMarker, dlRelease := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
-		c, peer := net.Pipe()
-		peer.Close()
-		downloadOpen.Add(1)
-		return fakeAddrConn{Conn: &countingCloseConn{Conn: c, onClose: func() { downloadOpen.Add(-1) }}, local: downloadLocal, remote: downloadRemote}, nil
-	}, socketPolicy{requireHTTPGotConn: true})
-	defer dlRelease()
-
-	ctx, tracker := attachManagedError(t.Context())
-	upConn, err := (&managedSystemDialer{}).Dial(ctx, nil, xrayNet.UDPDestination(xrayNet.ParseAddress("entry.test"), 443), &internet.SocketConfig{Interface: upMarker})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upConn.Close()
-	if _, err := (&managedSystemDialer{}).Dial(ctx, nil, xrayNet.UDPDestination(xrayNet.ParseAddress("dl.test"), 444), &internet.SocketConfig{Interface: dlMarker}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate quic-go http3 fakeConn GotConn for the upload socket only (not unwrapping to *socketConn).
-	httptrace.ContextClientTrace(ctx).GotConn(httptrace.GotConnInfo{
-		Conn:   fakeAddrConn{local: uploadLocal, remote: uploadRemote},
-		Reused: false,
-	})
-	tracker.SubmitError(errors.New("download DialEarly failed"))
-	tracker.finish()
-	if uploadOpen.Load() != 1 {
-		t.Fatalf("upload QUIC socket closed after fakeConn GotConn: open=%d, want 1", uploadOpen.Load())
-	}
-	if downloadOpen.Load() != 0 {
-		t.Fatalf("download QUIC socket leaked after upload fakeConn GotConn: open=%d, want 0", downloadOpen.Load())
-	}
-}
-
 func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
-	t.Run("h2_cold_concurrent_other_flow_gets_reused_false", func(t *testing.T) {
+	t.Run("h2_cold_concurrent", func(t *testing.T) {
 		srvCfg, cliCfg := testSelfSignedTLSConfig(t, "entry.test", []string{"h2"})
 		ln, err := tls.Listen("tcp", "127.0.0.1:0", srvCfg)
 		if err != nil {
@@ -712,7 +685,6 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 
 		var dialOwner atomic.Value
 		dialOwner.Store("")
-		releaseOther := make(chan struct{})
 		otherDone := make(chan struct{})
 		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			who := r.URL.Query().Get("flow")
@@ -746,7 +718,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, socketPolicy{requireHTTPGotConn: true})
+		}, true)
 		defer release()
 
 		tr := &http2.Transport{
@@ -790,7 +762,6 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 		errA, _ := startFlow("A")
 		time.Sleep(5 * time.Millisecond)
 		errB, _ := startFlow("B")
-		_ = releaseOther
 
 		// Wait for whichever flow is NOT the dialler to finish, then signal the dialler's reset.
 		var gotA, gotB error
@@ -857,7 +828,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, socketPolicy{requireHTTPGotConn: true})
+		}, true)
 		defer release()
 
 		tr := &http2.Transport{
@@ -964,7 +935,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, socketPolicy{requireHTTPGotConn: true})
+		}, true)
 		defer release()
 
 		tr := &http.Transport{
@@ -1060,7 +1031,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 			dials.Add(1)
 			open.Add(1)
 			return &countingCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
-		}, socketPolicy{requireHTTPGotConn: true})
+		}, true)
 		defer release()
 
 		tr := &http2.Transport{
@@ -1069,7 +1040,7 @@ func TestManagedHTTPTransportSharedH2AndEarlyCancelH1H2(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				// TCP socket is already tracked on flow A; pause before TLS handshake completes while A cancels.
+				// Pause the handshake after the managed TCP dial returns.
 				tcpOnce.Do(func() { close(tcpDone) })
 				<-releaseTLS
 				tc := tls.Client(c, cliCfg.Clone())

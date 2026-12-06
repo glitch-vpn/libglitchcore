@@ -2,6 +2,4 @@
 
 package core
 
-func enableXrayManagedSocketsForIntegrationTest() func() {
-	return func() {}
-}
+func enableXrayManagedSocketsForIntegrationTest() {}

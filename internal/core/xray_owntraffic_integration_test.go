@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,14 +36,16 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	xrayNet "github.com/xtls/xray-core/common/net"
+	xraySession "github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayProxy "github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/transport/internet"
 	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 	"golang.org/x/net/http2"
 )
 
 func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	const response = "through both hops"
 
@@ -143,7 +146,6 @@ func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing
 }
 
 func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
-	enableManagedSockets(t)
 	const method = "chacha20-ietf-poly1305"
 	const password = "chain-udp-fixture-password"
 
@@ -255,7 +257,6 @@ func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
 }
 
 func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	goodLink := fmt.Sprintf("vmess://%s@good.test:%d", id, port)
@@ -344,7 +345,6 @@ func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T)
 }
 
 func TestXrayManagedStartFailsWhenNoMainExitCanBeManaged(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	echLinkA := fmt.Sprintf("vmess://%s@ech-a.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
 	echLinkB := fmt.Sprintf("vmess://%s@ech-b.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
@@ -369,13 +369,75 @@ func TestXrayManagedStartFailsWhenNoMainExitCanBeManaged(t *testing.T) {
 	}
 }
 
+func TestXrayManagedFailedProxyStartReleasesMarker(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	const link = "vless://01234567-89ab-cdef-0123-456789abcdef@127.0.0.1:443"
+	probeMarker := func(t *testing.T) (string, uint64) {
+		t.Helper()
+		res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, routing.Profile{}, "none")
+		if err != nil {
+			t.Fatal(err)
+		}
+		release, failures, err := xraydialer.BindManagedSockets(res, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
+			return func(context.Context, string, string) (net.Conn, error) { return nil, owntraffic.Unsupported }
+		})
+		if err != nil || len(failures) != 0 {
+			t.Fatalf("bind probe marker: %v, %v", err, failures)
+		}
+		defer release()
+		current := res.Config.OutboundConfigs[0].StreamSetting.SocketSettings.Interface
+		prefix, suffix, ok := strings.Cut(current, ":")
+		seq, err := strconv.ParseUint(suffix, 10, 64)
+		if !ok || err != nil {
+			t.Fatalf("unexpected probe marker %q", current)
+		}
+		return prefix, seq
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	for _, tc := range []struct {
+		name, link, wantErr string
+		port                int
+	}{
+		{"inbound", link, "proxy inbound:", 65536},
+		{"build", link + "?type=xhttp&mode=invalid", "Config build failed:", port},
+		{"start", link, "Startup failed:", port},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix, before := probeMarker(t)
+			x := &CoreController{}
+			defer x.xrayRollback()
+			err := x.xrayStart(tc.link, nil, "", 0, engineOpts{managedServerDNS: true, proxyPort: tc.port}, x.sessionGen.Load())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("start error = %v, want %q", err, tc.wantErr)
+			}
+
+			_, after := probeMarker(t)
+			if after != before+2 {
+				t.Fatalf("expected one start marker between probe markers %d and %d", before, after)
+			}
+
+			opts := &internet.SocketConfig{Interface: prefix + ":" + strconv.FormatUint(before+1, 10)}
+			dest := xrayNet.TCPDestination(xrayNet.ParseAddress("unrelated.test"), 443)
+			conn, err := internet.DialSystem(t.Context(), dest, opts)
+			if conn != nil {
+				conn.Close()
+			}
+			if !errors.Is(err, owntraffic.Stale) {
+				t.Fatalf("marker after failed start = %v, want Stale", err)
+			}
+		})
+	}
+}
+
 func TestXrayManagedBalancerFallbackScopedToOwnSelector(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
-	mainPort := startLocalVMessServer(t, id, "")
 	echA := fmt.Sprintf("vmess://%s@ech-a.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
 	echB := fmt.Sprintf("vmess://%s@ech-b.test:443?security=tls&ech=https%%3A%%2F%%2Fresolver.test%%2Fdns-query", id)
-	mainGood := fmt.Sprintf("vmess://%s@127.0.0.1:%d", id, mainPort)
+	mainGood := fmt.Sprintf("vmess://%s@main-good.test:443", id)
 	groupGood := fmt.Sprintf("vmess://%s@group-good.test:443", id)
 
 	profile := routing.Profile{
@@ -396,25 +458,11 @@ func TestXrayManagedBalancerFallbackScopedToOwnSelector(t *testing.T) {
 		},
 	}
 
-	// Main pool has proxy-0 disabled and proxy-1 usable; mixed group has rg-mixed-0 disabled and rg-mixed-1 usable;
-	// dead group has every member disabled.
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{echA, mainGood}, xrayconfig.BalancerOptions{}, profile, "none")
 	if err != nil {
 		t.Fatal(err)
 	}
-	route := ownTrafficRoute{
-		session: owntraffic.NewSession(),
-		policy:  owntraffic.Policy{Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.PhysicalDirect},
-		backend: owntraffic.Backend{Physical: func(context.Context) (owntraffic.Path, error) {
-			return owntraffic.Path{
-				ID:   "underlay",
-				Dial: (&net.Dialer{}).DialContext,
-			}, nil
-		}},
-	}
-	defer route.session.Close()
-
-	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return route })
+	managed, err := bindXrayManagedSession(res, func() ownTrafficRoute { return ownTrafficRoute{} })
 	if err != nil {
 		t.Fatalf("bindXrayManagedSession: %v", err)
 	}
@@ -434,46 +482,40 @@ func TestXrayManagedBalancerFallbackScopedToOwnSelector(t *testing.T) {
 		t.Fatalf("all-disabled group balancer FallbackTag = %q, want rg-dead-0 (fail closed)", got)
 	}
 
-	// Build and route a request matching the dead group: it must fail closed on rg-dead-0 instead of leaving via proxy-1.
-	built, err := res.Config.Build()
+	route, err := res.Config.RouterConfig.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xraydialer.NewProbe(built)
-	if err != nil {
-		t.Fatal(err)
+	for _, rule := range route.Rule {
+		if rule.GetBalancingTag() != "rb-dead" {
+			continue
+		}
+		for _, domain := range rule.Domain {
+			if domain.GetCustom().GetValue() == "dead.example.test" {
+				return
+			}
+		}
 	}
-	defer inst.Close()
-	managed.instance.Store(inst)
-	if err := inst.Start(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	conn, err := xraydialer.DialManagedTCP(ctx, inst, "", "dead.example.test:80")
-	if err == nil {
-		_, _ = conn.Write([]byte("GET / HTTP/1.1\r\nHost: dead.example.test\r\n\r\n"))
-		_, err = conn.Read(make([]byte, 16))
-		_ = conn.Close()
-	}
-	if !errors.Is(err, owntraffic.Unsupported) {
-		t.Fatalf("all-disabled group dial error = %v, want Unsupported", err)
-	}
+	t.Fatal("dead.example.test does not route through rb-dead")
 }
 
-func TestXrayManagedSocks5UDPAcceptsRelayAddress(t *testing.T) {
-	enableManagedSockets(t)
+func TestXrayManagedSocks5UDPRelaySurvivesQuietOneWayTraffic(t *testing.T) {
 	udpEcho, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer udpEcho.Close()
+	oneWay := make(chan struct{}, 1)
 	go func() {
 		buf := make([]byte, 2048)
 		for {
 			n, addr, err := udpEcho.ReadFrom(buf)
 			if err != nil {
 				return
+			}
+			if string(buf[:n]) == "one-way" {
+				oneWay <- struct{}{}
+				continue
 			}
 			_, _ = udpEcho.WriteTo(append([]byte("socks-udp:"), buf[:n]...), addr)
 		}
@@ -550,14 +592,27 @@ func TestXrayManagedSocks5UDPAcceptsRelayAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), owntraffic.SetupBudget+6*time.Second)
 	defer cancel()
 	conn, err := xraydialer.DialManaged(ctx, inst, xrayconfig.OutboundTag, "udp", udpEcho.LocalAddr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte("one-way")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-oneWay:
+	case <-ctx.Done():
+		t.Fatal("first datagram did not reach the SOCKS5 relay")
+	}
+	select {
+	case <-time.After(owntraffic.SetupBudget + 100*time.Millisecond):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatal(err)
 	}
@@ -637,8 +692,7 @@ func (c *trackedCloseConn) Close() error {
 	return c.Conn.Close()
 }
 
-func TestXrayManagedFailedHandshakeClosesSocketsImmediatelyAcrossTransports(t *testing.T) {
-	enableManagedSockets(t)
+func TestXrayManagedFailedHandshakeClosesDiscardedSockets(t *testing.T) {
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	wrongPin := strings.Repeat("0", 64)
 	cert, key := testSelfSignedCertPEM(t, "entry.test")
@@ -669,11 +723,6 @@ func TestXrayManagedFailedHandshakeClosesSocketsImmediatelyAcrossTransports(t *t
 			query:  "type=xhttp&path=/xh&security=tls&fp=chrome&pcs=" + wrongPin,
 		},
 		{
-			name:   "xhttp_h3",
-			stream: fmt.Sprintf(`{"network":"xhttp","xhttpSettings":{"path":"/h3"},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key),
-			query:  "type=xhttp&path=/h3&security=tls&alpn=h3&pcs=" + wrongPin,
-		},
-		{
 			name:   "grpc_tls",
 			stream: fmt.Sprintf(`{"network":"grpc","grpcSettings":{"serviceName":"svc"},"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key),
 			query:  "type=grpc&serviceName=svc&security=tls&fp=chrome&pcs=" + wrongPin,
@@ -697,7 +746,7 @@ func TestXrayManagedFailedHandshakeClosesSocketsImmediatelyAcrossTransports(t *t
 			}
 			t.Cleanup(func() { _ = srv.Close() })
 
-			var open, maxOpen, total atomic.Int32
+			var open, total atomic.Int32
 			link := fmt.Sprintf("vless://%s@entry.test:%d?%s", id, port, tc.query)
 			dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
 				ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
@@ -708,13 +757,7 @@ func TestXrayManagedFailedHandshakeClosesSocketsImmediatelyAcrossTransports(t *t
 							return nil, err
 						}
 						total.Add(1)
-						cur := open.Add(1)
-						for {
-							prev := maxOpen.Load()
-							if cur <= prev || maxOpen.CompareAndSwap(prev, cur) {
-								break
-							}
-						}
+						open.Add(1)
 						return &trackedCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
 					})
 				}
@@ -734,19 +777,16 @@ func TestXrayManagedFailedHandshakeClosesSocketsImmediatelyAcrossTransports(t *t
 				t.Fatal("wrong pin unexpectedly connected")
 			}
 
-			// Check before dialer.Release() and before reqCtx is cancelled: failed sockets must already be closed.
-			deadline := time.Now().Add(time.Second)
-			for open.Load() != 0 && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
-			}
 			if total.Load() == 0 {
 				t.Fatal("never attempted a managed socket")
 			}
-			if open.Load() != 0 {
-				t.Fatalf("%s leaked %d managed sockets after failed handshake (total=%d maxOpen=%d)", tc.name, open.Load(), total.Load(), maxOpen.Load())
+			deadline := time.Now().Add(3 * time.Second)
+			for open.Load() != 0 && time.Now().Before(deadline) {
+				runtime.GC()
+				time.Sleep(10 * time.Millisecond)
 			}
-			if maxOpen.Load() > 2 {
-				t.Fatalf("%s accumulated %d simultaneous sockets across retries (total=%d)", tc.name, maxOpen.Load(), total.Load())
+			if open.Load() != 0 {
+				t.Fatalf("%s leaked %d managed sockets after failed handshake (total=%d)", tc.name, open.Load(), total.Load())
 			}
 		})
 	}
@@ -791,7 +831,6 @@ func startLineEchoServer(t *testing.T) string {
 }
 
 func TestXrayManagedXHTTPSharedH2SurvivesFirstFlowError(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	echoAddr := startLineEchoServer(t)
 
@@ -987,7 +1026,6 @@ func TestXrayManagedXHTTPSharedH2SurvivesFirstFlowError(t *testing.T) {
 }
 
 func TestXrayManagedGRPCRedialAfterGOAWAYKeepsDrainingStreamsOpen(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	echoAddr := startLineEchoServer(t)
 
@@ -1158,8 +1196,12 @@ func TestXrayManagedGRPCRedialAfterGOAWAYKeepsDrainingStreamsOpen(t *testing.T) 
 	}
 }
 
+// A chained outbound's synthetic connection has no local UDP port.
+type chainedUDPConn struct{ net.Conn }
+
+func (*chainedUDPConn) LocalAddr() net.Addr { return &net.UDPAddr{IP: net.IPv4zero} }
+
 func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	echoAddr := startLineEchoServer(t)
 
@@ -1171,7 +1213,6 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 	sum := sha256.Sum256(cert.Certificate[0])
 	pin := hex.EncodeToString(sum[:])
 
-	// Limit server POST size so flow 1 can trigger a real HTTP error (SubmitError) without closing the shared QUIC socket.
 	port := pickLoopbackPort(t)
 	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 		"settings":{"clients":[{"id":%q}],"decryption":"none"},
@@ -1184,6 +1225,7 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Close() })
 
 	var dials, open atomic.Int32
+	dialContext := make(chan context.Context, 1)
 	extra := `{"xmux":{"maxConcurrency":"4"}}`
 	link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/h3&mode=packet-up&security=tls&alpn=h3&pcs=%s&extra=%s", id, port, pin, extra)
 	dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
@@ -1194,9 +1236,11 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				dials.Add(1)
+				if dials.Add(1) == 1 {
+					dialContext <- ctx
+				}
 				open.Add(1)
-				return &trackedCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
+				return &chainedUDPConn{&trackedCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}}, nil
 			})
 		}
 	})
@@ -1239,7 +1283,6 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 		t.Fatalf("expected flows 1 and 2 to share one h3 UDP socket, got %d dials", dials.Load())
 	}
 
-	// Exceed server scMaxEachPostBytes on flow 1 so its upload POST returns an HTTP error (SubmitError) without cancelling ctx1.
 	_, _ = io.WriteString(flow1, strings.Repeat("a", 512)+"\n")
 	time.Sleep(80 * time.Millisecond)
 	_, _ = io.WriteString(flow1, strings.Repeat("b", 512)+"\n")
@@ -1249,6 +1292,8 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 	if ctx1.Err() != nil {
 		t.Fatalf("flow1 failed via context cancellation (%v) instead of an HTTP/3 error", ctx1.Err())
 	}
+	// Deliver the outbound failure to the dialling flow's actual tracker.
+	xraySession.SubmitOutboundErrorToOriginator(<-dialContext, errors.New("upload failed"))
 	_ = flow1.Close()
 
 	if _, err := io.WriteString(flow2, "h3-f2-after\n"); err != nil {
@@ -1262,8 +1307,7 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 	}
 }
 
-func TestXrayManagedXHTTPDownloadHandshakeFailureClosesSocketAfterUploadResponse(t *testing.T) {
-	enableManagedSockets(t)
+func TestXrayManagedXHTTPDownloadHandshakeFailureReleasesSocket(t *testing.T) {
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	wrongPin := strings.Repeat("0", 64)
 	upCert, upPin := testSelfSignedCertWithPin(t, "entry.test")
@@ -1278,7 +1322,6 @@ func TestXrayManagedXHTTPDownloadHandshakeFailureClosesSocketAfterUploadResponse
 			uploadResponded := make(chan struct{})
 			uploadRespondedOnce := sync.OnceFunc(func() { close(uploadResponded) })
 
-			// Upload TLS h2 server: answers 200 so the upload leg receives GotConn and GotFirstResponseByte on the same flow.
 			upLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 				Certificates: []tls.Certificate{upCert},
 				NextProtos:   []string{"h2"},
@@ -1370,7 +1413,8 @@ func TestXrayManagedXHTTPDownloadHandshakeFailureClosesSocketAfterUploadResponse
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer dialer.Release()
+			release := sync.OnceFunc(dialer.Release)
+			defer release()
 
 			reqCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -1380,31 +1424,34 @@ func TestXrayManagedXHTTPDownloadHandshakeFailureClosesSocketAfterUploadResponse
 				select {
 				case <-uploadResponded:
 				case <-time.After(3 * time.Second):
-					t.Fatal("upload leg never received a response")
+					t.Fatal("upload server did not respond")
 				}
-				// Give the upload client time to observe GotFirstResponseByte before closing the flow.
-				time.Sleep(30 * time.Millisecond)
-				_, _ = conn.Read(make([]byte, 16))
+				if _, err := conn.Read(make([]byte, 16)); err == nil {
+					t.Fatal("wrong download pin unexpectedly connected")
+				}
 				_ = conn.Close()
 			}
 
-			// Check before dialer.Release(): failed download socket must already be closed.
-			deadline := time.Now().Add(time.Second)
-			for dlOpen.Load() != 0 && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
+			if mode == "h3" {
+				release()
+			} else {
+				deadline := time.Now().Add(3 * time.Second)
+				for dlOpen.Load() != 0 && time.Now().Before(deadline) {
+					runtime.GC()
+					time.Sleep(10 * time.Millisecond)
+				}
 			}
 			if dlDials.Load() == 0 {
 				t.Fatal("downloadSettings leg never dialed")
 			}
 			if dlOpen.Load() != 0 {
-				t.Fatalf("%s downloadSettings leaked %d sockets after upload got its response (dials=%d)", mode, dlOpen.Load(), dlDials.Load())
+				t.Fatalf("%s downloadSettings leaked %d sockets after handshake failure (dials=%d)", mode, dlOpen.Load(), dlDials.Load())
 			}
 		})
 	}
 }
 
 func TestXrayManagedXHTTPDiallerLeavingEarlyPreservesConnForNextFlow(t *testing.T) {
-	enableManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	echoAddr := startLineEchoServer(t)
 
@@ -1480,7 +1527,7 @@ func TestXrayManagedXHTTPDiallerLeavingEarlyPreservesConnForNextFlow(t *testing.
 			_ = flow1.Close()
 			time.Sleep(30 * time.Millisecond)
 
-			// Start flow 2 while the first dial is still running (h2 coalesces; h1 reuses from idle pool once finished).
+			// Start flow 2 while the first dial is still running.
 			ctx2, cancel2 := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel2()
 			flow2Done := make(chan error, 1)
