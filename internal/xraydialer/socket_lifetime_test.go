@@ -183,7 +183,7 @@ func TestManagedTCPSetupWatchFollowsTransportAndDownloadSecurity(t *testing.T) {
 		{"clear xhttp", "type=xhttp", "", false, false},
 		{"xhttp with secure upload", "type=xhttp&security=tls", "none", true, false},
 		{"xhttp with secure download", "type=xhttp", "TLS", false, true},
-		{"xhttp with REALITY", "type=xhttp&security=reality", "reality", true, true},
+		{"xhttp with REALITY", "type=xhttp&security=reality&pbk=ASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4mrze8", "reality", true, true},
 		{"WebSocket", "type=ws", "", true, false},
 		{"HTTPUpgrade", "type=httpupgrade", "", true, false},
 		{"gRPC", "type=grpc", "", true, false},

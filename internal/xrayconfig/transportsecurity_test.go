@@ -55,6 +55,24 @@ func TestTransportSecurity_PrivateServersAndSecuredLinksPass(t *testing.T) {
 	}
 }
 
+func TestTransportSecurity_VLESSRealityRequiresPublicKey(t *testing.T) {
+	const base = "vless://" + testVMessUUID + "@entry.example:443?security=reality&sni=front.example&sid=0123"
+	previous := lookupIPv4
+	lookupIPv4 = func(_ context.Context, host string) ([]net.IP, error) {
+		t.Errorf("looked up %q before refusing the link", host)
+		return nil, &net.DNSError{Err: "unexpected lookup", Name: host}
+	}
+	t.Cleanup(func() { lookupIPv4 = previous })
+	for _, transport := range []string{"", "tcp", "raw", "grpc", "xhttp", "splithttp", "ws", "httpupgrade"} {
+		for _, key := range []string{"", "&pbk=", "&pbk=%20"} {
+			_, err := BuildConfig([]string{base + "&type=" + transport + key}, BalancerOptions{}, RoutingProfile{}, "none")
+			if err == nil || !strings.Contains(err.Error(), "REALITY requires a public key") {
+				t.Errorf("type=%q, key query=%q: got %v, want the missing public key refusal", transport, key, err)
+			}
+		}
+	}
+}
+
 func TestTransportSecurity_DecidedOnTheAddressXrayGets(t *testing.T) {
 	resolveAs(t, map[string]string{
 		"lan.example.org": "192.168.1.10",

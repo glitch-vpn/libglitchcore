@@ -55,7 +55,7 @@ func TestManagedServerDialsPreserveProtocolIdentityWithoutSystemDNS(t *testing.T
 		})
 	}
 	for _, sni := range []string{"", "cert.test"} {
-		link := "vless://" + id + "@" + entry + ":443?security=reality&sni=" + sni
+		link := "vless://" + id + "@" + entry + ":443?security=reality&pbk=" + strings.Repeat("A", 43) + "&sni=" + sni
 		res, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, routing.Profile{}, "none")
 		if err != nil {
 			t.Fatal(err)

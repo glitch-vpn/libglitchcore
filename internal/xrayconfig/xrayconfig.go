@@ -269,6 +269,9 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	if err != nil {
 		return nil, "", "", fmt.Errorf("vless: %w", err)
 	}
+	if stream.Security == "reality" && strings.TrimSpace(stream.REALITYSettings.PublicKey) == "" {
+		return nil, "", "", fmt.Errorf("vless: REALITY requires a public key")
+	}
 	encryption, err := vlessencryption.Normalize(q.Get("encryption"))
 	if err != nil {
 		return nil, "", "", err

@@ -1057,10 +1057,9 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	}
 	q := sharelink.ParseQuery(u.RawQuery)
 	network := strings.ToLower(strings.TrimSpace(q.Get("type")))
-	splitHTTP := network == "splithttp"
 	if network == "" {
 		network = "tcp"
-	} else if splitHTTP {
+	} else if network == "splithttp" {
 		network = "xhttp"
 	}
 
@@ -1092,13 +1091,13 @@ func vlessProxy(link, name string) (map[string]any, error) {
 			return nil, err
 		}
 	case "reality":
+		if strings.TrimSpace(q.Get("pbk")) == "" {
+			return nil, fmt.Errorf("vless: REALITY requires a public key")
+		}
 		switch network {
 		case "tcp", "raw", "grpc", "xhttp", "h2", "http":
 		default:
 			return nil, fmt.Errorf("vless: reality over %q is not supported", network)
-		}
-		if network == "xhttp" && (splitHTTP || strings.TrimSpace(q.Get("extra")) != "") && q.Get("pbk") == "" {
-			return nil, fmt.Errorf("vless: xhttp REALITY requires a public key")
 		}
 		applyTLS(p, q)
 		applyRealityOpts(p, q)
