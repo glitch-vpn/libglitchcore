@@ -4,6 +4,7 @@ package xraydialer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -12,16 +13,18 @@ import (
 	"time"
 	"weak"
 
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/testsupport"
 	xrayCtx "github.com/xtls/xray-core/common/ctx"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-func TestManagedPacketConnSkipsDatagramReadErrors(t *testing.T) {
+func TestManagedPacketConnSkipsPerDatagramErrors(t *testing.T) {
 	client, peer := net.Pipe()
 	defer peer.Close()
-	probe := &datagramErrorConn{Conn: client, readErrors: datagramReadErrors[:]}
+	probe := &datagramErrorConn{Conn: client, readErrors: append([]error{datagramSizeError}, datagramPeerErrors[:]...)}
 	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
 		return probe, nil
 	}, socketPolicy{})
@@ -32,6 +35,9 @@ func TestManagedPacketConnSkipsDatagramReadErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	if _, ok := conn.(*xrayNet.PacketConnWrapper).PacketConn.(net.Conn); ok {
+		t.Fatal("managed packet connection exposes stream methods")
+	}
 	go func() { _, _ = peer.Write([]byte("reply")) }()
 	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 	buf := make([]byte, 32)
@@ -43,8 +49,18 @@ func TestManagedPacketConnSkipsDatagramReadErrors(t *testing.T) {
 	if _, err := conn.Read(buf); !errors.Is(err, errDatagramFixture) {
 		t.Fatalf("read with unrelated error = %v", err)
 	}
-	if _, err := conn.Write([]byte("drop")); !errors.Is(err, errDatagramFixture) {
-		t.Fatalf("write error = %v", err)
+	payload := []byte("drop")
+	for _, peerError := range datagramPeerErrors {
+		probe.writeError = peerError
+		if n, err := conn.Write(payload); n != len(payload) || err != nil {
+			t.Fatalf("write with peer error %v = %d, %v", peerError, n, err)
+		}
+	}
+	for _, writeError := range []error{datagramSizeError, errDatagramFixture} {
+		probe.writeError = writeError
+		if n, err := conn.Write(payload); n != 0 || !errors.Is(err, writeError) {
+			t.Fatalf("write with %v = %d, %v", writeError, n, err)
+		}
 	}
 	go func() { _, _ = peer.Write([]byte("still open")) }()
 	n, err = conn.Read(buf)
@@ -58,6 +74,7 @@ var errDatagramFixture = errors.New("fixture datagram I/O failure")
 type datagramErrorConn struct {
 	net.Conn
 	readErrors []error
+	writeError error
 }
 
 func (c *datagramErrorConn) Read(p []byte) (int, error) {
@@ -69,7 +86,9 @@ func (c *datagramErrorConn) Read(p []byte) (int, error) {
 	return 0, &net.OpError{Op: "read", Net: "udp", Err: err}
 }
 
-func (*datagramErrorConn) Write([]byte) (int, error) { return 0, errDatagramFixture }
+func (c *datagramErrorConn) Write([]byte) (int, error) {
+	return 0, &net.OpError{Op: "write", Net: "udp", Err: c.writeError}
+}
 
 func TestManagedQUICSocketClosesAfterPeerGoesQuiet(t *testing.T) {
 	const idle = 300 * time.Millisecond
@@ -105,6 +124,30 @@ func TestManagedQUICSocketClosesAfterPeerGoesQuiet(t *testing.T) {
 	}
 }
 
+func TestManagedQUICReceiveWatchLeavesRoomForLateACK(t *testing.T) {
+	const idle = 300 * time.Millisecond
+	closed := make(chan struct{})
+	received, stop := watchSocketReceive(time.Now().Add(time.Second), idle, func() { close(closed) })
+	defer stop()
+	received()
+	select {
+	case <-closed:
+		t.Fatal("socket closed before the late ACK")
+	case <-time.After(idle + idle/4):
+	}
+	received()
+	select {
+	case <-closed:
+		t.Fatal("late ACK did not extend the socket lifetime")
+	case <-time.After(idle / 2):
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("quiet QUIC socket never closed")
+	}
+}
+
 func TestManagedDownloadUsesEffectiveQUICIdleTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		fields string
@@ -121,13 +164,72 @@ func TestManagedDownloadUsesEffectiveQUICIdleTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		host, mask, err := xrayconfig.XHTTPDownloadDial(&res.Config.OutboundConfigs[0])
+		host, _, mask, err := xrayconfig.XHTTPDownloadDial(&res.Config.OutboundConfigs[0])
 		if host != "dl.test" || err != nil {
 			t.Fatalf("download host = %q, %v", host, err)
 		}
 		if got := xhttpQUICIdle(mask); got != tc.want {
 			t.Errorf("idle timeout for %s = %s, want %s", tc.fields, got, tc.want)
 		}
+	}
+}
+
+func TestManagedTCPSetupWatchFollowsTransportAndDownloadSecurity(t *testing.T) {
+	t.Cleanup(testsupport.EnableManagedSockets())
+	for _, tc := range []struct {
+		name, query, downloadSecurity string
+		wantUpload, wantDownload      bool
+	}{
+		{"clear xhttp", "type=xhttp", "", false, false},
+		{"xhttp with secure upload", "type=xhttp&security=tls", "none", true, false},
+		{"xhttp with secure download", "type=xhttp", "TLS", false, true},
+		{"xhttp with REALITY", "type=xhttp&security=reality", "reality", true, true},
+		{"WebSocket", "type=ws", "", true, false},
+		{"HTTPUpgrade", "type=httpupgrade", "", true, false},
+		{"gRPC", "type=grpc", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := "vless://01234567-89ab-cdef-0123-456789abcdef@entry.test:443?" + tc.query
+			extra := `{"downloadSettings":{"address":"dl.test","network":"xhttp","port":443,"security":"` + tc.downloadSecurity + `"}}`
+			res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link + "&extra=" + url.QueryEscape(extra)}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, failures, err := BindManagedSockets(res, func(xrayconfig.ServerDialTarget) owntraffic.Dial {
+				return (&net.Dialer{}).DialContext
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if len(failures) != 0 {
+				t.Fatal(failures)
+			}
+			check := func(marker string, want bool) {
+				t.Helper()
+				entry, ok := managedSockets.Load(marker)
+				if !ok {
+					t.Fatal("carrier was not registered")
+				}
+				if got := entry.(*managedSocket).policy.tcpSetup; got != want {
+					t.Fatalf("TCP setup watch = %v, want %v", got, want)
+				}
+			}
+			stream := res.Config.OutboundConfigs[0].StreamSetting
+			check(stream.SocketSettings.Interface, tc.wantUpload)
+			if stream.XHTTPSettings == nil {
+				return
+			}
+			var marked struct {
+				DownloadSettings struct {
+					Sockopt struct{ Interface string }
+				}
+			}
+			if err := json.Unmarshal(stream.XHTTPSettings.Extra, &marked); err != nil {
+				t.Fatal(err)
+			}
+			check(marked.DownloadSettings.Sockopt.Interface, tc.wantDownload)
+		})
 	}
 }
 
@@ -158,6 +260,40 @@ func TestManagedReleaseClosesCarrierWithClearedWeakReference(t *testing.T) {
 	_ = peer.SetWriteDeadline(time.Now().Add(time.Second))
 	if _, err := peer.Write([]byte("retired")); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("carrier survived release: %v", err)
+	}
+}
+
+func TestManagedExplicitCloseStopsRuntimeCleanup(t *testing.T) {
+	register := addSocketCleanup
+	t.Cleanup(func() { addSocketCleanup = register })
+	stops := 0
+	addSocketCleanup = func(conn *socketConn, closeSocket func() error) func() {
+		stop := register(conn, closeSocket)
+		return func() {
+			stop()
+			stops++
+		}
+	}
+
+	client, peer := net.Pipe()
+	defer peer.Close()
+	marker, release := registerManagedSocket(func(context.Context, string, string) (net.Conn, error) {
+		return client, nil
+	}, socketPolicy{})
+	defer release()
+	entry, _ := managedSockets.Load(marker)
+	conn, err := entry.(*managedSocket).connect(t.Context(), "tcp", "entry.test:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if stops != 1 {
+		t.Fatalf("runtime cleanup stopped %d times, want once", stops)
 	}
 }
 

@@ -39,15 +39,14 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/testsupport"
 	"github.com/xtls/xray-core/common/geodata"
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
 // Install xray's global dialer before test goroutines can use it.
 func init() {
-	lifetime, cancel := context.WithCancel(context.Background())
-	cancel()
-	xraydialer.EnableManagedSockets(lifetime)
+	xraydialer.InstallManagedDialer()
 }
 
 func TestSmoke_ManagedSocketsDisabledByDefault(t *testing.T) {
@@ -61,7 +60,7 @@ func TestSmoke_ManagedSocketsDisabledByDefault(t *testing.T) {
 	}
 	check()
 	t.Run("managed scope", func(t *testing.T) {
-		xraydialer.EnableManagedSockets(t.Context())
+		t.Cleanup(testsupport.EnableManagedSockets())
 		ctx, finish := xraydialer.TrackFlow(t.Context())
 		defer finish()
 		if ctx == t.Context() {
@@ -224,7 +223,7 @@ func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) in
 }
 
 func TestSmoke_XrayManagedServerSockets(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	t.Cleanup(testsupport.EnableManagedSockets())
 	t.Run("vless", func(t *testing.T) {
 		decryption, encryption := vlessEncryptionPair(t, false, "native", "600s", "0rtt")
 		port := startVlessServerTo(t, decryption, "")

@@ -46,7 +46,7 @@ func (xrayEngine) Traffic(x *CoreController) (uint64, uint64, bool) {
 
 func init() {
 	if ownTrafficV1Enabled {
-		xraydialer.EnableManagedSockets(context.Background())
+		xraydialer.EnableManagedSockets()
 	}
 	registerEngine(xrayEngine{})
 	registerEngineVersion("xray_core", func() string { return builtXrayCoreVersion })

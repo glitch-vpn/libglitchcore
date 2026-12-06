@@ -4,4 +4,6 @@ package xraydialer
 
 import "golang.org/x/sys/windows"
 
-var datagramReadErrors = [...]error{windows.WSAEMSGSIZE, windows.WSAECONNREFUSED, windows.WSAECONNRESET}
+const datagramSizeError = windows.WSAEMSGSIZE
+
+var datagramPeerErrors = [...]error{windows.WSAECONNREFUSED, windows.WSAECONNRESET}

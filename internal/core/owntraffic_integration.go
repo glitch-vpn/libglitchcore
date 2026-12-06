@@ -2,11 +2,7 @@
 
 package core
 
-import (
-	"context"
-
-	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
-)
+import "github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 
 // EnableOwnTrafficForIntegrationTest turns on the own-traffic gate for
 // integration smoke tests before the capability is enabled for all engines.
@@ -15,10 +11,9 @@ func EnableOwnTrafficForIntegrationTest() func() {
 	prevPartial := ownTrafficAllowPartialAdapters
 	ownTrafficV1Enabled = true
 	ownTrafficAllowPartialAdapters = true
-	lifetime, cancel := context.WithCancel(context.Background())
-	enableXrayManagedSocketsForIntegrationTest(lifetime)
+	restoreXray := enableXrayManagedSocketsForIntegrationTest()
 	return func() {
-		cancel()
+		restoreXray()
 		ownTrafficV1Enabled = prevEnabled
 		ownTrafficAllowPartialAdapters = prevPartial
 		RegisterOwnTrafficBackend(owntraffic.Backend{})

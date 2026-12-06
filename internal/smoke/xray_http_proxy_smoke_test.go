@@ -9,7 +9,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
-	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/testsupport"
 )
 
 func TestSmoke_HTTPProxy(t *testing.T) {
@@ -35,7 +35,7 @@ func TestSmoke_HTTPProxy(t *testing.T) {
 }
 
 func TestSmoke_XrayManagedProxySockets(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	t.Cleanup(testsupport.EnableManagedSockets())
 	t.Run("SOCKS", func(t *testing.T) {
 		_, port := startSocksServer(t)
 		assertManagedXrayExit(t, "socks5://"+base64Login(testProtocolPassword)+"@entry.test:"+strconv.Itoa(port), port, nil)

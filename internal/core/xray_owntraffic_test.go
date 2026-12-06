@@ -26,14 +26,18 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/testsupport"
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
 // Install xray's global dialer before test goroutines can use it.
 func init() {
-	lifetime, cancel := context.WithCancel(context.Background())
-	cancel()
-	xraydialer.EnableManagedSockets(lifetime)
+	xraydialer.InstallManagedDialer()
+}
+
+func enableTestManagedSockets(t *testing.T) {
+	t.Helper()
+	t.Cleanup(testsupport.EnableManagedSockets())
 }
 
 func TestManagedSocketsDisabledByDefaultInCoreTestBinary(t *testing.T) {
@@ -419,7 +423,7 @@ func startLocalVMessServer(t *testing.T, id, config string) int {
 }
 
 func TestXrayOwnTrafficCandidateVerifiesPathAndCarriesCheckedTraffic(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	deadPort := pickLoopbackPort(t)
@@ -515,7 +519,7 @@ func TestXrayOwnTrafficCandidateVerifiesPathAndCarriesCheckedTraffic(t *testing.
 }
 
 func TestXrayOwnTrafficProbeUsesManagedRouteAndFailsFastWhenUnavailable(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -673,7 +677,7 @@ func TestXrayManagedServerDialsAcceptPrivateLoopbackAndSharedAddresses(t *testin
 }
 
 func TestXrayManagedLiteralServerDialsRegardlessOfUnavailablePolicy(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	port := startLocalVMessServer(t, id, "")
 	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -825,7 +829,7 @@ func TestXrayManagedCachedRedialDoesNotOpenOwnTrafficCarrier(t *testing.T) {
 }
 
 func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	link := fmt.Sprintf("vmess://%s@entry.test:443", id)
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
@@ -898,7 +902,7 @@ func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
 }
 
 func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	link := fmt.Sprintf("vmess://%s@entry.test:443", id)
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
@@ -972,7 +976,7 @@ func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
 }
 
 func TestXrayManagedActiveServerGRPCSelfRecursionFailsFast(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	link := fmt.Sprintf("vless://%s@entry.test:443?type=grpc&serviceName=svc&security=tls", id)
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
@@ -1045,7 +1049,7 @@ func TestXrayManagedActiveServerGRPCSelfRecursionFailsFast(t *testing.T) {
 }
 
 func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	serverPort := startLocalVMessServer(t, id, "")
 	muxLink := fmt.Sprintf("vmess://%s@entry.test:%d", id, serverPort)
@@ -1189,7 +1193,7 @@ func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
 }
 
 func TestXrayManagedLateOutboundDialNotificationDoesNotStickGuard(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	session := owntraffic.NewSession()
 	defer session.Close()
 	inst := &xrayCore.Instance{}
@@ -1250,7 +1254,7 @@ func TestXrayManagedLateOutboundDialNotificationDoesNotStickGuard(t *testing.T) 
 }
 
 func TestXrayManagedFirstHopAnswerKeptAcrossZeroTTLAndDialRetries(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	first := netip.MustParseAddr("3000::1")
 	second := netip.MustParseAddr("3000::2")
 	link := "ss://YWVzLTEyOC1nY206dGVzdHBhc3M=@entry.test:443"

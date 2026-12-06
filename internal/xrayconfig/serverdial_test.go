@@ -81,7 +81,7 @@ func TestManagedServerDialsPreserveProtocolIdentityWithoutSystemDNS(t *testing.T
 func TestManagedXHTTPRejectsFoldedDownloadKeys(t *testing.T) {
 	const exact = `{"downloadSettings":{"address":"dl.test","port":443,"network":"xhttp","method":"xhttp","security":"tls","finalmask":{},"tlsSettings":{"echConfigList":""},"sockopt":{"dialerProxy":"","domainStrategy":"","addressPortStrategy":"","penetrate":false,"interface":""}}}`
 	for _, key := range []string{
-		"downloadSettings", "address", "port", "network", "method", "finalmask", "tlsSettings", "echConfigList", "sockopt",
+		"downloadSettings", "address", "port", "network", "method", "finalmask", "security", "tlsSettings", "echConfigList", "sockopt",
 		"dialerProxy", "domainStrategy", "addressPortStrategy", "penetrate", "interface",
 	} {
 		t.Run(key, func(t *testing.T) {
@@ -113,6 +113,19 @@ func TestManagedXHTTPRejectsFoldedDownloadKeys(t *testing.T) {
 				t.Fatalf("legacy config rejected the case variant: %v", err)
 			}
 		})
+	}
+}
+
+func TestManagedXHTTPDownloadIPv6Literal(t *testing.T) {
+	const extra = `{"downloadSettings":{"address":"2001:db8::1","port":443,"network":"xhttp"}}`
+	link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(extra)
+	res, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, _, _, err := XHTTPDownloadDial(&res.Config.OutboundConfigs[0])
+	if host != "2001:db8::1" || err != nil {
+		t.Fatalf("download host = %q, %v, want the bare IPv6 literal", host, err)
 	}
 }
 

@@ -31,9 +31,14 @@ func (res *BuildResult) recordServerDial(ob *xrayConf.OutboundDetourConfig, link
 	}
 }
 
+type xhttpDownloadFinalMask struct {
+	FinalMask *xrayConf.FinalMask `json:"finalmask"`
+}
+
 type xhttpDownloadStream struct {
 	xhttpDownloadEndpoint
-	FinalMask *xrayConf.FinalMask `json:"finalmask"`
+	xhttpDownloadFinalMask
+	Security string `json:"security"`
 }
 
 func parseXHTTPDownloadSettings(extra json.RawMessage) (doc, download map[string]json.RawMessage, stream *xhttpDownloadStream, err error) {
@@ -45,7 +50,7 @@ func parseXHTTPDownloadSettings(extra json.RawMessage) (doc, download map[string
 		return doc, nil, nil, nil
 	}
 	if err := json.Unmarshal(rawDownload, &download); err != nil ||
-		hasFoldedKey(download, "address", "port", "method", "network", "finalmask", "tlsSettings", "sockopt") {
+		hasFoldedKey(download, "address", "port", "method", "network", "finalmask", "security", "tlsSettings", "sockopt") {
 		return nil, nil, nil, owntraffic.Unsupported
 	}
 	var address string
@@ -88,18 +93,24 @@ func hasFoldedKey(fields map[string]json.RawMessage, names ...string) bool {
 	return false
 }
 
-func XHTTPDownloadDial(ob *xrayConf.OutboundDetourConfig) (string, *xrayConf.FinalMask, error) {
+func XHTTPDownloadDial(ob *xrayConf.OutboundDetourConfig) (host string, secure bool, mask *xrayConf.FinalMask, err error) {
 	if ob.StreamSetting == nil || ob.StreamSetting.Network == nil || string(*ob.StreamSetting.Network) != "xhttp" {
-		return "", nil, nil
+		return "", false, nil, nil
 	}
 	if ob.StreamSetting.XHTTPSettings == nil || len(ob.StreamSetting.XHTTPSettings.Extra) == 0 {
-		return "", nil, nil
+		return "", false, nil, nil
 	}
 	_, _, stream, err := parseXHTTPDownloadSettings(ob.StreamSetting.XHTTPSettings.Extra)
 	if err != nil || stream == nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
-	return stream.Address.String(), stream.FinalMask, nil
+	if stream.Address.Family().IsIP() {
+		host = stream.Address.IP().String()
+	} else {
+		host = stream.Address.Domain()
+	}
+	security := strings.ToLower(stream.Security)
+	return host, security == "tls" || security == "reality", stream.FinalMask, nil
 }
 
 func markManagedXHTTPExtra(extra json.RawMessage, downloadMarker string) (json.RawMessage, error) {

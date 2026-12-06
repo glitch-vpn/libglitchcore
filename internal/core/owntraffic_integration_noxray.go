@@ -2,6 +2,4 @@
 
 package core
 
-import "context"
-
-func enableXrayManagedSocketsForIntegrationTest(context.Context) {}
+func enableXrayManagedSocketsForIntegrationTest() func() { return func() {} }

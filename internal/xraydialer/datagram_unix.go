@@ -4,4 +4,6 @@ package xraydialer
 
 import "syscall"
 
-var datagramReadErrors = [...]error{syscall.EMSGSIZE, syscall.ECONNREFUSED, syscall.ECONNRESET}
+const datagramSizeError = syscall.EMSGSIZE
+
+var datagramPeerErrors = [...]error{syscall.ECONNREFUSED, syscall.ECONNRESET}

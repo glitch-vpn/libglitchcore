@@ -19,13 +19,15 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/testsupport"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
 func TestXrayManagedRawCarriersSurviveQuietTarget(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
+	budget := shortXraySocketSetupBudget(t)
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	const password = "fixture"
 	seen := make(chan string, 2)
@@ -63,7 +65,7 @@ func TestXrayManagedRawCarriersSurviveQuietTarget(t *testing.T) {
 		defer dialer.Release()
 		tr := &http.Transport{DialContext: dialer.Dial, DisableKeepAlives: true}
 		defer tr.CloseIdleConnections()
-		clients[name] = &http.Client{Transport: tr, Timeout: owntraffic.SetupBudget + 10*time.Second}
+		clients[name] = &http.Client{Transport: tr, Timeout: budget + 10*time.Second}
 	}
 
 	defer releaseReply()
@@ -96,7 +98,7 @@ func TestXrayManagedRawCarriersSurviveQuietTarget(t *testing.T) {
 	select {
 	case err := <-done:
 		t.Fatalf("request ended during target silence: %v", err)
-	case <-time.After(owntraffic.SetupBudget + 100*time.Millisecond):
+	case <-time.After(budget + 100*time.Millisecond):
 	}
 	releaseReply()
 	for range clients {
@@ -106,8 +108,15 @@ func TestXrayManagedRawCarriersSurviveQuietTarget(t *testing.T) {
 	}
 }
 
+func shortXraySocketSetupBudget(t *testing.T) time.Duration {
+	t.Helper()
+	const budget = 600 * time.Millisecond
+	t.Cleanup(testsupport.SetSocketSetupBudget(budget))
+	return budget
+}
+
 func TestXrayManagedRecursionIgnoresDroppedCarrier(t *testing.T) {
-	xraydialer.EnableManagedSockets(t.Context())
+	enableTestManagedSockets(t)
 	const link = "vless://01234567-89ab-cdef-0123-456789abcdef@entry.test:443"
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
 	if err != nil {

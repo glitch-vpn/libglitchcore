@@ -2,12 +2,8 @@
 
 package core
 
-import (
-	"context"
+import "github.com/glitch-vpn/libglitchcore/internal/xraydialer/testsupport"
 
-	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
-)
-
-func enableXrayManagedSocketsForIntegrationTest(lifetime context.Context) {
-	xraydialer.EnableManagedSockets(lifetime)
+func enableXrayManagedSocketsForIntegrationTest() func() {
+	return testsupport.EnableManagedSockets()
 }

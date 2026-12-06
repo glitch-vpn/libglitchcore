@@ -17,7 +17,8 @@ type xhttpExtraConfig struct {
 }
 
 type xhttpExtraDownload struct {
-	xhttpDownloadStream
+	xhttpDownloadEndpoint
+	xhttpDownloadFinalMask
 	XHTTPSettings     *xhttpExtraConfig `json:"xhttpSettings"`
 	SplitHTTPSettings *xhttpExtraConfig `json:"splithttpSettings"`
 }

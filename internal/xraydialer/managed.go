@@ -20,6 +20,8 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/internal/activation"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/internal/managedstate"
 	xrayCtx "github.com/xtls/xray-core/common/ctx"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xraySession "github.com/xtls/xray-core/common/session"
@@ -30,35 +32,28 @@ import (
 
 const managedSocketPrefix = "glitch-own-traffic:"
 
+var addSocketCleanup = func(conn *socketConn, closeSocket func() error) func() {
+	return runtime.AddCleanup(conn, func(closeSocket func() error) { _ = closeSocket() }, closeSocket).Stop
+}
+
 var (
-	managedSocketID       atomic.Uint64
-	managedSockets        sync.Map
-	managedSocketLifetime atomic.Pointer[context.Context]
-	flowTrackers          sync.Map
+	managedSocketID atomic.Uint64
+	managedSockets  sync.Map
+	flowTrackers    sync.Map
 )
 
 var installManagedDialer = sync.OnceFunc(func() {
 	internet.UseAlternativeSystemDialer(&managedSystemDialer{})
 })
 
-// EnableManagedSockets installs the dialer before xray starts dialing and enables
-// tracking for the supplied lifetime. An existing active lifetime takes precedence.
-func EnableManagedSockets(lifetime context.Context) {
+// InstallManagedDialer must run before xray starts dialing.
+func InstallManagedDialer() {
 	installManagedDialer()
-	for lifetime.Err() == nil {
-		active := managedSocketLifetime.Load()
-		if active != nil && (*active).Err() == nil {
-			return
-		}
-		if managedSocketLifetime.CompareAndSwap(active, &lifetime) {
-			return
-		}
-	}
 }
 
-func managedSocketsEnabled() bool {
-	active := managedSocketLifetime.Load()
-	return active != nil && (*active).Err() == nil
+func EnableManagedSockets() {
+	InstallManagedDialer()
+	activation.Enabled.Store(true)
 }
 
 type managedSystemDialer struct{ internet.DefaultSystemDialer }
@@ -148,7 +143,10 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 	if s.ctx.Err() != nil {
 		return nil, owntraffic.Stale
 	}
-	setupDeadline := time.Now().Add(owntraffic.SetupBudget)
+	var setupDeadline time.Time
+	if network == "tcp" && s.policy.tcpSetup || network == "udp" && s.policy.quicIdle > 0 {
+		setupDeadline = time.Now().Add(managedstate.SocketSetupBudget)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if id := xrayCtx.IDFromContext(caller); id != 0 {
 		ctx = xrayCtx.ContextWithID(ctx, id)
@@ -186,18 +184,18 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 
 	conn := &socketConn{Conn: raw}
 	ref := weak.Make(conn)
-	var cleanup runtime.Cleanup
+	var cleanupStop func()
 	var stopWatch func()
 	conn.close = sync.OnceValue(func() error {
 		s.mu.Lock()
 		stop := stopWatch
-		handle := cleanup
+		stopCleanup := cleanupStop
 		s.mu.Unlock()
 		if stop != nil {
 			stop()
 		}
 		if wrapper := ref.Value(); wrapper != nil {
-			handle.Stop()
+			stopCleanup()
 			runtime.KeepAlive(wrapper)
 		}
 		cancel()
@@ -207,8 +205,8 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 		s.mu.Unlock()
 		return err
 	})
-	cleanup = runtime.AddCleanup(conn, func(closeSocket func() error) { _ = closeSocket() }, conn.close)
-	if network == "tcp" && s.policy.tcpSetup || network == "udp" && s.policy.quicIdle > 0 {
+	cleanupStop = addSocketCleanup(conn, conn.close)
+	if !setupDeadline.IsZero() {
 		closeSocket := conn.close
 		idle := time.Duration(0)
 		if network == "udp" {
@@ -272,16 +270,16 @@ func (c *socketConn) RawConn() net.Conn { return c.Conn }
 func (*socketConn) Splice() bool        { return true }
 
 type managedPacketConn struct {
-	*socketConn
+	socket *socketConn
 	local  *net.UDPAddr
 	remote *net.UDPAddr
 }
 
 func newManagedPacketConn(conn *socketConn, fallback string) *managedPacketConn {
 	return &managedPacketConn{
-		socketConn: conn,
-		local:      udpAddrOf(conn.LocalAddr(), ""),
-		remote:     udpAddrOf(conn.RemoteAddr(), fallback),
+		socket: conn,
+		local:  udpAddrOf(conn.LocalAddr(), ""),
+		remote: udpAddrOf(conn.RemoteAddr(), fallback),
 	}
 }
 
@@ -295,29 +293,39 @@ func udpAddrOf(addr net.Addr, fallback string) *net.UDPAddr {
 	return &net.UDPAddr{IP: net.IPv4zero}
 }
 
-func (c *managedPacketConn) LocalAddr() net.Addr { return c.local }
+func (c *managedPacketConn) LocalAddr() net.Addr               { return c.local }
+func (c *managedPacketConn) Close() error                      { return c.socket.Close() }
+func (c *managedPacketConn) SetDeadline(t time.Time) error     { return c.socket.SetDeadline(t) }
+func (c *managedPacketConn) SetReadDeadline(t time.Time) error { return c.socket.SetReadDeadline(t) }
+func (c *managedPacketConn) SetWriteDeadline(t time.Time) error {
+	return c.socket.SetWriteDeadline(t)
+}
 
 func (c *managedPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	for {
-		n, err := c.Conn.Read(p)
-		if err != nil && isDatagramReadError(err) {
+		n, err := c.socket.Conn.Read(p)
+		if isDatagramPeerError(err) || errors.Is(err, datagramSizeError) {
 			continue
 		}
-		if n > 0 && c.received != nil {
-			c.received()
+		if n > 0 && c.socket.received != nil {
+			c.socket.received()
 		}
+		runtime.KeepAlive(c)
 		return n, c.remote, err
 	}
 }
 
 func (c *managedPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
-	n, err := c.Conn.Write(p)
+	n, err := c.socket.Conn.Write(p)
 	runtime.KeepAlive(c)
+	if isDatagramPeerError(err) {
+		return len(p), nil
+	}
 	return n, err
 }
 
-func isDatagramReadError(err error) bool {
-	for _, ignored := range datagramReadErrors {
+func isDatagramPeerError(err error) bool {
+	for _, ignored := range datagramPeerErrors {
 		if errors.Is(err, ignored) {
 			return true
 		}
@@ -342,7 +350,6 @@ func outboundSocketPolicy(ob *xrayConf.OutboundDetourConfig) socketPolicy {
 		case "websocket", "httpupgrade", "grpc":
 			policy.tcpSetup = true
 		case "xhttp":
-			policy.tcpSetup = true
 			policy.quicIdle = xhttpQUICIdle(stream.FinalMask)
 		}
 	}
@@ -352,7 +359,7 @@ func outboundSocketPolicy(ob *xrayConf.OutboundDetourConfig) socketPolicy {
 func xhttpQUICIdle(mask *xrayConf.FinalMask) time.Duration {
 	// The pinned quic-go Chrome profile overrides MaxIdleTimeout.
 	if mask == nil || mask.QuicParams == nil || !mask.QuicParams.DisableChromeParrot {
-		return 30 * time.Second
+		return managedstate.ChromeQUICIdleTimeout
 	}
 	if mask.QuicParams.MaxIdleTimeout > 0 {
 		return time.Duration(mask.QuicParams.MaxIdleTimeout) * time.Second
@@ -368,6 +375,8 @@ func watchSocketReceive(deadline time.Time, idle time.Duration, closeSocket func
 		stop := sync.OnceFunc(func() { timer.Stop() })
 		return stop, stop
 	}
+	// A send just before the idle deadline may give QUIC another idle interval.
+	idle += idle
 	var mu sync.Mutex
 	var timer *time.Timer
 	heard := false
@@ -407,7 +416,7 @@ func watchSocketReceive(deadline time.Time, idle time.Duration, closeSocket func
 }
 
 func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.ServerDialTarget) owntraffic.Dial) (func(), map[string]error, error) {
-	if !managedSocketsEnabled() {
+	if !activation.Enabled.Load() {
 		return nil, nil, owntraffic.Unsupported
 	}
 	var releases []func()
@@ -435,7 +444,7 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 		if !ok {
 			continue
 		}
-		dlHost, dlMask, dlErr := xrayconfig.XHTTPDownloadDial(ob)
+		dlHost, dlSecure, dlMask, dlErr := xrayconfig.XHTTPDownloadDial(ob)
 		if dlErr != nil {
 			disable(ob, dlErr)
 			continue
@@ -480,7 +489,7 @@ func BindManagedSockets(res *xrayconfig.BuildResult, bind func(xrayconfig.Server
 			if !owntraffic.SameHost(dlHost, target.Host) {
 				dlTarget.Link = ""
 			}
-			dlPolicy := socketPolicy{tcpSetup: true, quicIdle: xhttpQUICIdle(dlMask)}
+			dlPolicy := socketPolicy{tcpSetup: dlSecure, quicIdle: xhttpQUICIdle(dlMask)}
 			dlMarker, dlDrop = registerManagedSocket(bind(dlTarget), dlPolicy)
 		}
 		if err := xrayconfig.MarkManagedServerDial(ob, marker, dlMarker); err != nil {
@@ -669,7 +678,7 @@ func outboundDialObserverFor(ctx context.Context) func(*xrayCore.Instance, strin
 }
 
 func NotifyOutboundDial(ctx context.Context, inst *xrayCore.Instance, tag string) {
-	if !managedSocketsEnabled() || inst == nil || tag == "" {
+	if !activation.Enabled.Load() || inst == nil || tag == "" {
 		return
 	}
 	if fn := outboundDialObserverFor(ctx); fn != nil {
@@ -678,7 +687,7 @@ func NotifyOutboundDial(ctx context.Context, inst *xrayCore.Instance, tag string
 }
 
 func TrackFlow(ctx context.Context) (context.Context, func()) {
-	if !managedSocketsEnabled() {
+	if !activation.Enabled.Load() {
 		return ctx, func() {}
 	}
 	if _, ok := ctx.Value(managedErrorKey{}).(*managedError); ok {
