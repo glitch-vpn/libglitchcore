@@ -1257,8 +1257,8 @@ func TestXrayManagedMuxRejectsRecursionInEitherOrder(t *testing.T) {
 	carrier := xrayDialAttribution{dependency: &dependency}
 	lookup := xrayDialAttribution{node: node}
 	cycle := false
-	wait := &muxResolutionWait{resolution: guard.resolution, aborts: func(n *resolvingNode) bool {
-		cycle = n.guard == guard
+	wait := &muxResolutionWait{resolution: guard.resolution, rejects: func(a xrayDialAttribution) bool {
+		cycle = a.anyLiveLookupLocked(func(n *resolvingNode) bool { return n.guard == guard })
 		return cycle
 	}}
 	if !carrier.waitOn(wait) || cycle {
@@ -1273,6 +1273,30 @@ func TestXrayManagedMuxRejectsRecursionInEitherOrder(t *testing.T) {
 	}
 	if carrier.waitOn(wait) || !cycle {
 		t.Fatal("worker joined a resolution it was already carrying")
+	}
+}
+
+func TestXrayManagedMuxDirectGuardTakesPriority(t *testing.T) {
+	enableTestManagedSockets(t)
+	s := owntraffic.NewSession()
+	defer s.Close()
+	inst := &xrayCore.Instance{}
+	target := xrayconfig.ServerDialTarget{Tag: "entry", Host: "entry.test"}
+	guard := &resolvingGuard{resolution: make(chan struct{})}
+	defer guard.finish()
+	direct := withResolvingGuard(t.Context(), s, target.Host, guard)
+	xraydialer.NotifyOutboundDial(direct, inst, target.Tag)
+	indirect := withResolvingGuard(t.Context(), s, target.Host, guard)
+	a := dialAttribution(indirect)
+	a.dependency = &muxDialDependency{}
+	if !a.dependency.tryTrackLookup(dialAttribution(direct)) {
+		t.Fatal("could not attach the direct lookup to the lane")
+	}
+	wait := &muxResolutionWait{resolution: guard.resolution, rejects: func(a xrayDialAttribution) bool {
+		return a.rejectRecursiveWait(s, inst, target, guard.resolution, nil)
+	}}
+	if a.waitOn(wait) || !guard.recursed.Load() {
+		t.Fatal("the cross-outbound match hid the direct recursion")
 	}
 }
 

@@ -157,7 +157,7 @@ type muxDialDependency struct {
 
 type muxResolutionWait struct {
 	resolution <-chan struct{}
-	aborts     func(*resolvingNode) bool
+	rejects    func(xrayDialAttribution) bool
 }
 
 func (d *muxDialDependency) tryTrackLookup(a xrayDialAttribution) bool {
@@ -166,7 +166,7 @@ func (d *muxDialDependency) tryTrackLookup(a xrayDialAttribution) bool {
 	}
 	muxDependenciesMu.Lock()
 	defer muxDependenciesMu.Unlock()
-	if a.anyLookup(func(n *resolvingNode) bool {
+	if a.anyLiveLookupLocked(func(n *resolvingNode) bool {
 		return slices.ContainsFunc(d.waits, func(w *muxResolutionWait) bool {
 			return n.matchesResolution(w.resolution)
 		})
@@ -200,7 +200,7 @@ func (a xrayDialAttribution) waitOn(wait *muxResolutionWait) bool {
 	}
 	muxDependenciesMu.Lock()
 	defer muxDependenciesMu.Unlock()
-	if wait.aborts != nil && a.anyLookup(wait.aborts) {
+	if wait.rejects != nil && wait.rejects(a) {
 		return false
 	}
 	if d := a.dependency; d != nil {
@@ -438,8 +438,8 @@ func dialAttribution(ctx context.Context) xrayDialAttribution {
 	}
 }
 
-// anyLookup walks live ancestry under muxDependenciesMu, including across shared carriers.
-func (a xrayDialAttribution) anyLookup(match func(*resolvingNode) bool) bool {
+// anyLiveLookupLocked follows ancestry across shared carriers.
+func (a xrayDialAttribution) anyLiveLookupLocked(match func(*resolvingNode) bool) bool {
 	seen := make(map[xrayDialAttribution]bool)
 	var visit func(xrayDialAttribution) bool
 	visit = func(at xrayDialAttribution) bool {
@@ -500,6 +500,24 @@ func selfRecursionGuard(node *resolvingNode, session *owntraffic.Session, inst *
 		return node.guard
 	}
 	return nil
+}
+
+func (a xrayDialAttribution) rejectRecursiveWait(session *owntraffic.Session, inst *xrayCore.Instance, target xrayconfig.ServerDialTarget, resolution <-chan struct{}, cancelWait func()) bool {
+	crossOutbound := false
+	direct := a.anyLiveLookupLocked(func(node *resolvingNode) bool {
+		guard := selfRecursionGuard(node, session, inst, target.Tag, target.Host, resolution)
+		if guard == nil {
+			// A back edge through another outbound must not cancel the other address family.
+			crossOutbound = crossOutbound || cancelWait == nil && node.guard.resolution == resolution && node.matchesResolution(resolution)
+			return false
+		}
+		if cancelWait != nil {
+			cancelWait()
+			return true
+		}
+		return guard.abort()
+	})
+	return direct || crossOutbound
 }
 
 func wrapActiveServerGuard(path owntraffic.Path, session *owntraffic.Session, host string, guard *resolvingGuard) owntraffic.Path {
@@ -766,22 +784,9 @@ func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfi
 	inst, _ := ctx.Value(managedOutboundContextKey{}).(*xrayCore.Instance)
 	attribution := dialAttribution(ctx)
 	watchResolution := func(resolution <-chan struct{}, cancelWait func()) (func(), error) {
-		aborts := func(node *resolvingNode) bool {
-			// A back edge to the exact endpoint lookup is a cycle even through another outbound.
-			if cancelWait == nil && node.guard.resolution == resolution && node.matchesResolution(resolution) {
-				return node.guard.abort()
-			}
-			guard := selfRecursionGuard(node, r.session, inst, target.Tag, target.Host, resolution)
-			if guard == nil {
-				return false
-			}
-			if cancelWait != nil {
-				cancelWait()
-				return true
-			}
-			return guard.abort()
-		}
-		wait := &muxResolutionWait{resolution: resolution, aborts: aborts}
+		wait := &muxResolutionWait{resolution: resolution, rejects: func(a xrayDialAttribution) bool {
+			return a.rejectRecursiveWait(r.session, inst, target, resolution, cancelWait)
+		}}
 		if !attribution.waitOn(wait) {
 			return nil, owntraffic.Unavailable
 		}

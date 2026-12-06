@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -128,6 +129,20 @@ func TestXrayManagedMuxLookupPrefersWarmLane(t *testing.T) {
 }
 
 func TestXrayManagedMuxRedialRetainsEndpointAncestry(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		ipv4Answer  netip.Addr
+		expectedErr error
+	}{
+		{name: "no other answer", expectedErr: owntraffic.Unavailable},
+		{name: "preserves checked IPv4 answer", ipv4Answer: netip.MustParseAddr("127.0.0.1")},
+	} {
+		t.Run(tt.name, func(t *testing.T) { testXrayManagedMuxRedialEndpointRecursion(t, tt.ipv4Answer, tt.expectedErr) })
+	}
+}
+
+func testXrayManagedMuxRedialEndpointRecursion(t *testing.T, ipv4Answer netip.Addr, expectedErr error) {
+	t.Helper()
 	s := owntraffic.NewSession()
 	defer s.Close()
 	first := xrayconfig.ServerDialTarget{Tag: "first", Host: "first.test", Link: "vmess://first"}
@@ -190,6 +205,9 @@ func TestXrayManagedMuxRedialRetainsEndpointAncestry(t *testing.T) {
 			Dial: func(context.Context, string, string) (net.Conn, error) { return nil, owntraffic.AddressRejected },
 			Lookup: func(ctx context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
 				if family != owntraffic.IPv6 {
+					if ipv4Answer.IsValid() && name == first.Host {
+						return owntraffic.Answers{Addresses: []netip.Addr{ipv4Answer}}, nil
+					}
 					return owntraffic.Answers{}, owntraffic.Destination
 				}
 				if name == second.Host {
@@ -227,9 +245,18 @@ func TestXrayManagedMuxRedialRetainsEndpointAncestry(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	_, _, _, _, err = route.resolveXrayServer(ctx, first, owntraffic.Path{}, owntraffic.Path{})
-	if ctx.Err() != nil || !errors.Is(err, owntraffic.Unavailable) || dials.Load() != 3 {
-		t.Fatalf("cross-key recursion = %v (context: %v), carrier dials = %d, want fast failure on both redials", err, ctx.Err(), dials.Load())
+	endpoint, _, release, _, err := route.resolveXrayServer(ctx, first, owntraffic.Path{}, owntraffic.Path{})
+	if release != nil {
+		defer release()
+	}
+	if ctx.Err() != nil || dials.Load() != 3 {
+		t.Fatalf("cross-key recursion = %v (context: %v), carrier dials = %d, want three dials without a deadline", err, ctx.Err(), dials.Load())
+	}
+	if !errors.Is(err, expectedErr) {
+		t.Fatalf("cross-key recursion = %v, want %v", err, expectedErr)
+	}
+	if ipv4Answer.IsValid() && (len(endpoint.Addresses) != 1 || endpoint.Addresses[0] != ipv4Answer) {
+		t.Fatalf("IPv4 fallback = %v, want %v", endpoint.Addresses, ipv4Answer)
 	}
 	if lane.warm() {
 		t.Fatal("carrier still warm after failed redial")
