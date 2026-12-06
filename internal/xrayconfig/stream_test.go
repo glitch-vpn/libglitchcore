@@ -254,6 +254,8 @@ func TestStream_XHTTPRejectsIncompleteDownloadAtParseTime(t *testing.T) {
 		{"missing transport", `{"address":"dl.test","port":443}`, "require an xhttp transport"},
 		{"null transport", `{"address":"dl.test","port":443,"network":"xhttp","Network":null}`, "require an xhttp transport"},
 		{"different transport", `{"address":"dl.test","port":443,"network":"xhttp","method":"tcp"}`, "require an xhttp transport"},
+		{"invalid TCP mask", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"tcp":"x"}}`, "invalid xhttp download settings"},
+		{"invalid QUIC parameters", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"quicParams":5}}`, "invalid xhttp download settings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(`{"DownloadSettings":`+tc.settings+`}`)
@@ -280,6 +282,7 @@ func TestStream_XHTTPRejectsEnvironmentReferencesAtParseTime(t *testing.T) {
 		{"nested splithttp", `{"downloadSettings":{` + entry + `,"SPLITHTTPSettings":{` + nested + `}}}`, "address"},
 		{"nested extra", `{"downloadSettings":{` + entry + `,"xhttpSettings":{"extra":{` + nested + `}}}}`, "address"},
 		{"UDP hop ports", `{"downloadSettings":{` + entry + `,"finalmask":{"udp":[{"type":"UDPHop","settings":{"remotePorts":"443, env:GLITCH_TEST_XHTTP_PORT"}}]}}}`, "remotePorts"},
+		{"reused UDP hop mask", `{"downloadSettings":{` + entry + `,"finalmask":{"udp":[{"type":"UDPHop"}],"UDP":[{"settings":{"remotePorts":"env:GLITCH_TEST_XHTTP_PORT"}}]}}}`, "remotePorts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(tc.extra)

@@ -104,11 +104,7 @@ func XHTTPDownloadDial(ob *xrayConf.OutboundDetourConfig) (host string, secure b
 	if err != nil || stream == nil {
 		return "", false, nil, err
 	}
-	if stream.Address.Family().IsIP() {
-		host = stream.Address.IP().String()
-	} else {
-		host = stream.Address.Domain()
-	}
+	host = string(stream.Address)
 	security := strings.ToLower(stream.Security)
 	return host, security == "tls" || security == "reality", stream.FinalMask, nil
 }

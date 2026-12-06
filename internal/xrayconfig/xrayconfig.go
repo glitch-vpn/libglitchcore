@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -26,6 +25,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
+	"github.com/glitch-vpn/libglitchcore/internal/xhttplink"
 )
 
 const (
@@ -343,16 +343,11 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			Path: q.Get("path"),
 			Mode: q.Get("mode"), // "packet-up", "stream-up", "auto"
 		}
-		if extra := strings.TrimSpace(q.Get("extra")); extra != "" {
-			parsed, perr := parseXHTTPExtra(extra)
-			if perr != nil {
-				return nil, nil, perr
-			}
-			if err := validateXHTTPDownload(parsed); err != nil {
-				return nil, nil, err
-			}
-			xhttp.Extra = parsed
+		extra, _, err := xhttplink.ParseExtra(q.Get("extra"), checkXHTTPFinalMask)
+		if err != nil {
+			return nil, nil, err
 		}
+		xhttp.Extra = extra
 		if h := q.Get("host"); h != "" {
 			xhttp.Host = h
 		} else {
@@ -430,70 +425,6 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		TCPKeepAliveInterval: 15,
 	}
 	return stream, gap, nil
-}
-
-func parseXHTTPExtra(raw string) (json.RawMessage, error) {
-	if json.Valid([]byte(raw)) {
-		return json.RawMessage(raw), nil
-	}
-	if decoded, err := url.QueryUnescape(raw); err == nil && json.Valid([]byte(decoded)) {
-		return json.RawMessage(decoded), nil
-	}
-	return nil, fmt.Errorf("invalid xhttp extra JSON")
-}
-
-type xhttpDownloadEndpoint struct {
-	Address *xhttpDownloadAddress       `json:"address"`
-	Port    uint16                      `json:"port"`
-	Method  *xrayConf.TransportProtocol `json:"method"`
-	Network *xrayConf.TransportProtocol `json:"network"`
-}
-
-func (d *xhttpDownloadEndpoint) validate() error {
-	if d.Address == nil || strings.TrimSpace(d.Address.String()) == "" {
-		return errors.New("xhttp download settings require an address")
-	}
-	if d.Port == 0 {
-		return errors.New("xhttp download settings require a port")
-	}
-	network := d.Network
-	if d.Method != nil {
-		network = d.Method
-	}
-	if network != nil {
-		switch strings.ToLower(string(*network)) {
-		case "xhttp", "splithttp":
-			return nil
-		}
-	}
-	return errors.New("xhttp download settings require an xhttp transport")
-}
-
-func validateXHTTPDownload(extra json.RawMessage) error {
-	var config xhttpExtraConfig
-	if err := decodeXHTTPExtra(extra, &config); err != nil {
-		return err
-	}
-	if config.DownloadSettings != nil {
-		if err := config.DownloadSettings.validate(); err != nil {
-			return err
-		}
-		return config.DownloadSettings.validateEnvironment()
-	}
-	return nil
-}
-
-type xhttpDownloadAddress struct{ xrayConf.Address }
-
-func (a *xhttpDownloadAddress) UnmarshalJSON(data []byte) error {
-	var value string
-	if err := json.Unmarshal(data, &value); err != nil {
-		return err
-	}
-	if strings.HasPrefix(value, "env:") {
-		return errXHTTPAddressEnv
-	}
-	return a.Address.UnmarshalJSON(data)
 }
 
 // lookupIPv4 is the resolver preResolveIPv4 asks; tests replace it.

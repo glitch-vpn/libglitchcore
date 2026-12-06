@@ -2,79 +2,35 @@ package xrayconfig
 
 import (
 	"encoding/json"
-	"errors"
-	"strings"
+
+	"github.com/glitch-vpn/libglitchcore/internal/xhttplink"
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
 
-var (
-	errXHTTPAddressEnv = errors.New("xhttp download settings address does not support environment references")
-	errXHTTPPortEnv    = errors.New("xhttp UDP hop remotePorts does not support environment references")
-)
-
-type xhttpExtraConfig struct {
-	DownloadSettings *xhttpExtraDownload `json:"downloadSettings"`
-	Extra            json.RawMessage     `json:"extra"`
+func checkXHTTPFinalMask(raw []byte) error {
+	var mask xrayConf.FinalMask
+	return json.Unmarshal(raw, &mask)
 }
 
-type xhttpExtraDownload struct {
-	xhttpDownloadEndpoint
-	xhttpDownloadFinalMask
-	XHTTPSettings     *xhttpExtraConfig `json:"xhttpSettings"`
-	SplitHTTPSettings *xhttpExtraConfig `json:"splithttpSettings"`
+type xhttpDownloadEndpoint struct {
+	Address xhttpDownloadAddress `json:"address"`
+	Port    uint16               `json:"port"`
+	Method  *string              `json:"method"`
+	Network *string              `json:"network"`
 }
 
-func decodeXHTTPExtra(raw json.RawMessage, config *xhttpExtraConfig) error {
-	if err := json.Unmarshal(raw, config); err != nil {
-		if errors.Is(err, errXHTTPAddressEnv) {
-			return err
-		}
-		return errors.New("invalid xhttp download settings")
-	}
-	return nil
+func (d *xhttpDownloadEndpoint) validate() error {
+	return xhttplink.ValidateEndpoint(string(d.Address), d.Port, d.Network, d.Method)
 }
 
-func (d *xhttpExtraDownload) validateEnvironment() error {
-	if d.FinalMask != nil {
-		for _, mask := range d.FinalMask.Udp {
-			if mask.Settings == nil || !strings.EqualFold(mask.Type, "udphop") {
-				continue
-			}
-			var settings struct {
-				RemotePorts xhttpUDPHopPorts `json:"remotePorts"`
-			}
-			if err := json.Unmarshal(*mask.Settings, &settings); errors.Is(err, errXHTTPPortEnv) {
-				return err
-			}
-		}
-	}
-	next := d.XHTTPSettings
-	if next == nil {
-		next = d.SplitHTTPSettings
-	}
-	if next != nil && next.Extra != nil {
-		// xray decodes a nested extra only when building that transport.
-		var config xhttpExtraConfig
-		if err := decodeXHTTPExtra(next.Extra, &config); err != nil {
-			return err
-		}
-		next = &config
-	}
-	if next != nil && next.DownloadSettings != nil {
-		return next.DownloadSettings.validateEnvironment()
-	}
-	return nil
-}
+type xhttpDownloadAddress string
 
-type xhttpUDPHopPorts struct{}
-
-func (*xhttpUDPHopPorts) UnmarshalJSON(data []byte) error {
-	var ports string
-	if json.Unmarshal(data, &ports) == nil {
-		for port := range strings.SplitSeq(ports, ",") {
-			if strings.HasPrefix(strings.TrimSpace(port), "env:") {
-				return errXHTTPPortEnv
-			}
-		}
+func (a *xhttpDownloadAddress) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
 	}
-	return nil
+	normalized, err := xhttplink.NormalizeAddress(value)
+	*a = xhttpDownloadAddress(normalized)
+	return err
 }
