@@ -2,6 +2,7 @@ package xrayconfig
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -414,6 +415,41 @@ func TestApply_IPIfNonMatchResolvesOnlyForIPRules(t *testing.T) {
 			t.Errorf("%s: catch-all IPs app %v, per-app %v; want app %v, per-app none", c.name, app, force, c.wantApp)
 		}
 	}
+}
+
+func TestApply_ForceDirectOutboundUsesFirewall(t *testing.T) {
+	cfg, _ := applyTo(t, RoutingProfile{
+		Mode: ModeProxyAll,
+		Tiers: []routing.Tier{
+			{Block: []string{"192.0.2.0/24", "domain:blocked.test"}},
+			{Block: []string{"198.51.100.0/24"}, Direct: []string{"process:app.exe"}},
+		},
+	}, "proxy", false)
+	for _, ob := range cfg.OutboundConfigs {
+		if ob.Tag != forceDirectOutboundTag {
+			continue
+		}
+		if ob.Protocol != "freedom" || ob.Settings == nil {
+			t.Fatalf("process direct outbound = %q with settings %v, want freedom with settings", ob.Protocol, ob.Settings)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(*ob.Settings, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["finalRules"]; ok {
+			t.Fatal("process direct outbound still emits finalRules")
+		}
+		var firewall []freedomFirewallRule
+		if err := json.Unmarshal(fields["firewall"], &firewall); err != nil {
+			t.Fatalf("decode firewall: %v", err)
+		}
+		want := []string{"192.0.2.0/24", "198.51.100.0/24"}
+		if len(firewall) != 1 || firewall[0].Action != "block" || !slices.Equal(firewall[0].IP, want) {
+			t.Fatalf("firewall = %+v, want one block rule for %v", firewall, want)
+		}
+		return
+	}
+	t.Fatal("no process direct outbound")
 }
 
 // The tier's own direct outbound refuses an address an entry ahead of its

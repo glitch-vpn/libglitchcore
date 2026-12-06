@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	D "github.com/miekg/dns"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/geodata"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
@@ -20,6 +22,7 @@ import (
 	xrouting "github.com/xtls/xray-core/features/routing"
 	rsession "github.com/xtls/xray-core/features/routing/session"
 	_ "github.com/xtls/xray-core/main/distro/all"
+	"github.com/xtls/xray-core/transport"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
@@ -212,6 +215,46 @@ func TestApply_ForceDirectRoutesByBlockThenDirect(t *testing.T) {
 		{"force udp kill-switch", f, udp, "8.8.8.8", 443, blockTag},
 		{"normal unlisted goes to the proxy", app, tcp, "other.org", 443, OutboundTag},
 	})
+}
+
+func TestApply_ForceDirectFirewallChecksResolvedAddress(t *testing.T) {
+	listener := countDials(t, "127.0.0.1", 0)
+	dest := xnet.TCPDestination(xnet.ParseAddress("lookup.test"), xnet.Port(listener.port))
+	for _, tt := range []struct {
+		name, block string
+		wantDials   int32
+	}{
+		{"allowed", "127.0.0.2/32", 1},
+		{"blocked", "127.0.0.1/32", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			prof := routing.Profile{
+				Mode:           routing.ModeProxyAll,
+				DomainStrategy: "AsIs",
+				Tiers:          []routing.Tier{{Direct: []string{"process:app.exe"}, Block: []string{tt.block}}},
+			}
+			inst := startRoutedInstance(t, prof, "127.0.0.1:1", fakeIPHosts(map[string][]string{"lookup.test": {"127.0.0.1"}}))
+			if tag, err := pickRoute(inst, ForceDirectTag, dest, ""); err != nil || tag != forceDirectOutboundTag {
+				t.Fatalf("route = %q, %v; want %q so the firewall checks the resolved address", tag, err, forceDirectOutboundTag)
+			}
+
+			before := listener.hits.Load()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ctx = session.ContextWithInbound(ctx, &session.Inbound{Tag: ForceDirectTag})
+			dispatcher := inst.GetFeature(xrouting.DispatcherType()).(xrouting.Dispatcher)
+			link := &transport.Link{Reader: buf.NewReader(strings.NewReader("")), Writer: buf.Discard}
+			if err := dispatcher.DispatchLink(ctx, dest, link); err != nil {
+				t.Fatal(err)
+			}
+			if ctx.Err() != nil {
+				t.Fatal(ctx.Err())
+			}
+			if got := listener.hits.Load() - before; got != tt.wantDials {
+				t.Errorf("dials to resolved loopback address = %d, want %d", got, tt.wantDials)
+			}
+		})
+	}
 }
 
 // Without the local-networks option a per-app VPN flow to a LAN address goes
