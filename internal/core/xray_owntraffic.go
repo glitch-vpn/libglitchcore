@@ -16,14 +16,26 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	"github.com/xtls/xray-core/app/proxyman"
+	xrayOutbound "github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/mux"
+	xrayNet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/outbound"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 func (xrayEngine) ownTrafficAdapter() ownTrafficAdapter {
@@ -134,7 +146,224 @@ func openXrayOwnTrafficCandidate(ctx context.Context, session *owntraffic.Sessio
 
 type xrayManagedSession struct {
 	instance atomic.Pointer[xrayCore.Instance]
+	tags     []string
 	release  func()
+}
+
+func (s *xrayManagedSession) attach(inst *xrayCore.Instance) error {
+	if len(s.tags) != 0 {
+		manager, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+		if !ok {
+			return errors.New("xray instance has no outbound manager")
+		}
+		ctx := context.Background()
+		for _, tag := range s.tags {
+			handler, ok := manager.GetHandler(tag).(*xrayOutbound.Handler)
+			if !ok {
+				continue
+			}
+			settings, err := handler.SenderSettings().GetInstance()
+			if err != nil {
+				return err
+			}
+			sender, ok := settings.(*proxyman.SenderConfig)
+			if !ok {
+				return errors.New("xray outbound has no sender settings")
+			}
+			m := sender.MultiplexSettings
+			if m == nil || !m.Enabled || m.Concurrency < 0 && m.XudpConcurrency <= 0 {
+				continue
+			}
+			wrapped := &managedMuxHandler{Handler: handler, settings: m}
+			if err := manager.RemoveHandler(ctx, tag); err != nil {
+				return err
+			}
+			if err := manager.AddHandler(ctx, wrapped); err != nil {
+				_ = wrapped.Close()
+				return err
+			}
+		}
+	}
+	s.instance.Store(inst)
+	return nil
+}
+
+type managedMuxHandler struct {
+	*xrayOutbound.Handler
+	settings *proxyman.MultiplexingConfig
+	tcp, udp managedMuxWorkers
+}
+
+func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) {
+	obs := session.OutboundsFromContext(ctx)
+	ob := obs[len(obs)-1]
+	dest := ob.Target
+	pool, concurrency := &h.tcp, h.settings.Concurrency
+	if dest.Network == xrayNet.Network_UDP {
+		if dest.Port == 443 && (h.settings.XudpProxyUDP443 == "reject" || h.settings.XudpProxyUDP443 == "skip") || h.settings.XudpConcurrency < 0 {
+			h.Handler.Dispatch(ctx, link)
+			return
+		}
+		if h.settings.XudpConcurrency > 0 {
+			pool, concurrency = &h.udp, h.settings.XudpConcurrency
+		}
+	}
+	if concurrency < 0 {
+		h.Handler.Dispatch(ctx, link)
+		return
+	}
+	if concurrency == 0 {
+		concurrency = 8
+	}
+	if dest.Network == xrayNet.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != dest.Address {
+		link = &transport.Link{
+			Reader: &buf.EndpointOverrideReader{Reader: link.Reader, Dest: dest.Address, OriginalDest: ob.OriginalTarget.Address},
+			Writer: &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: dest.Address, OriginalDest: ob.OriginalTarget.Address},
+		}
+	}
+	node, _ := dialAttribution(ctx)
+	// Match xray's retry when concurrent dispatches fill the same worker.
+	for range 16 {
+		worker, err := pool.pick(node, h.Handler, uint32(concurrency))
+		if err != nil {
+			break
+		}
+		if worker.Dispatch(ctx, link) {
+			worker.dependency.trackLookup(node)
+			return
+		}
+	}
+	session.SubmitOutboundErrorToOriginator(ctx, owntraffic.Unavailable)
+	common.Interrupt(link.Reader)
+	common.Interrupt(link.Writer)
+}
+
+func (h *managedMuxHandler) Close() error {
+	h.tcp.close()
+	h.udp.close()
+	return h.Handler.Close()
+}
+
+type managedMuxWorkers struct {
+	mu      sync.Mutex
+	closed  bool
+	workers []managedMuxWorker
+}
+
+type managedMuxWorker struct {
+	*mux.ClientWorker
+	dependency *muxDialDependency
+}
+
+type muxDialDependency struct {
+	mu      sync.Mutex
+	waits   []*muxResolutionWait
+	lookups []*resolvingNode
+}
+
+type muxResolutionWait struct {
+	resolution <-chan struct{}
+	aborts     func(*resolvingNode) bool
+}
+
+func (d *muxDialDependency) canCarry(node *resolvingNode) bool {
+	if node == nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for n := node; n != nil; n = n.parent {
+		if !n.guard.done.Load() && slices.ContainsFunc(d.waits, func(w *muxResolutionWait) bool {
+			return w.resolution == n.guard.resolution
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *muxDialDependency) trackLookup(node *resolvingNode) {
+	if node == nil || node.guard.done.Load() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, wait := range d.waits {
+		if wait.aborts != nil && wait.aborts(node) {
+			return
+		}
+	}
+	d.lookups = slices.DeleteFunc(d.lookups, func(n *resolvingNode) bool { return n.guard.done.Load() })
+	if !slices.Contains(d.lookups, node) {
+		d.lookups = append(d.lookups, node)
+	}
+}
+
+// A mux stream and the worker's socket can reach each other in either order.
+func (d *muxDialDependency) waitOn(wait *muxResolutionWait) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if wait.aborts != nil && slices.ContainsFunc(d.lookups, wait.aborts) {
+		return false
+	}
+	d.waits = append(d.waits, wait)
+	return true
+}
+
+func (d *muxDialDependency) resolved(wait *muxResolutionWait) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.waits = slices.DeleteFunc(d.waits, func(w *muxResolutionWait) bool { return w == wait })
+}
+
+func (p *managedMuxWorkers) pick(node *resolvingNode, handler *xrayOutbound.Handler, concurrency uint32) (managedMuxWorker, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return managedMuxWorker{}, owntraffic.Stale
+	}
+	p.workers = slices.DeleteFunc(p.workers, func(w managedMuxWorker) bool { return w.Closed() })
+	for idx, worker := range p.workers {
+		if !worker.IsFull() && worker.dependency.canCarry(node) {
+			last := len(p.workers) - 1
+			p.workers[idx], p.workers[last] = p.workers[last], p.workers[idx]
+			return worker, nil
+		}
+	}
+	dependency := &muxDialDependency{}
+	// Xray's factory starts the worker from Background, without its initiating flow.
+	factory := mux.DialingWorkerFactory{
+		Proxy:  muxWorkerProxy{Outbound: handler.GetOutbound(), attribution: muxAttribution{node, dependency}},
+		Dialer: handler, Strategy: mux.ClientStrategy{MaxConcurrency: concurrency, MaxConnection: 128},
+	}
+	client, err := factory.Create()
+	worker := managedMuxWorker{client, dependency}
+	if err == nil {
+		p.workers = append(p.workers, worker)
+	}
+	return worker, err
+}
+
+func (p *managedMuxWorkers) close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	for _, worker := range p.workers {
+		_ = worker.Close()
+	}
+	p.workers = nil
+}
+
+type muxWorkerProxy struct {
+	proxy.Outbound
+	attribution muxAttribution
+}
+
+func (p muxWorkerProxy) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+	ctx = xraydialer.WithRecursionGuard(ctx, p.attribution)
+	ctx, finish := xraydialer.TrackFlow(ctx)
+	defer finish()
+	return p.Outbound.Process(ctx, link, dialer)
 }
 
 var chainHopID atomic.Uint64
@@ -172,6 +401,11 @@ func bindXrayManagedSession(res *xrayconfig.BuildResult, route func() ownTraffic
 	})
 	if err != nil {
 		return nil, err
+	}
+	for tag := range res.ServerDials {
+		if _, failed := failures[tag]; !failed {
+			managed.tags = append(managed.tags, tag)
+		}
 	}
 	var firstExitFailure error
 	managedExits := 0
@@ -274,10 +508,11 @@ func (c *chainConn) Read(p []byte) (int, error) {
 }
 
 type resolvingGuard struct {
-	recursed atomic.Bool
-	done     atomic.Bool
-	mu       sync.Mutex
-	cancels  []context.CancelFunc
+	resolution <-chan struct{}
+	recursed   atomic.Bool
+	done       atomic.Bool
+	mu         sync.Mutex
+	cancels    []context.CancelFunc
 }
 
 func (g *resolvingGuard) addCancel(cancel context.CancelFunc) {
@@ -292,11 +527,11 @@ func (g *resolvingGuard) addCancel(cancel context.CancelFunc) {
 	}
 }
 
-func (g *resolvingGuard) abort() {
+func (g *resolvingGuard) abort() bool {
 	g.mu.Lock()
 	if g.done.Load() {
 		g.mu.Unlock()
-		return
+		return false
 	}
 	g.recursed.Store(true)
 	cancels := g.cancels
@@ -305,89 +540,77 @@ func (g *resolvingGuard) abort() {
 	for _, cancel := range cancels {
 		cancel()
 	}
-}
-
-type resolvingNode struct {
-	host   string
-	guard  *resolvingGuard
-	parent *resolvingNode
-}
-
-func withResolvingGuard(ctx context.Context, host string, guard *resolvingGuard) context.Context {
-	parent, _ := xraydialer.RecursionGuard(ctx).(*resolvingNode)
-	return xraydialer.WithRecursionGuard(ctx, &resolvingNode{host: host, guard: guard, parent: parent})
-}
-
-func selfRecursionGuard(ctx context.Context, host string) *resolvingGuard {
-	for node, _ := xraydialer.RecursionGuard(ctx).(*resolvingNode); node != nil; node = node.parent {
-		if !node.guard.done.Load() && owntraffic.SameHost(node.host, host) {
-			return node.guard
-		}
-	}
-	return nil
+	return true
 }
 
 type managedOutboundContextKey struct{}
 
-type activeOutboundGuardEntry struct {
-	session *owntraffic.Session
-	inst    *xrayCore.Instance
-	tag     string
+type resolvingOutbound struct {
+	inst weak.Pointer[xrayCore.Instance]
+	tag  string
+}
+
+type resolvingNode struct {
+	session weak.Pointer[owntraffic.Session]
 	host    string
 	guard   *resolvingGuard
+	parent  *resolvingNode
+	mu      sync.Mutex
+	dials   []resolvingOutbound
 }
 
-var (
-	activeOutboundGuardsMu sync.Mutex
-	activeOutboundGuards   []activeOutboundGuardEntry
-)
+type muxAttribution struct {
+	node       *resolvingNode
+	dependency *muxDialDependency
+}
 
-func registerActiveOutboundGuard(session *owntraffic.Session, inst *xrayCore.Instance, tag, host string, guard *resolvingGuard) {
-	if session == nil || inst == nil || tag == "" || guard == nil {
-		return
+func dialAttribution(ctx context.Context) (*resolvingNode, *muxDialDependency) {
+	switch a := xraydialer.RecursionGuard(ctx).(type) {
+	case *resolvingNode:
+		return a, nil
+	case muxAttribution:
+		return a.node, a.dependency
+	default:
+		return nil, nil
 	}
-	activeOutboundGuardsMu.Lock()
-	defer activeOutboundGuardsMu.Unlock()
-	if guard.done.Load() {
-		return
-	}
-	for _, entry := range activeOutboundGuards {
-		if entry.guard == guard && entry.inst == inst && entry.tag == tag {
-			return
+}
+
+func withResolvingGuard(ctx context.Context, session *owntraffic.Session, host string, guard *resolvingGuard) context.Context {
+	parent, _ := dialAttribution(ctx)
+	node := &resolvingNode{session: weak.Make(session), host: host, guard: guard, parent: parent}
+	ctx = xraydialer.WithRecursionGuard(ctx, node)
+	return xraydialer.WithOutboundDialObserver(ctx, func(inst *xrayCore.Instance, tag string) {
+		node.mu.Lock()
+		defer node.mu.Unlock()
+		ob := resolvingOutbound{inst: weak.Make(inst), tag: tag}
+		if !guard.done.Load() && !slices.Contains(node.dials, ob) {
+			node.dials = append(node.dials, ob)
 		}
-	}
-	activeOutboundGuards = append(activeOutboundGuards, activeOutboundGuardEntry{
-		session: session, inst: inst, tag: tag, host: host, guard: guard,
 	})
 }
 
-func unregisterActiveOutboundGuards(guard *resolvingGuard) {
-	if guard == nil {
-		return
-	}
-	guard.done.Store(true)
-	guard.mu.Lock()
-	guard.cancels = nil
-	guard.mu.Unlock()
-	activeOutboundGuardsMu.Lock()
-	activeOutboundGuards = slices.DeleteFunc(activeOutboundGuards, func(entry activeOutboundGuardEntry) bool {
-		return entry.guard == guard
-	})
-	activeOutboundGuardsMu.Unlock()
+func (g *resolvingGuard) finish() {
+	g.mu.Lock()
+	g.done.Store(true)
+	g.cancels = nil
+	g.mu.Unlock()
 }
 
-func findActiveOutboundGuard(session *owntraffic.Session, inst *xrayCore.Instance, tag, host string) *resolvingGuard {
-	if session == nil || inst == nil || tag == "" {
+func selfRecursionGuard(node *resolvingNode, session *owntraffic.Session, inst *xrayCore.Instance, tag, host string, resolution <-chan struct{}) *resolvingGuard {
+	if node == nil || session == nil || inst == nil || tag == "" {
 		return nil
 	}
-	activeOutboundGuardsMu.Lock()
-	defer activeOutboundGuardsMu.Unlock()
-	for _, entry := range activeOutboundGuards {
-		if entry.guard.done.Load() {
+	outbound := resolvingOutbound{inst: weak.Make(inst), tag: tag}
+	sessionRef := weak.Make(session)
+	for ; node != nil; node = node.parent {
+		if node.guard.done.Load() || node.guard.resolution != resolution || node.session != sessionRef || !owntraffic.SameHost(node.host, host) {
 			continue
 		}
-		if entry.session == session && entry.inst == inst && entry.tag == tag && owntraffic.SameHost(entry.host, host) {
-			return entry.guard
+		node.mu.Lock()
+		matches := slices.Contains(node.dials, outbound)
+		node.mu.Unlock()
+		if matches {
+			return node.guard
 		}
 	}
 	return nil
@@ -400,11 +623,7 @@ func wrapActiveServerGuard(path owntraffic.Path, session *owntraffic.Session, ho
 			if guard.recursed.Load() {
 				return nil, owntraffic.Unavailable
 			}
-			dialCtx := withResolvingGuard(ctx, host, guard)
-			dialCtx = xraydialer.WithOutboundDialObserver(dialCtx, func(inst *xrayCore.Instance, tag string) {
-				registerActiveOutboundGuard(session, inst, tag, host, guard)
-			})
-			dialCtx, cancel := context.WithCancel(dialCtx)
+			dialCtx, cancel := context.WithCancel(withResolvingGuard(ctx, session, host, guard))
 			guard.addCancel(cancel)
 			conn, err := dial(dialCtx, network, addr)
 			if err != nil {
@@ -422,7 +641,7 @@ func wrapActiveServerGuard(path owntraffic.Path, session *owntraffic.Session, ho
 			if guard.recursed.Load() {
 				return owntraffic.Answers{}, owntraffic.Unavailable
 			}
-			lookupCtx, cancel := context.WithCancel(withResolvingGuard(ctx, host, guard))
+			lookupCtx, cancel := context.WithCancel(withResolvingGuard(ctx, session, host, guard))
 			guard.addCancel(cancel)
 			defer cancel()
 			return lookup(lookupCtx, name, family)
@@ -455,15 +674,6 @@ func (r ownTrafficRoute) dialXrayServer(ctx context.Context, target xrayconfig.S
 	}
 	needsLookup := !isLiteral && target.Via == ""
 	if needsLookup {
-		if guard := selfRecursionGuard(ctx, target.Host); guard != nil {
-			guard.abort()
-			return nil, owntraffic.Unavailable
-		}
-		inst, _ := ctx.Value(managedOutboundContextKey{}).(*xrayCore.Instance)
-		if guard := findActiveOutboundGuard(r.session, inst, target.Tag, target.Host); guard != nil {
-			guard.abort()
-			return nil, owntraffic.Unavailable
-		}
 		if r.session == nil {
 			return nil, owntraffic.Unsupported
 		}
@@ -655,13 +865,43 @@ func (r ownTrafficRoute) resolveXrayServer(ctx context.Context, target xrayconfi
 			}
 		}
 	}
-	return r.session.ResolveCached(ctx, serverCacheKey(r.policy, target), target.Host, func(work context.Context) (owntraffic.Endpoint, func(), error) {
-		var guard resolvingGuard
+	inst, _ := ctx.Value(managedOutboundContextKey{}).(*xrayCore.Instance)
+	node, muxDependency := dialAttribution(ctx)
+	var joinedResolution *muxResolutionWait
+	defer func() {
+		if joinedResolution != nil {
+			muxDependency.resolved(joinedResolution)
+		}
+	}()
+	checkJoin := func(resolution <-chan struct{}) error {
+		aborts := func(node *resolvingNode) bool {
+			guard := selfRecursionGuard(node, r.session, inst, target.Tag, target.Host, resolution)
+			return guard != nil && guard.abort()
+		}
+		if aborts(node) {
+			return owntraffic.Unavailable
+		}
+		if muxDependency != nil {
+			wait := &muxResolutionWait{resolution: resolution, aborts: aborts}
+			if !muxDependency.waitOn(wait) {
+				return owntraffic.Unavailable
+			}
+			joinedResolution = wait
+		}
+		return nil
+	}
+	return r.session.ResolveCachedWithJoinCheck(ctx, serverCacheKey(r.policy, target), target.Host, checkJoin, func(work context.Context, resolution <-chan struct{}) (owntraffic.Endpoint, func(), error) {
+		if muxDependency != nil {
+			wait := &muxResolutionWait{resolution: resolution}
+			muxDependency.waitOn(wait)
+			defer muxDependency.resolved(wait)
+		}
+		guard := resolvingGuard{resolution: resolution}
 		work, cancelWork := context.WithCancelCause(work)
 		defer cancelWork(nil)
 		guard.addCancel(func() { cancelWork(owntraffic.Unavailable) })
 		route := r
-		defer unregisterActiveOutboundGuards(&guard)
+		defer guard.finish()
 		if route.backend.ActiveServer != nil {
 			baseActive := route.backend.ActiveServer
 			route.backend.ActiveServer = func(actx context.Context, p owntraffic.Policy) (owntraffic.Path, bool) {

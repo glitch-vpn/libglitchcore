@@ -245,7 +245,10 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
-		x.attachXrayManagedSession(managed)
+		if err := x.attachXrayManagedSession(managed); err != nil {
+			x.xrayRollback()
+			return fmt.Errorf("[Xray] managed outbound: %w", err)
+		}
 		managed = nil
 		stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 		x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
@@ -286,7 +289,10 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	if err != nil {
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	x.attachXrayManagedSession(managed)
+	if err := x.attachXrayManagedSession(managed); err != nil {
+		x.xrayRollback()
+		return fmt.Errorf("[Xray] managed outbound: %w", err)
+	}
 	managed = nil
 	stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 	x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
@@ -393,12 +399,15 @@ func (x *CoreController) endXrayLife() {
 	}
 }
 
-func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession) {
+func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession) error {
 	if managed == nil {
-		return
+		return nil
 	}
-	managed.instance.Store(x.xrayCoreInstance)
+	if err := managed.attach(x.xrayCoreInstance); err != nil {
+		return err
+	}
 	x.xrayManaged = managed
+	return nil
 }
 
 func (x *CoreController) releaseXrayManaged() {

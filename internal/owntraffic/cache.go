@@ -226,6 +226,14 @@ func (s *Session) StoreCached(key, host string, endpoint Endpoint) {
 // invoking resolve, or coalesces a single resolve call and caches its answer.
 // Only the leader that ran resolve receives a non-nil release callback.
 func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve func(context.Context) (Endpoint, func(), error)) (Endpoint, func(), func(), bool, error) {
+	return s.ResolveCachedWithJoinCheck(ctx, key, host, nil, func(work context.Context, _ <-chan struct{}) (Endpoint, func(), error) {
+		return resolve(work)
+	})
+}
+
+// ResolveCachedWithJoinCheck identifies each lookup by its completion channel.
+// The join check runs under the cache lock and must not call back into Session.
+func (s *Session) ResolveCachedWithJoinCheck(ctx context.Context, key, host string, join func(<-chan struct{}) error, resolve func(context.Context, <-chan struct{}) (Endpoint, func(), error)) (Endpoint, func(), func(), bool, error) {
 	if err := s.contextError(ctx); err != nil {
 		return Endpoint{}, nil, nil, false, err
 	}
@@ -261,6 +269,12 @@ func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve f
 			}
 			entry = nil
 		default:
+			if join != nil {
+				if err := join(entry.done); err != nil {
+					s.mu.Unlock()
+					return Endpoint{}, nil, nil, false, err
+				}
+			}
 		}
 	}
 	leader := entry == nil
@@ -285,7 +299,7 @@ func (s *Session) ResolveCached(ctx context.Context, key, host string, resolve f
 		}
 		resCh := make(chan resolveResult, 1)
 		go func() {
-			ep, rel, rerr := resolve(work)
+			ep, rel, rerr := resolve(work, entry.done)
 			resCh <- resolveResult{ep: ep, rel: rel, err: rerr}
 		}()
 		go func() {

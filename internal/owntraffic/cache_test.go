@@ -319,6 +319,61 @@ func TestResolveCachedLeaderDeadlineFailsJoiningWaitersAndCancelsStuckWork(t *te
 	}
 }
 
+func TestResolveCachedRejectsOnlyTheJoiningCaller(t *testing.T) {
+	s := NewSession()
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	started := make(chan (<-chan struct{}), 1)
+	release := make(chan struct{})
+	const host = "entry.test"
+	resolve := func(work context.Context, id <-chan struct{}) (Endpoint, func(), error) {
+		started <- id
+		select {
+		case <-release:
+			return Endpoint{Name: host, Addresses: []netip.Addr{testIP1}}, nil, nil
+		case <-work.Done():
+			return Endpoint{}, nil, work.Err()
+		}
+	}
+	leader := make(chan error, 1)
+	go func() {
+		_, _, _, _, err := s.ResolveCachedWithJoinCheck(ctx, host, host, nil, resolve)
+		leader <- err
+	}()
+	var id <-chan struct{}
+	select {
+	case id = <-started:
+	case <-ctx.Done():
+		t.Fatal("lookup did not start")
+	}
+	unexpectedResolve := func(context.Context, <-chan struct{}) (Endpoint, func(), error) {
+		t.Error("joining caller started its own lookup")
+		return Endpoint{}, nil, Destination
+	}
+	if _, _, _, _, err := s.ResolveCachedWithJoinCheck(ctx, host, host, func(joined <-chan struct{}) error {
+		if joined != id {
+			t.Error("rejected join saw a different lookup")
+		}
+		return Unsupported
+	}, unexpectedResolve); !errors.Is(err, Unsupported) {
+		t.Fatalf("rejected join = %v, want Unsupported", err)
+	}
+	ep, _, _, _, err := s.ResolveCachedWithJoinCheck(ctx, host, host, func(joined <-chan struct{}) error {
+		if joined != id {
+			t.Error("successful join saw a different lookup")
+		}
+		close(release)
+		return nil
+	}, unexpectedResolve)
+	if err != nil || !reflect.DeepEqual(ep.Addresses, []netip.Addr{testIP1}) {
+		t.Fatalf("successful join = %+v, %v", ep, err)
+	}
+	if err := <-leader; err != nil {
+		t.Fatalf("leader was affected by a rejected join: %v", err)
+	}
+}
+
 func TestResolveCachedLeaderGivesUpWhenLookupIgnoresCancellation(t *testing.T) {
 	session := NewSession()
 	defer session.Close()

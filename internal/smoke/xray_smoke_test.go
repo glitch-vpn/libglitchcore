@@ -405,7 +405,7 @@ func TestSmoke_XrayManagedServerSockets(t *testing.T) {
 			t.Fatal("xhttp h3 never reached managed UDP dial")
 		}
 	})
-	t.Run("managed start", func(t *testing.T) {
+	t.Run("managed start with mux", func(t *testing.T) {
 		core.Initialize()
 		restore := core.EnableOwnTrafficForIntegrationTest()
 		t.Cleanup(restore)
@@ -452,10 +452,11 @@ func TestSmoke_XrayManagedServerSockets(t *testing.T) {
 		}
 		link := fmt.Sprintf("vless://%s@entry.test:%d?security=none&type=tcp#Managed%%20Start", testUUID, upstream)
 		startProxyEngine(t, link, map[string]string{
-			"ownTraffic":  string(policyJSON),
-			"probeUrl":    echo.URL,
-			"ipv4EchoUrl": echo.URL,
-			"disableIPv6": "1",
+			"ownTraffic":     string(policyJSON),
+			"probeUrl":       echo.URL,
+			"ipv4EchoUrl":    echo.URL,
+			"disableIPv6":    "1",
+			"muxConcurrency": "8",
 		})
 		ev.waitFor(t, core.EngineConnected, 30*time.Second)
 

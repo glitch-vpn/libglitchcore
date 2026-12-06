@@ -882,7 +882,9 @@ func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inst.Close()
-	managed.instance.Store(inst)
+	if err := managed.attach(inst); err != nil {
+		t.Fatal(err)
+	}
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -956,7 +958,9 @@ func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inst.Close()
-	managed.instance.Store(inst)
+	if err := managed.attach(inst); err != nil {
+		t.Fatal(err)
+	}
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1029,7 +1033,9 @@ func TestXrayManagedActiveServerGRPCSelfRecursionFailsFast(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inst.Close()
-	managed.instance.Store(inst)
+	if err := managed.attach(inst); err != nil {
+		t.Fatal(err)
+	}
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1123,7 +1129,9 @@ func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inst.Close()
-	managed.instance.Store(inst)
+	if err := managed.attach(inst); err != nil {
+		t.Fatal(err)
+	}
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1192,6 +1200,84 @@ func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
 	}
 }
 
+func TestXrayManagedRecursionGuardMatchesLookupFlowAndOutbound(t *testing.T) {
+	enableTestManagedSockets(t)
+	session := owntraffic.NewSession()
+	defer session.Close()
+	otherSession := owntraffic.NewSession()
+	defer otherSession.Close()
+	inst, otherInst := &xrayCore.Instance{}, &xrayCore.Instance{}
+	guard := resolvingGuard{resolution: make(chan struct{})}
+	defer guard.finish()
+	const tag = xrayconfig.OutboundTag
+	ctx := withResolvingGuard(t.Context(), session, "entry.test", &guard)
+	xraydialer.NotifyOutboundDial(ctx, inst, tag)
+	node := func(ctx context.Context) *resolvingNode {
+		n, _ := xraydialer.RecursionGuard(ctx).(*resolvingNode)
+		return n
+	}
+
+	if got := selfRecursionGuard(node(ctx), session, inst, tag, "ENTRY.test.", guard.resolution); got != &guard {
+		t.Fatal("socket opened by the lookup did not match the guard")
+	}
+	if got := selfRecursionGuard(node(ctx), session, inst, tag, "ENTRY.test.", make(chan struct{})); got != nil {
+		t.Fatal("another resolution of the same name matched the guard")
+	}
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		session *owntraffic.Session
+		inst    *xrayCore.Instance
+		tag     string
+		host    string
+	}{
+		{"unrelated flow", t.Context(), session, inst, tag, "entry.test"},
+		{"other outbound", ctx, session, inst, "other", "entry.test"},
+		{"other host", ctx, session, inst, tag, "other.test"},
+		{"other instance", ctx, session, otherInst, tag, "entry.test"},
+		{"other session", ctx, otherSession, inst, tag, "entry.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := selfRecursionGuard(node(tc.ctx), tc.session, tc.inst, tc.tag, tc.host, guard.resolution); got != nil {
+				t.Fatal("socket unrelated to the lookup matched the guard")
+			}
+		})
+	}
+}
+
+func TestXrayManagedMuxWorkerDetectsLookupBeforeCacheJoin(t *testing.T) {
+	guard := &resolvingGuard{resolution: make(chan struct{})}
+	defer guard.finish()
+	node := &resolvingNode{guard: guard}
+	var dependency muxDialDependency
+	if !dependency.canCarry(node) {
+		t.Fatal("worker without a pending resolution refused the lookup")
+	}
+	cycle := false
+	wait := &muxResolutionWait{resolution: guard.resolution, aborts: func(n *resolvingNode) bool {
+		cycle = n.guard == guard
+		return cycle
+	}}
+	if !dependency.waitOn(wait) || cycle {
+		t.Fatal("a pick without admission blocked a cache join")
+	}
+	if dependency.canCarry(node) {
+		t.Fatal("lookup picked the worker waiting for its answer")
+	}
+	dependency.trackLookup(node)
+	if !cycle {
+		t.Fatal("admission after a cache join missed the cycle")
+	}
+	dependency.resolved(wait)
+	dependency.trackLookup(node)
+	if dependency.waitOn(wait) {
+		t.Fatal("worker joined a resolution it was already carrying")
+	}
+	if !dependency.canCarry(node) {
+		t.Fatal("worker still depended on a completed resolution")
+	}
+}
+
 func TestXrayManagedLateOutboundDialNotificationDoesNotStickGuard(t *testing.T) {
 	enableTestManagedSockets(t)
 	session := owntraffic.NewSession()
@@ -1210,17 +1296,21 @@ func TestXrayManagedLateOutboundDialNotificationDoesNotStickGuard(t *testing.T) 
 	if _, err := wrapped.Dial(t.Context(), "tcp", "[3000::53]:443"); !errors.Is(err, owntraffic.Unavailable) {
 		t.Fatalf("wrapped dial = %v, want Unavailable", err)
 	}
-	unregisterActiveOutboundGuards(&guard)
+	node, _ := xraydialer.RecursionGuard(capturedCtx).(*resolvingNode)
+	if node == nil {
+		t.Fatal("active lookup has no recursion marker")
+	}
+	guard.finish()
 	guard.addCancel(func() {})
 	if len(guard.cancels) != 0 {
 		t.Fatal("completed guard retained dial cancellation callbacks")
 	}
 
-	// Simulate xrayExitHandler.Dispatch notifying after unregisterActiveOutboundGuards has already run.
+	// A dispatched flow can reach its outbound after the lookup has finished.
 	xraydialer.NotifyOutboundDial(capturedCtx, inst, xrayconfig.OutboundTag)
 
-	if got := findActiveOutboundGuard(session, inst, xrayconfig.OutboundTag, "entry.test"); got != nil {
-		t.Fatalf("late NotifyOutboundDial left stale guard %p registered", got)
+	if len(node.dials) != 0 {
+		t.Fatal("late NotifyOutboundDial registered an outbound for a completed guard")
 	}
 
 	// A subsequent dial of that outbound must proceed normally rather than abort as recursion.
@@ -1245,7 +1335,7 @@ func TestXrayManagedLateOutboundDialNotificationDoesNotStickGuard(t *testing.T) 
 			}, nil
 		}},
 	}
-	ctx := context.WithValue(t.Context(), managedOutboundContextKey{}, inst)
+	ctx := context.WithValue(context.WithoutCancel(capturedCtx), managedOutboundContextKey{}, inst)
 	conn, err := route.dialXrayServer(ctx, xrayconfig.ServerDialTarget{Tag: xrayconfig.OutboundTag, Link: "vmess://entry", Host: "entry.test"}, "tcp", "entry.test:443", owntraffic.Path{})
 	if err != nil {
 		t.Fatalf("later dial after late NotifyOutboundDial failed: %v", err)
@@ -1317,7 +1407,9 @@ func TestXrayManagedFirstHopAnswerKeptAcrossZeroTTLAndDialRetries(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer inst.Close()
-	managed.instance.Store(inst)
+	if err := managed.attach(inst); err != nil {
+		t.Fatal(err)
+	}
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
