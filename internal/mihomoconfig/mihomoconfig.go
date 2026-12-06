@@ -18,6 +18,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
+	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 	"github.com/metacubex/mihomo/common/orderedmap"
@@ -1054,7 +1055,7 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid port: %w", err)
 	}
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	network := strings.ToLower(strings.TrimSpace(q.Get("type")))
 	if network == "" {
 		network = "tcp"
@@ -1168,7 +1169,7 @@ func trojanProxy(link, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid port: %w", err)
 	}
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	p := map[string]any{
 		"name":     name,
 		"type":     "trojan",
@@ -1294,7 +1295,7 @@ func hysteria2Proxy(link, name string) (map[string]any, error) {
 		p["port"] = port
 	}
 
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	if sni := q.Get("sni"); sni != "" {
 		p["sni"] = sni
 	}

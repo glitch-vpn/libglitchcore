@@ -127,6 +127,67 @@ func Split(link, protocol string) (Parts, error) {
 	return p, nil
 }
 
+// ParseQuery splits a link's raw query on '&' only, applies standard query
+// decoding (%XX and '+' as space), and keeps any '%' that is not a valid
+// escape as a literal '%'. For queries url.ParseQuery accepts without error,
+// the result matches url.URL.Query().
+func ParseQuery(raw string) url.Values {
+	m := make(url.Values)
+	for raw != "" {
+		var pair string
+		pair, raw, _ = strings.Cut(raw, "&")
+		if pair == "" {
+			continue
+		}
+		key, val, _ := strings.Cut(pair, "=")
+		key = unescapeQuery(key)
+		val = unescapeQuery(val)
+		m[key] = append(m[key], val)
+	}
+	return m
+}
+
+func unescapeQuery(s string) string {
+	if !strings.ContainsAny(s, "%+") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			if i+2 < len(s) {
+				hi, ok1 := unhex(s[i+1])
+				lo, ok2 := unhex(s[i+2])
+				if ok1 && ok2 {
+					b.WriteByte(hi<<4 | lo)
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('%')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func unhex(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
 // SkipsVerification reports whether a link asks to skip certificate checks;
 // share-link generators spell it three ways.
 func SkipsVerification(q url.Values) bool {

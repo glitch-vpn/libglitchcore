@@ -266,3 +266,100 @@ func TestStream_XHTTPExtraAcceptsDoublyEncodedAndRejectsInvalidJSON(t *testing.T
 		})
 	}
 }
+
+func TestStream_QueryPreservesRawPercentSemicolonPlusAndOrdinaryLinks(t *testing.T) {
+	t.Run("raw percent in extra", func(t *testing.T) {
+		rawExtra := `{"headers":{"X-Pct":"50%off","X-End":"100%"}}`
+		link := testVLESSLink + "type=xhttp&security=tls&path=/xh&extra=" + rawExtra
+		res := buildLink(t, link)
+		if got := string(res.Config.OutboundConfigs[0].StreamSetting.XHTTPSettings.Extra); got != rawExtra {
+			t.Fatalf("Extra = %q, want %q", got, rawExtra)
+		}
+		badLink := testVLESSLink + `type=xhttp&security=tls&extra={"a":"50%off`
+		if _, err := BuildConfig([]string{badLink}, BalancerOptions{}, RoutingProfile{}, "none"); err == nil {
+			t.Fatal("truncated extra with raw % was silently dropped instead of refused")
+		}
+		badEsc := testVLESSLink + `type=xhttp&security=tls&extra=%ZZnotjson`
+		if _, err := BuildConfig([]string{badEsc}, BalancerOptions{}, RoutingProfile{}, "none"); err == nil {
+			t.Fatal("invalid extra with raw %ZZ was silently dropped instead of refused")
+		}
+	})
+
+	t.Run("raw semicolon in extra header", func(t *testing.T) {
+		rawExtra := `{"headers":{"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}}`
+		link := testVLESSLink + "type=xhttp&security=tls&path=/xh&extra=" + rawExtra
+		res := buildLink(t, link)
+		if got := string(res.Config.OutboundConfigs[0].StreamSetting.XHTTPSettings.Extra); got != rawExtra {
+			t.Fatalf("Extra = %q, want %q", got, rawExtra)
+		}
+	})
+
+	t.Run("raw plus read as space", func(t *testing.T) {
+		link := testVLESSLink + `type=xhttp&security=tls&path=/xh&extra={"headers":{"X-Note":"hello+world"}}`
+		res := buildLink(t, link)
+		want := `{"headers":{"X-Note":"hello world"}}`
+		if got := string(res.Config.OutboundConfigs[0].StreamSetting.XHTTPSettings.Extra); got != want {
+			t.Fatalf("Extra = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("path holding semicolon", func(t *testing.T) {
+		ws := buildLink(t, testVLESSLink+"type=ws&security=tls&path=/a;b&host=edge.example.com")
+		if got := ws.Config.OutboundConfigs[0].StreamSetting.WSSettings.Path; got != "/a;b" {
+			t.Fatalf("ws path = %q, want /a;b", got)
+		}
+		xh := buildLink(t, testVLESSLink+"type=xhttp&security=tls&path=/x;y")
+		if got := xh.Config.OutboundConfigs[0].StreamSetting.XHTTPSettings.Path; got != "/x;y" {
+			t.Fatalf("xhttp path = %q, want /x;y", got)
+		}
+		tr := buildLink(t, testTrojanLink+"type=ws&path=/t;1&sni=edge.example.com")
+		if got := tr.Config.OutboundConfigs[0].StreamSetting.WSSettings.Path; got != "/t;1" {
+			t.Fatalf("trojan ws path = %q, want /t;1", got)
+		}
+	})
+
+	t.Run("ordinary links unchanged", func(t *testing.T) {
+		key := strings.Repeat("A", 43)
+		for _, tc := range []struct {
+			name, link, network, security, sni, path string
+		}{
+			{"vless_ws_tls", testVLESSLink + "type=ws&security=tls&sni=edge.example.com&host=edge.example.com&path=%2Fws%3Fed%3D2048&alpn=http/1.1&fp=chrome", "websocket", "tls", "edge.example.com", "/ws?ed=2048"},
+			{"vless_grpc_reality", testVLESSLink + "type=grpc&security=reality&sni=real.example.com&pbk=" + key + "&sid=0123&serviceName=svc&fp=chrome", "grpc", "reality", "real.example.com", ""},
+			{"vless_httpupgrade", testVLESSLink + "type=httpupgrade&security=tls&sni=up.example.com&path=/up&host=up.example.com", "httpupgrade", "tls", "up.example.com", "/up"},
+			{"vless_xhttp_encoded", testVLESSLink + "type=xhttp&security=tls&sni=xh.example.com&path=/xh&mode=auto&extra=" + url.QueryEscape(`{"noGRPCHeader":true}`), "xhttp", "tls", "xh.example.com", "/xh"},
+			{"trojan_tls_ws", testTrojanLink + "type=ws&security=tls&sni=tr.example.com&path=/tr&pcs=" + testPin, "websocket", "tls", "tr.example.com", "/tr"},
+			{"vmess_uri_ws", "vmess://" + testVMessUUID + "@203.0.113.5:443?type=ws&security=tls&sni=vm.example.com&path=/vm&encryption=aes-128-gcm", "websocket", "tls", "vm.example.com", "/vm"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stream := buildLink(t, tc.link).Config.OutboundConfigs[0].StreamSetting
+				if stream.Network == nil || string(*stream.Network) != tc.network || stream.Security != tc.security {
+					t.Fatalf("network=%v security=%q", stream.Network, stream.Security)
+				}
+				switch tc.security {
+				case "tls":
+					if stream.TLSSettings == nil || stream.TLSSettings.ServerName != tc.sni {
+						t.Fatalf("tls sni = %+v, want %q", stream.TLSSettings, tc.sni)
+					}
+				case "reality":
+					if stream.REALITYSettings == nil || stream.REALITYSettings.ServerName != tc.sni {
+						t.Fatalf("reality sni = %+v, want %q", stream.REALITYSettings, tc.sni)
+					}
+				}
+				switch tc.network {
+				case "websocket":
+					if stream.WSSettings.Path != tc.path {
+						t.Fatalf("ws path = %q, want %q", stream.WSSettings.Path, tc.path)
+					}
+				case "httpupgrade":
+					if stream.HTTPUPGRADESettings.Path != tc.path {
+						t.Fatalf("httpupgrade path = %q, want %q", stream.HTTPUPGRADESettings.Path, tc.path)
+					}
+				case "xhttp":
+					if stream.XHTTPSettings.Path != tc.path || string(stream.XHTTPSettings.Extra) != `{"noGRPCHeader":true}` {
+						t.Fatalf("xhttp = %+v", stream.XHTTPSettings)
+					}
+				}
+			})
+		}
+	})
+}

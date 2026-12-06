@@ -1060,3 +1060,32 @@ func TestBuildConfig_RefusesFlowsAddressedByAFakePool(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyFromLink_QueryPreservesSemicolonAndRawPercent(t *testing.T) {
+	vlessLink := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@203.0.113.5:443?type=ws&security=tls&path=/a;b&sni=edge.example.com"
+	p, err := ProxyMapFromLink(vlessLink)
+	if err != nil {
+		t.Fatalf("vless ProxyMapFromLink: %v", err)
+	}
+	if ws, _ := p["ws-opts"].(map[string]any); ws["path"] != "/a;b" {
+		t.Fatalf("vless ws path = %#v, want /a;b", ws)
+	}
+
+	trojanLink := "trojan://pass@203.0.113.5:443?type=ws&path=/t;1&sni=edge.example.com"
+	p, err = ProxyMapFromLink(trojanLink)
+	if err != nil {
+		t.Fatalf("trojan ProxyMapFromLink: %v", err)
+	}
+	if ws, _ := p["ws-opts"].(map[string]any); ws["path"] != "/t;1" {
+		t.Fatalf("trojan ws path = %#v, want /t;1", ws)
+	}
+
+	hy2Link := "hysteria2://pass@203.0.113.5:443?sni=edge.example.com&obfs=salamander&obfs-password=a;50%off+z"
+	p, err = ProxyMapFromLink(hy2Link)
+	if err != nil {
+		t.Fatalf("hy2 ProxyMapFromLink: %v", err)
+	}
+	if p["obfs-password"] != "a;50%off z" {
+		t.Fatalf("hy2 obfs-password = %q, want %q", p["obfs-password"], "a;50%off z")
+	}
+}

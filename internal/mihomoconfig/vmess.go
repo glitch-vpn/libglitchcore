@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
 
@@ -150,7 +151,7 @@ func splitEarlyData(path string) (string, int, error) {
 	if err != nil {
 		return path, 0, nil
 	}
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	ed := q.Get("ed")
 	if ed == "" {
 		return path, 0, nil

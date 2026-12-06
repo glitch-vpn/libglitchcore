@@ -66,7 +66,7 @@ func parseURI(link string) (Link, error) {
 		Name:   strings.TrimSpace(strings.ReplaceAll(u.Fragment, "+", " ")),
 		Host:   u.Hostname(),
 		Cipher: "auto",
-		Params: u.Query(),
+		Params: sharelink.ParseQuery(u.RawQuery),
 	}
 	if u.User != nil {
 		l.ID = u.User.Username()

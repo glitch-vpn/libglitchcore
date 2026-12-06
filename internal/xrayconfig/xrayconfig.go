@@ -92,7 +92,7 @@ func linkHasVision(link string) bool {
 	if err != nil || !strings.EqualFold(u.Scheme, "vless") {
 		return false
 	}
-	return strings.Contains(strings.ToLower(u.Query().Get("flow")), "vision")
+	return strings.Contains(strings.ToLower(sharelink.ParseQuery(u.RawQuery).Get("flow")), "vision")
 }
 
 // BuildConfig adds no inbound: the TUN path dials in process as AppTrafficTag, and proxy mode adds its own, ProxyInboundTag (ApplyProxyInbound).
@@ -263,7 +263,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 		return nil, "", "", fmt.Errorf("unsupported or invalid vless link")
 	}
 
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	stream, gap, err := buildStreamSettings(host, q)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("vless: %w", err)
@@ -481,7 +481,7 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		return nil, "", "", fmt.Errorf("incomplete trojan link")
 	}
 
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	// Trojan runs over TLS or REALITY; any other security= still means TLS.
 	s := strings.ToLower(strings.TrimSpace(q.Get("security")))
 	if s != "tls" && s != "reality" {

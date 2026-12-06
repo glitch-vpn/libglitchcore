@@ -2,6 +2,7 @@ package sharelink
 
 import (
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -123,5 +124,36 @@ func TestSplit_Refusals(t *testing.T) {
 				t.Fatalf("Split = %+v, want an error", got)
 			}
 		})
+	}
+}
+
+func TestParseQuery_MatchesStdlibAndPreservesRawPercentAndSemicolon(t *testing.T) {
+	for _, raw := range []string{
+		"",
+		"type=ws&security=tls&path=%2Fws&host=edge.example.com",
+		"a=1&a=2&b=hello+world&c=x%2By&d=1=2",
+		"&&keyonly&=valonly&&k=v&",
+		"sni=a.example.com&alpn=h2%2Chttp%2F1.1&fp=chrome",
+		"extra=%7B%22headers%22%3A%7B%22X-Note%22%3A%22%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82%22%7D%7D",
+	} {
+		want, err := url.ParseQuery(raw)
+		if err != nil {
+			t.Fatalf("url.ParseQuery(%q): %v", raw, err)
+		}
+		if got := ParseQuery(raw); !reflect.DeepEqual(got, want) {
+			t.Fatalf("ParseQuery(%q) = %#v, want %#v", raw, got, want)
+		}
+	}
+
+	got := ParseQuery(`path=/a;b&extra={"headers":{"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)","X-Pct":"50%off 100%","X-Plus":"a+b"}}&tail=%2&valid=%25+%2B`)
+	if got.Get("path") != "/a;b" {
+		t.Fatalf("path = %q, want /a;b", got.Get("path"))
+	}
+	wantExtra := `{"headers":{"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)","X-Pct":"50%off 100%","X-Plus":"a b"}}`
+	if got.Get("extra") != wantExtra {
+		t.Fatalf("extra = %q, want %q", got.Get("extra"), wantExtra)
+	}
+	if got.Get("tail") != "%2" || got.Get("valid") != "% +" {
+		t.Fatalf("tail=%q valid=%q", got.Get("tail"), got.Get("valid"))
 	}
 }

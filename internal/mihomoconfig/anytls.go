@@ -3,6 +3,8 @@ package mihomoconfig
 import (
 	"fmt"
 	"strings"
+
+	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 )
 
 // anytlsProxy reads anytls://password@host:port, the scheme anytls-go
@@ -29,7 +31,7 @@ func anytlsProxy(link, name string) (map[string]any, error) {
 		return nil, fmt.Errorf("anytls: missing password")
 	}
 
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	if err := requireTLSSecurity(q, "anytls"); err != nil {
 		return nil, err
 	}

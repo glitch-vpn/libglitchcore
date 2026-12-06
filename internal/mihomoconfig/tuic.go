@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 )
 
 // tuicCongestionControls are the controllers mihomo's TUIC client sets; it
@@ -45,7 +47,7 @@ func tuicProxy(link, name string) (map[string]any, error) {
 		p["token"] = user
 	}
 
-	q := u.Query()
+	q := sharelink.ParseQuery(u.RawQuery)
 	if err := requireTLSSecurity(q, "tuic"); err != nil {
 		return nil, err
 	}

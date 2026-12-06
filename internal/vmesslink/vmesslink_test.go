@@ -168,3 +168,18 @@ func TestParse_URIErrorKeepsTheLinkOut(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestParse_URIQueryPreservesSemicolonRawPercentAndPlus(t *testing.T) {
+	link := "vmess://" + testUUID + `@203.0.113.5:443?type=xhttp&security=tls&path=/a;b&extra={"headers":{"X-Note":"a+b;50%off"}}`
+	l, err := Parse(link)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got := l.Params.Get("path"); got != "/a;b" {
+		t.Fatalf("path = %q, want /a;b", got)
+	}
+	wantExtra := `{"headers":{"X-Note":"a b;50%off"}}`
+	if got := l.Params.Get("extra"); got != wantExtra {
+		t.Fatalf("extra = %q, want %q", got, wantExtra)
+	}
+}
