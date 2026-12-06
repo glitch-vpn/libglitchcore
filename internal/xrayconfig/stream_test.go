@@ -268,6 +268,36 @@ func TestStream_XHTTPRejectsIncompleteDownloadAtParseTime(t *testing.T) {
 	}
 }
 
+func TestStream_XHTTPRejectsEnvironmentReferencesAtParseTime(t *testing.T) {
+	const entry = `"address":"dl.example.test","network":"xhttp","port":443`
+	const nested = `"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST"}`
+	for _, tc := range []struct{ name, extra, field string }{
+		{"address", `{"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST","network":"xhttp","port":443}}`, "address"},
+		{"folded and escaped address", `{"DownloadSettings":{"Address":"\u0065nv:GLITCH_TEST_XHTTP_HOST","network":"xhttp","port":443}}`, "address"},
+		{"overwritten address", `{"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST",` + entry + `}}`, "address"},
+		{"nested xhttp", `{"downloadSettings":{` + entry + `,"xhttpSettings":{` + nested + `}}}`, "address"},
+		{"nested splithttp", `{"downloadSettings":{` + entry + `,"SPLITHTTPSettings":{` + nested + `}}}`, "address"},
+		{"nested extra", `{"downloadSettings":{` + entry + `,"xhttpSettings":{"extra":{` + nested + `}}}}`, "address"},
+		{"UDP hop ports", `{"downloadSettings":{` + entry + `,"finalmask":{"udp":[{"type":"UDPHop","settings":{"remotePorts":"443, env:GLITCH_TEST_XHTTP_PORT"}}]}}}`, "remotePorts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(tc.extra)
+			for _, build := range []func([]string, BalancerOptions, RoutingProfile, string) (*BuildResult, error){
+				BuildConfig, BuildConfigWithManagedServerDials,
+			} {
+				_, err := build([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+				if err == nil || !strings.Contains(err.Error(), tc.field+" does not support environment references") ||
+					strings.Contains(err.Error(), "GLITCH_TEST_XHTTP") {
+					t.Fatalf("build error = %v, want an environment reference refusal for %s", err, tc.field)
+				}
+			}
+		})
+	}
+
+	buildLink(t, testVLESSLink+"type=xhttp&extra="+url.QueryEscape(
+		`{"headers":{"X-Literal":"env:example"},"downloadSettings":{`+entry+`,"path":"env:example"}}`))
+}
+
 func TestStream_XHTTPExtraAcceptsDoublyEncodedAndRejectsInvalidJSON(t *testing.T) {
 	raw := `{"noGRPCHeader":true,"headers":{"X-A":"1"}}`
 	doubly := testVLESSLink + "type=xhttp&security=tls&extra=" + url.QueryEscape(url.QueryEscape(raw))

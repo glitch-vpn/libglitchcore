@@ -451,7 +451,7 @@ func parseXHTTPExtra(raw string) (json.RawMessage, error) {
 }
 
 type xhttpDownloadEndpoint struct {
-	Address *xrayConf.Address           `json:"address"`
+	Address *xhttpDownloadAddress       `json:"address"`
 	Port    uint16                      `json:"port"`
 	Method  *xrayConf.TransportProtocol `json:"method"`
 	Network *xrayConf.TransportProtocol `json:"network"`
@@ -478,16 +478,30 @@ func (d *xhttpDownloadEndpoint) validate() error {
 }
 
 func validateXHTTPDownload(extra json.RawMessage) error {
-	var config struct {
-		DownloadSettings *xhttpDownloadEndpoint `json:"downloadSettings"`
-	}
-	if json.Unmarshal(extra, &config) != nil {
-		return errors.New("invalid xhttp download settings")
+	var config xhttpExtraConfig
+	if err := decodeXHTTPExtra(extra, &config); err != nil {
+		return err
 	}
 	if config.DownloadSettings != nil {
-		return config.DownloadSettings.validate()
+		if err := config.DownloadSettings.validate(); err != nil {
+			return err
+		}
+		return config.DownloadSettings.validateEnvironment()
 	}
 	return nil
+}
+
+type xhttpDownloadAddress struct{ xrayConf.Address }
+
+func (a *xhttpDownloadAddress) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if strings.HasPrefix(value, "env:") {
+		return errXHTTPAddressEnv
+	}
+	return a.Address.UnmarshalJSON(data)
 }
 
 // lookupIPv4 is the resolver preResolveIPv4 asks; tests replace it.
