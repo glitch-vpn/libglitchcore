@@ -169,6 +169,27 @@ func TestNamedTargets_XHTTPH3DownloadResolvesThroughThePreviousHop(t *testing.T)
 	}
 }
 
+func TestNamedTargets_XHTTPH3WithoutDownloadResolvesThroughThePreviousHop(t *testing.T) {
+	dnsAddr, askers := startDNS(t, map[string]string{"entry.example": "192.0.2.44"})
+	first := startFirstHop(t)
+	for _, transport := range []string{"xhttp", "splithttp"} {
+		t.Run(transport, func(t *testing.T) {
+			link := xhttpTestLink + "security=tls&alpn=h3&type=" + transport
+			raw, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{HopResolver: dnsAddr}, chainOf(first, link))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hop := proxyNamed(t, raw.Proxy, "rc-c1-1")
+			if hop["server"] != "192.0.2.44" || hop["servername"] != "entry.example" {
+				t.Errorf("later hop = server %v, name %v; want the DNS answer and original name", hop["server"], hop["servername"])
+			}
+		})
+	}
+	if got := askers(); !slices.Equal(got, []string{"127.0.0.3", "127.0.0.3"}) {
+		t.Errorf("lookups came from %v, want one from the previous hop per alias", got)
+	}
+}
+
 // An address needs no lookup, and the first hop, which the client dials
 // itself, and a TCP hop, whose name the hop before resolves, are left alone.
 func TestNamedTargets_HopsThatNeedNoLookupAreNotResolved(t *testing.T) {

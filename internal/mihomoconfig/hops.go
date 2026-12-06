@@ -46,7 +46,7 @@ func resolveLaterHop(proxy map[string]any, before []map[string]any, resolver str
 	udpHop := slices.Contains(udpProxyTypes, proxy["type"]) && namesAHost(proxy)
 	xhttp, _ := proxy["xhttp-opts"].(map[string]any)
 	download, _ := xhttp["download-settings"].(map[string]any)
-	udpUpload := download != nil && isXHTTPH3(proxy["alpn"]) && namesAHost(proxy)
+	udpUpload := xhttp != nil && isXHTTPH3(proxy["alpn"]) && namesAHost(proxy)
 	udpDownload := isXHTTPH3(download["alpn"]) && namesAHost(download)
 	if !udpHop && !udpUpload && !udpDownload {
 		return nil
@@ -91,7 +91,7 @@ func resolveLaterHop(proxy map[string]any, before []map[string]any, resolver str
 		if err := resolveXHTTP(proxy); err != nil {
 			return err
 		}
-		if _, ok := download["servername"]; !ok {
+		if _, ok := download["servername"]; download != nil && !ok {
 			download["servername"] = ""
 		}
 	}
