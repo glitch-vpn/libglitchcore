@@ -401,6 +401,14 @@ func (s *Session) ResolveCachedWithJoinCheck(ctx context.Context, key, host stri
 }
 
 func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host string, family Family) (Endpoint, error) {
+	return s.ResolveWithWaitCheck(ctx, path, scope, host, family, nil)
+}
+
+// ResolveWithWaitCheck checks each new or pending DNS answer before waiting for it.
+// The check runs under the cache lock and must not re-enter Session. Its cancel
+// function affects only this caller and family. Any returned cleanup runs outside
+// the lock, even on rejection, and IPv4 and IPv6 cleanups may overlap.
+func (s *Session) ResolveWithWaitCheck(ctx context.Context, path Path, scope Scope, host string, family Family, wait func(<-chan struct{}, func()) (func(), error)) (Endpoint, error) {
 	if err := s.contextError(ctx); err != nil {
 		return Endpoint{}, err
 	}
@@ -435,7 +443,7 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 		return endpoint
 	}
 	if family != AnyFamily {
-		ips, ref, err := s.cached(ctx, key, path)
+		ips, ref, err := s.cached(ctx, key, path, wait)
 		return resolved(ips, []lookupRef{ref}), err
 	}
 
@@ -448,11 +456,11 @@ func (s *Session) Resolve(ctx context.Context, path Path, scope Scope, host stri
 	key6 := key
 	key6.family = IPv6
 	go func() {
-		ips, ref, err := s.cached(ctx, key6, path)
+		ips, ref, err := s.cached(ctx, key6, path, wait)
 		v6 <- lookupResult{ips, ref, err}
 	}()
 	key.family = IPv4
-	ip4, ref4, err4 := s.cached(ctx, key, path)
+	ip4, ref4, err4 := s.cached(ctx, key, path, wait)
 	r6 := <-v6
 	if err := s.contextError(ctx); err != nil {
 		return Endpoint{}, err
@@ -504,13 +512,37 @@ func SameHost(a, b string) bool {
 	return name != "" && name == normalizeName(b)
 }
 
-func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.Addr, lookupRef, error) {
+type lookupCompletionKey struct{}
+
+// LookupCompletion identifies the DNS cache entry whose lookup is running.
+func LookupCompletion(ctx context.Context) <-chan struct{} {
+	id, _ := ctx.Value(lookupCompletionKey{}).(<-chan struct{})
+	return id
+}
+
+func (s *Session) cached(ctx context.Context, key cacheKey, path Path, wait func(<-chan struct{}, func()) (func(), error)) ([]netip.Addr, lookupRef, error) {
 	s.mu.Lock()
 	if err := s.contextError(ctx); err != nil {
 		s.mu.Unlock()
 		return nil, lookupRef{}, err
 	}
 	entry := s.entries[key]
+	var leave func()
+	waitCtx := ctx
+	var cancelWait context.CancelCauseFunc
+	checkWait := func(id <-chan struct{}) (err error) {
+		waitCtx, cancelWait = context.WithCancelCause(ctx)
+		leave, err = wait(id, func() { cancelWait(Unavailable) })
+		return err
+	}
+	defer func() {
+		if leave != nil {
+			leave()
+		}
+		if cancelWait != nil {
+			cancelWait(nil)
+		}
+	}()
 	if entry == nil || (entry.finished && !entry.expires.IsZero() && !s.now().Before(entry.expires)) {
 		if key.bootstrap != (firstHop{}) {
 			proof, proven := s.proven[key.path]
@@ -534,24 +566,42 @@ func (s *Session) cached(ctx context.Context, key cacheKey, path Path) ([]netip.
 		}
 		work, cancel := context.WithTimeout(s.ctx, lookupTimeout)
 		entry = &cacheEntry{done: make(chan struct{}), cancel: cancel}
+		if wait != nil {
+			if err := checkWait(entry.done); err != nil {
+				s.mu.Unlock()
+				cancel()
+				drop()
+				return nil, lookupRef{}, err
+			}
+			work = context.WithValue(work, lookupCompletionKey{}, (<-chan struct{})(entry.done))
+		}
 		s.entries[key] = entry
 		go func() {
 			defer drop()
 			s.fill(work, key, entry, path.Lookup)
 		}()
+	} else if !entry.finished && wait != nil {
+		if err := checkWait(entry.done); err != nil {
+			s.mu.Unlock()
+			return nil, lookupRef{}, err
+		}
 	}
 	entry.waiters++
 	s.mu.Unlock()
 
 	select {
 	case <-entry.done:
-	case <-ctx.Done():
+	case <-waitCtx.Done():
 	case <-s.ctx.Done():
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry.waiters--
-	if err := s.contextError(ctx); err != nil {
+	err := s.contextError(ctx)
+	if err == nil && !entry.finished {
+		err = s.contextError(waitCtx)
+	}
+	if err != nil {
 		if entry.waiters == 0 && !entry.finished && s.entries[key] == entry {
 			delete(s.entries, key)
 			entry.cancel()

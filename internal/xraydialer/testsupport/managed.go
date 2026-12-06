@@ -9,6 +9,7 @@ import (
 )
 
 // EnableManagedSockets assumes the dialer was installed before any xray dials.
+// Test scopes must run serially and restore in reverse order.
 func EnableManagedSockets() func() {
 	previous := activation.Enabled.Swap(true)
 	return sync.OnceFunc(func() { activation.Enabled.Store(previous) })

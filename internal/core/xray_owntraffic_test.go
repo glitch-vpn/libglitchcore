@@ -1278,6 +1278,169 @@ func TestXrayManagedMuxWorkerDetectsLookupBeforeCacheJoin(t *testing.T) {
 	}
 }
 
+func TestXrayManagedRecursionAcrossEndpointKeys(t *testing.T) {
+	enableTestManagedSockets(t)
+	t.Run("no other answer", func(t *testing.T) { testXrayManagedRecursionAcrossEndpointKeys(t, false) })
+	t.Run("preserves checked IPv4 answer", func(t *testing.T) { testXrayManagedRecursionAcrossEndpointKeys(t, true) })
+}
+
+func testXrayManagedRecursionAcrossEndpointKeys(t *testing.T, ipv4Answer bool) {
+	t.Helper()
+	session := owntraffic.NewSession()
+	defer session.Close()
+	inst := &xrayCore.Instance{}
+	const host = "entry.test"
+	first := xrayconfig.ServerDialTarget{Tag: "first", Host: host, Link: "vmess://first"}
+	second := xrayconfig.ServerDialTarget{Tag: "second", Host: host, Link: "vmess://second"}
+	route := ownTrafficRoute{
+		session: session,
+		policy: owntraffic.Policy{Version: 1, Revision: 1, Scope: "fixture", Kind: owntraffic.Server,
+			Candidates: []owntraffic.Candidate{{Engine: "xray", Link: first.Link}, {Engine: "xray", Link: second.Link}}},
+	}
+	if serverCacheKey(route.policy, first) == serverCacheKey(route.policy, second) {
+		t.Fatal("fixture must use different endpoint keys")
+	}
+	var physicalDials atomic.Int32
+	underlay := owntraffic.Path{ID: "underlay", Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+		physicalDials.Add(1)
+		if !ipv4Answer || addr != "127.0.0.1:443" {
+			return nil, owntraffic.AddressRejected
+		}
+		local, peer := net.Pipe()
+		_ = peer.Close()
+		return local, nil
+	}}
+	route.backend.ActiveServer = func(context.Context, owntraffic.Policy) (owntraffic.Path, bool) {
+		return owntraffic.Path{
+			ID: "active", ResolverID: "shared", Dial: underlay.Dial,
+			Lookup: func(ctx context.Context, _ string, family owntraffic.Family) (owntraffic.Answers, error) {
+				if family != owntraffic.IPv6 {
+					if ipv4Answer {
+						return owntraffic.Answers{Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
+					}
+					return owntraffic.Answers{}, owntraffic.Destination
+				}
+				xraydialer.NotifyOutboundDial(ctx, inst, second.Tag)
+				ctx = context.WithValue(ctx, managedOutboundContextKey{}, inst)
+				conn, err := route.dialXrayServer(ctx, second, "tcp", host+":443", underlay)
+				if conn != nil {
+					_ = conn.Close()
+					err = owntraffic.Destination
+				}
+				return owntraffic.Answers{}, err
+			},
+		}, true
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type result struct {
+		endpoint owntraffic.Endpoint
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		endpoint, _, release, _, err := route.resolveXrayServer(ctx, first, underlay, underlay)
+		if release != nil {
+			release()
+		}
+		done <- result{endpoint, err}
+	}()
+	select {
+	case got := <-done:
+		if ipv4Answer {
+			if got.err != nil || len(got.endpoint.Addresses) != 1 || got.endpoint.Addresses[0].String() != "127.0.0.1" || physicalDials.Load() != 1 {
+				t.Fatalf("IPv4 fallback = %v, %v; physical dials = %d", got.endpoint.Addresses, got.err, physicalDials.Load())
+			}
+		} else if !errors.Is(got.err, owntraffic.Unavailable) || physicalDials.Load() != 0 {
+			t.Fatalf("shared DNS recursion = %v; physical dials = %d", got.err, physicalDials.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("recursive socket waited for its own DNS answer")
+	}
+}
+
+func TestXrayManagedRecursionDoesNotCloseResolverUnderCacheLock(t *testing.T) {
+	s := owntraffic.NewSession()
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	const host = "entry.test"
+	var guard resolvingGuard
+	local, peer := net.Pipe()
+	defer peer.Close()
+	closeAllowed := make(chan struct{})
+	allowClose := sync.OnceFunc(func() { close(closeAllowed) })
+	defer allowClose()
+	closed := make(chan struct{})
+	reportClosed := sync.OnceFunc(func() { close(closed) })
+	var closes atomic.Int32
+	path := wrapActiveServerGuard(owntraffic.Path{Dial: func(context.Context, string, string) (net.Conn, error) {
+		return resolverCloseProbe{Conn: local, close: func() error {
+			<-closeAllowed
+			closes.Add(1)
+			err := local.Close()
+			reportClosed()
+			return err
+		}}, nil
+	}}, s, host, &guard)
+	conn, err := path.Dial(ctx, "tcp", "127.0.0.1:853")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	leader := make(chan error, 1)
+	resolve := func(work context.Context) (owntraffic.Endpoint, func(), error) {
+		close(started)
+		<-work.Done()
+		return owntraffic.Endpoint{}, nil, work.Err()
+	}
+	go func() {
+		_, _, _, _, err := s.ResolveCached(ctx, host, host, resolve)
+		leader <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("lookup did not start")
+	}
+	joined := make(chan error, 1)
+	go func() {
+		_, _, _, _, err := s.ResolveCachedWithJoinCheck(ctx, host, host, func(<-chan struct{}) error {
+			guard.abort()
+			return owntraffic.Unavailable
+		}, nil)
+		joined <- err
+	}()
+	select {
+	case err := <-joined:
+		if !errors.Is(err, owntraffic.Unavailable) {
+			t.Errorf("rejected join = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("join waited for the backend connection to close")
+	}
+	allowClose()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Error("aborted lookup did not close the resolver connection")
+	}
+	cancel()
+	<-leader
+	_ = conn.Close()
+	if got := closes.Load(); got != 1 {
+		t.Fatalf("backend close calls = %d, want one", got)
+	}
+}
+
+type resolverCloseProbe struct {
+	net.Conn
+	close func() error
+}
+
+func (c resolverCloseProbe) Close() error { return c.close() }
+
 func TestXrayManagedLateOutboundDialNotificationDoesNotStickGuard(t *testing.T) {
 	enableTestManagedSockets(t)
 	session := owntraffic.NewSession()
