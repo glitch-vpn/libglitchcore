@@ -1066,7 +1066,7 @@ func TestXrayManagedGRPCRedialAfterGOAWAYKeepsDrainingStreamsOpen(t *testing.T) 
 	}
 }
 
-func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowClose(t *testing.T) {
+func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowError(t *testing.T) {
 	t.Cleanup(xraydialer.EnableManagedSockets())
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	echoAddr := startLineEchoServer(t)
@@ -1079,10 +1079,11 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowClose(t *testing.T) {
 	sum := sha256.Sum256(cert.Certificate[0])
 	pin := hex.EncodeToString(sum[:])
 
+	// Limit server POST size so flow 1 can trigger a real HTTP error (SubmitError) without closing the shared QUIC socket.
 	port := pickLoopbackPort(t)
 	wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 		"settings":{"clients":[{"id":%q}],"decryption":"none"},
-		"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/h3"},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
+		"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/h3","mode":"packet-up","scMaxEachPostBytes":128},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
 		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, port, id, certPEM, keyPEM)
 	srv, err := xrayCore.StartInstance("json", []byte(wire))
 	if err != nil {
@@ -1092,7 +1093,7 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowClose(t *testing.T) {
 
 	var dials, open atomic.Int32
 	extra := `{"xmux":{"maxConcurrency":"4"}}`
-	link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/h3&security=tls&alpn=h3&pcs=%s&extra=%s", id, port, pin, extra)
+	link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/h3&mode=packet-up&security=tls&alpn=h3&pcs=%s&extra=%s", id, port, pin, extra)
 	dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
 		ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
 		return func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -1112,15 +1113,16 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowClose(t *testing.T) {
 	}
 	defer dialer.Release()
 
-	ctx1, cancel1 := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx1, cancel1 := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel1()
-	ctx2, cancel2 := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel2()
 
 	flow1, err := dialer.Dial(ctx1, "tcp", echoAddr)
 	if err != nil {
 		t.Fatalf("flow1 dial: %v", err)
 	}
+	defer flow1.Close()
 	r1 := bufio.NewReader(flow1)
 	if _, err := io.WriteString(flow1, "h3-f1\n"); err != nil {
 		t.Fatalf("flow1 write: %v", err)
@@ -1145,16 +1147,283 @@ func TestXrayManagedXHTTPSharedH3SurvivesFirstFlowClose(t *testing.T) {
 		t.Fatalf("expected flows 1 and 2 to share one h3 UDP socket, got %d dials", dials.Load())
 	}
 
+	// Exceed server scMaxEachPostBytes on flow 1 so its upload POST returns an HTTP error (SubmitError) without cancelling ctx1.
+	_, _ = io.WriteString(flow1, strings.Repeat("a", 512)+"\n")
+	time.Sleep(80 * time.Millisecond)
+	_, _ = io.WriteString(flow1, strings.Repeat("b", 512)+"\n")
+	if _, err := r1.ReadString('\n'); err == nil {
+		t.Fatal("flow1 unexpectedly survived oversized packet-up POST")
+	}
+	if ctx1.Err() != nil {
+		t.Fatalf("flow1 failed via context cancellation (%v) instead of an HTTP/3 error", ctx1.Err())
+	}
 	_ = flow1.Close()
-	cancel1()
 
 	if _, err := io.WriteString(flow2, "h3-f2-after\n"); err != nil {
-		t.Fatalf("flow2 write after flow1 close: %v", err)
+		t.Fatalf("flow2 write after flow1 error: %v", err)
 	}
 	if line, err := r2.ReadString('\n'); err != nil || line != "echo:h3-f2-after\n" {
-		t.Fatalf("flow2 read after flow1 close = %q, %v", line, err)
+		t.Fatalf("flow2 read after flow1 error = %q, %v", line, err)
 	}
 	if dials.Load() != 1 || open.Load() != 1 {
 		t.Fatalf("shared h3 socket was disrupted: dials=%d open=%d, want 1 and 1", dials.Load(), open.Load())
+	}
+}
+
+func TestXrayManagedXHTTPDownloadHandshakeFailureClosesSocketAfterUploadResponse(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSockets())
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	wrongPin := strings.Repeat("0", 64)
+	upCert, upPin := testSelfSignedCertWithPin(t, "entry.test")
+	dlCertPEM, dlKeyPEM := testSelfSignedCertPEM(t, "dl.test")
+	dlCert, err := tls.X509KeyPair([]byte(dlCertPEM), []byte(dlKeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mode := range []string{"utls", "h3"} {
+		t.Run(mode, func(t *testing.T) {
+			uploadResponded := make(chan struct{})
+			uploadRespondedOnce := sync.OnceFunc(func() { close(uploadResponded) })
+
+			// Upload TLS h2 server: answers 200 so the upload leg receives GotConn and GotFirstResponseByte on the same flow.
+			upLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+				Certificates: []tls.Certificate{upCert},
+				NextProtos:   []string{"h2"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = upLn.Close() })
+			upSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				_, _ = io.WriteString(w, "ok")
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				uploadRespondedOnce()
+			})}
+			if err := http2.ConfigureServer(upSrv, &http2.Server{}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = upSrv.Close() })
+			go func() { _ = upSrv.Serve(upLn) }()
+
+			var dlAddr string
+			var dlPort int
+			var dlExtra string
+			if mode == "utls" {
+				dlLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+					Certificates: []tls.Certificate{dlCert},
+					NextProtos:   []string{"h2"},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = dlLn.Close() })
+				go func() {
+					for {
+						c, err := dlLn.Accept()
+						if err != nil {
+							return
+						}
+						go func(c net.Conn) {
+							defer c.Close()
+							_ = c.(*tls.Conn).Handshake()
+							_, _ = io.Copy(io.Discard, c)
+						}(c)
+					}
+				}()
+				dlAddr = dlLn.Addr().String()
+				dlPort = dlLn.Addr().(*net.TCPAddr).Port
+				dlExtra = fmt.Sprintf(`{"downloadSettings":{"address":"dl.test","port":%d,"network":"xhttp","xhttpSettings":{"path":"/dl"},"security":"tls","tlsSettings":{"serverName":"dl.test","fingerprint":"chrome","alpn":["h2"],"pinnedPeerCertSha256":%q}}}`, dlPort, wrongPin)
+			} else {
+				dlPort = pickLoopbackPort(t)
+				wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+					"settings":{"clients":[{"id":%q}],"decryption":"none"},
+					"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/dl"},"security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
+					"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, dlPort, id, dlCertPEM, dlKeyPEM)
+				dlSrv, err := xrayCore.StartInstance("json", []byte(wire))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = dlSrv.Close() })
+				dlAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(dlPort))
+				dlExtra = fmt.Sprintf(`{"downloadSettings":{"address":"dl.test","port":%d,"network":"xhttp","xhttpSettings":{"path":"/dl"},"security":"tls","tlsSettings":{"serverName":"dl.test","alpn":["h3"],"pinnedPeerCertSha256":%q}}}`, dlPort, wrongPin)
+			}
+
+			upPort := upLn.Addr().(*net.TCPAddr).Port
+			var dlDials, dlOpen atomic.Int32
+			link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/xh&mode=stream-up&security=tls&alpn=h2&pcs=%s&extra=%s", id, upPort, upPin, dlExtra)
+			dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+				ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
+				return func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return xraydialer.DialChecked(ctx, ep, network, addr, func(ctx context.Context, network, _ string) (net.Conn, error) {
+						if target.Host == "dl.test" {
+							raw, err := (&net.Dialer{}).DialContext(ctx, network, dlAddr)
+							if err != nil {
+								return nil, err
+							}
+							dlDials.Add(1)
+							dlOpen.Add(1)
+							return &trackedCloseConn{Conn: raw, onClose: func() { dlOpen.Add(-1) }}, nil
+						}
+						return (&net.Dialer{}).DialContext(ctx, network, upLn.Addr().String())
+					})
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dialer.Release()
+
+			reqCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			conn, err := dialer.Dial(reqCtx, "tcp", "127.0.0.1:80")
+			if err == nil {
+				_, _ = io.WriteString(conn, "trigger-upload\n")
+				select {
+				case <-uploadResponded:
+				case <-time.After(3 * time.Second):
+					t.Fatal("upload leg never received a response")
+				}
+				// Give the upload client time to observe GotFirstResponseByte before closing the flow.
+				time.Sleep(30 * time.Millisecond)
+				_, _ = conn.Read(make([]byte, 16))
+				_ = conn.Close()
+			}
+
+			// Check before dialer.Release(): failed download socket must already be closed.
+			deadline := time.Now().Add(time.Second)
+			for dlOpen.Load() != 0 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if dlDials.Load() == 0 {
+				t.Fatal("downloadSettings leg never dialed")
+			}
+			if dlOpen.Load() != 0 {
+				t.Fatalf("%s downloadSettings leaked %d sockets after upload got its response (dials=%d)", mode, dlOpen.Load(), dlDials.Load())
+			}
+		})
+	}
+}
+
+func TestXrayManagedXHTTPDiallerLeavingEarlyPreservesConnForNextFlow(t *testing.T) {
+	t.Cleanup(xraydialer.EnableManagedSockets())
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	echoAddr := startLineEchoServer(t)
+
+	for _, alpn := range []string{"h2", "http/1.1"} {
+		t.Run(alpn, func(t *testing.T) {
+			certPEM, keyPEM := testSelfSignedCertPEM(t, "entry.test")
+			cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(cert.Certificate[0])
+			pin := hex.EncodeToString(sum[:])
+
+			port := pickLoopbackPort(t)
+			wire := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+				"settings":{"clients":[{"id":%q}],"decryption":"none"},
+				"streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/xh","mode":"packet-up"},"security":"tls","tlsSettings":{"alpn":[%q],"certificates":[{"certificate":[%q],"key":[%q]}]}}}],
+				"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]}`, port, id, alpn, certPEM, keyPEM)
+			srv, err := xrayCore.StartInstance("json", []byte(wire))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = srv.Close() })
+
+			var dials, open atomic.Int32
+			dialStarted := make(chan struct{})
+			dialStartedOnce := sync.OnceFunc(func() { close(dialStarted) })
+			releaseDial := make(chan struct{})
+			extra := `{"xmux":{"maxConcurrency":"4"}}`
+			link := fmt.Sprintf("vless://%s@entry.test:%d?type=xhttp&path=/xh&mode=packet-up&security=tls&alpn=%s&pcs=%s&extra=%s", id, port, alpn, pin, extra)
+			dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
+				ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
+				return func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return xraydialer.DialChecked(ctx, ep, network, addr, func(ctx context.Context, network, _ string) (net.Conn, error) {
+						// Delay only the first dial so flow 1 cancels mid-dial while the transport keeps dialing for flow 2.
+						if dials.Add(1) == 1 {
+							dialStartedOnce()
+							select {
+							case <-releaseDial:
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							}
+						}
+						raw, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+						if err != nil {
+							return nil, err
+						}
+						open.Add(1)
+						return &trackedCloseConn{Conn: raw, onClose: func() { open.Add(-1) }}, nil
+					})
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dialer.Release()
+
+			// Flow 1 triggers the first dial, then cancels while the dial is in flight.
+			ctx1, cancel1 := context.WithCancel(t.Context())
+			flow1, err := dialer.Dial(ctx1, "tcp", echoAddr)
+			if err != nil {
+				t.Fatalf("flow1 dial: %v", err)
+			}
+			go func() {
+				_, _ = io.WriteString(flow1, "f1-cancel\n")
+			}()
+			select {
+			case <-dialStarted:
+			case <-time.After(3 * time.Second):
+				t.Fatal("first dial did not start")
+			}
+			cancel1()
+			_ = flow1.Close()
+			time.Sleep(30 * time.Millisecond)
+
+			// Start flow 2 while the first dial is still running (h2 coalesces; h1 reuses from idle pool once finished).
+			ctx2, cancel2 := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel2()
+			flow2Done := make(chan error, 1)
+			go func() {
+				flow2, err := dialer.Dial(ctx2, "tcp", echoAddr)
+				if err != nil {
+					flow2Done <- fmt.Errorf("flow2 dial: %w", err)
+					return
+				}
+				defer flow2.Close()
+				r2 := bufio.NewReader(flow2)
+				if _, err := io.WriteString(flow2, "f2-ok\n"); err != nil {
+					flow2Done <- fmt.Errorf("flow2 write: %w", err)
+					return
+				}
+				if line, err := r2.ReadString('\n'); err != nil || line != "echo:f2-ok\n" {
+					flow2Done <- fmt.Errorf("flow2 read = %q, %v", line, err)
+					return
+				}
+				flow2Done <- nil
+			}()
+			if alpn == "h2" {
+				time.Sleep(30 * time.Millisecond)
+			}
+			close(releaseDial)
+
+			if err := <-flow2Done; err != nil {
+				t.Fatal(err)
+			}
+			if alpn == "h2" && (dials.Load() != 1 || open.Load() != 1) {
+				t.Fatalf("h2 early-cancel disrupted shared conn: dials=%d open=%d, want 1 and 1", dials.Load(), open.Load())
+			}
+			if open.Load() == 0 {
+				t.Fatalf("%s connection was closed after flow1 left early", alpn)
+			}
+		})
 	}
 }

@@ -33,6 +33,7 @@ var (
 	managedSockets        sync.Map
 	managedSocketsEnabled atomic.Bool
 	flowTrackers          sync.Map
+	pendingHTTPByAddr     sync.Map
 )
 
 var (
@@ -81,6 +82,7 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 	}
 	if err == nil && dst.Network == xrayNet.Network_UDP {
 		pkt := newManagedPacketConn(conn, dst.NetAddr())
+		conn.registerPendingAddr(pkt.local, pkt.remote)
 		return &xrayNet.PacketConnWrapper{PacketConn: pkt, Dest: pkt.remote}, nil
 	}
 	return conn, err
@@ -203,9 +205,7 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 		stop := stopClose
 		s.mu.Unlock()
 		stop()
-		if tracker != nil {
-			tracker.removeSocket(conn)
-		}
+		conn.detachFromOwner()
 	})
 	var replaced *socketConn
 	s.conns[conn] = struct{}{}
@@ -222,7 +222,23 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 		_ = replaced.Close()
 	}
 	if tracker != nil && !s.sharedTransport {
-		tracker.addSocket(conn, s.requireHTTPGotConn)
+		if s.requireHTTPGotConn {
+			conn.mu.Lock()
+			conn.owner = tracker
+			conn.dialCtx = caller
+			conn.mu.Unlock()
+			if network == "tcp" {
+				conn.tlsObs = newTLSHandshakeObserver(conn.detachFromOwner)
+			}
+			if !tracker.addHTTPSocket(conn) {
+				conn.abandonFromOwner()
+			}
+		} else {
+			conn.mu.Lock()
+			conn.owner = tracker
+			conn.mu.Unlock()
+			tracker.addSocket(conn)
+		}
 	}
 	return conn, nil
 }
@@ -239,9 +255,120 @@ func (s *managedSocket) close() {
 	}
 }
 
+type connAddrKey struct {
+	local  netip.AddrPort
+	remote netip.AddrPort
+}
+
+func connAddrKeyFor(local, remote net.Addr) (connAddrKey, bool) {
+	l, lok := addrPortOf(local)
+	r, rok := addrPortOf(remote)
+	if !lok || !rok || l.Port() == 0 {
+		return connAddrKey{}, false
+	}
+	return connAddrKey{local: l, remote: r}, true
+}
+
+func addrPortOf(addr net.Addr) (netip.AddrPort, bool) {
+	switch a := addr.(type) {
+	case *net.UDPAddr:
+		if a == nil {
+			return netip.AddrPort{}, false
+		}
+		if ap := a.AddrPort(); ap.IsValid() {
+			return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
+		}
+	case *net.TCPAddr:
+		if a == nil {
+			return netip.AddrPort{}, false
+		}
+		if ap := a.AddrPort(); ap.IsValid() {
+			return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
+		}
+	}
+	if addr == nil {
+		return netip.AddrPort{}, false
+	}
+	ap, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return netip.AddrPort{}, false
+	}
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
+}
+
 type socketConn struct {
 	net.Conn
-	release func()
+	release   func()
+	mu        sync.Mutex
+	owner     *managedError
+	dialCtx   context.Context
+	addrKey   connAddrKey
+	hasAddr   bool
+	abandoned atomic.Bool
+	tlsObs    *tlsHandshakeObserver
+}
+
+func (c *socketConn) registerPendingAddr(local, remote net.Addr) {
+	key, ok := connAddrKeyFor(local, remote)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	if c.owner == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.addrKey = key
+	c.hasAddr = true
+	c.mu.Unlock()
+	pendingHTTPByAddr.Store(key, c)
+}
+
+func (c *socketConn) detachFromOwner() {
+	c.mu.Lock()
+	owner := c.owner
+	c.owner = nil
+	c.dialCtx = nil
+	hasAddr := c.hasAddr
+	addrKey := c.addrKey
+	c.hasAddr = false
+	c.mu.Unlock()
+	if hasAddr {
+		pendingHTTPByAddr.CompareAndDelete(addrKey, c)
+	}
+	if owner != nil {
+		owner.removeSocket(c)
+	}
+}
+
+func (c *socketConn) abandonFromOwner() {
+	c.abandoned.Store(true)
+	c.detachFromOwner()
+}
+
+func (c *socketConn) dialAlive() bool {
+	c.mu.Lock()
+	ctx := c.dialCtx
+	c.mu.Unlock()
+	return ctx != nil && ctx.Err() == nil
+}
+
+func (c *socketConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.tlsObs != nil && !c.tlsObs.done.Load() {
+		c.tlsObs.onRead(p[:n])
+	}
+	return n, err
+}
+
+func (c *socketConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 && c.tlsObs != nil && !c.tlsObs.done.Load() {
+		if c.tlsObs.onWrite(p[:n], err == nil) && c.abandoned.Load() {
+			_ = c.Close()
+		}
+	}
+	return n, err
 }
 
 func (c *socketConn) Close() error {
@@ -253,6 +380,235 @@ func (c *socketConn) Close() error {
 func (*socketConn) TcpMaskConn()        {}
 func (c *socketConn) RawConn() net.Conn { return c.Conn }
 func (*socketConn) Splice() bool        { return true }
+
+var tls13HelloRetryRandom = [32]byte{
+	0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11,
+	0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
+	0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E,
+	0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
+}
+
+type tlsRecordReader struct {
+	hdr     [5]byte
+	hdrLen  int
+	recType byte
+	recLen  int
+	rem     int
+}
+
+func (r *tlsRecordReader) feed(p []byte, onRecord func(recType byte, recLen int, chunk []byte, recordEnd bool) bool) bool {
+	for len(p) > 0 {
+		if r.rem == 0 {
+			take := min(5-r.hdrLen, len(p))
+			copy(r.hdr[r.hdrLen:], p[:take])
+			r.hdrLen += take
+			p = p[take:]
+			if r.hdrLen < 5 {
+				return true
+			}
+			recType := r.hdr[0]
+			verMaj, verMin := r.hdr[1], r.hdr[2]
+			recLen := int(r.hdr[3])<<8 | int(r.hdr[4])
+			if recType < 0x14 || recType > 0x17 || verMaj != 0x03 || verMin > 0x04 || recLen > 18432 {
+				return false
+			}
+			r.hdrLen = 0
+			r.recType = recType
+			r.recLen = recLen
+			r.rem = recLen
+			if recLen == 0 {
+				if !onRecord(recType, 0, nil, true) {
+					return true
+				}
+				continue
+			}
+		}
+		take := min(r.rem, len(p))
+		chunk := p[:take]
+		p = p[take:]
+		r.rem -= take
+		if !onRecord(r.recType, r.recLen, chunk, r.rem == 0) {
+			return true
+		}
+	}
+	return true
+}
+
+type tlsHandshakeObserver struct {
+	done              atomic.Bool
+	mu                sync.Mutex
+	version           uint16
+	sawServerAppData  bool
+	clientCCS         bool
+	clientCCSFinished bool
+	serverCCS         bool
+	serverCCSFinished bool
+	clientRec         tlsRecordReader
+	serverRec         tlsRecordReader
+	serverHelloBuf    []byte
+	onComplete        func()
+}
+
+func newTLSHandshakeObserver(onComplete func()) *tlsHandshakeObserver {
+	return &tlsHandshakeObserver{onComplete: onComplete}
+}
+
+func (o *tlsHandshakeObserver) onRead(p []byte) {
+	completed := false
+	o.mu.Lock()
+	if !o.done.Load() {
+		ok := o.serverRec.feed(p, func(recType byte, _ int, chunk []byte, recordEnd bool) bool {
+			switch recType {
+			case 0x16:
+				if o.version == 0 {
+					if len(o.serverHelloBuf)+len(chunk) > 16384 {
+						o.done.Store(true)
+						o.serverHelloBuf = nil
+						return false
+					}
+					o.serverHelloBuf = append(o.serverHelloBuf, chunk...)
+					ver, decided, rem := parseServerHelloVersion(o.serverHelloBuf)
+					o.serverHelloBuf = rem
+					if decided {
+						if ver == 0 {
+							o.done.Store(true)
+							return false
+						}
+						o.version = ver
+						o.serverHelloBuf = nil
+					}
+				} else if o.version == 0x0303 && o.serverCCS && recordEnd {
+					o.serverCCSFinished = true
+					if o.clientCCSFinished {
+						o.done.Store(true)
+						completed = true
+						return false
+					}
+				}
+			case 0x14:
+				if o.version == 0x0303 && recordEnd {
+					o.serverCCS = true
+				}
+			case 0x17:
+				if o.version == 0x0304 && recordEnd {
+					o.sawServerAppData = true
+				}
+			case 0x15:
+				if recordEnd {
+					o.done.Store(true)
+					o.serverHelloBuf = nil
+					return false
+				}
+			}
+			return true
+		})
+		if !ok {
+			o.done.Store(true)
+			o.serverHelloBuf = nil
+		}
+	}
+	o.mu.Unlock()
+	if completed && o.onComplete != nil {
+		o.onComplete()
+	}
+}
+
+func (o *tlsHandshakeObserver) onWrite(p []byte, writeOK bool) bool {
+	completed := false
+	alertSent := false
+	o.mu.Lock()
+	if !o.done.Load() {
+		ok := o.clientRec.feed(p, func(recType byte, recLen int, _ []byte, recordEnd bool) bool {
+			switch recType {
+			case 0x15:
+				if recordEnd {
+					o.done.Store(true)
+					alertSent = true
+					return false
+				}
+			case 0x14:
+				if o.version == 0x0303 && recordEnd {
+					o.clientCCS = true
+				}
+			case 0x16:
+				if o.version == 0x0303 && o.clientCCS && recordEnd {
+					o.clientCCSFinished = true
+					if o.serverCCSFinished && writeOK {
+						o.done.Store(true)
+						completed = true
+						return false
+					}
+				}
+			case 0x17:
+				if o.version == 0x0304 && o.sawServerAppData && recordEnd {
+					o.done.Store(true)
+					if recLen <= 24 {
+						alertSent = true
+					} else if writeOK {
+						completed = true
+					}
+					return false
+				}
+			}
+			return true
+		})
+		if !ok {
+			o.done.Store(true)
+		}
+	}
+	o.mu.Unlock()
+	if completed && o.onComplete != nil {
+		o.onComplete()
+	}
+	return alertSent
+}
+
+func parseServerHelloVersion(buf []byte) (version uint16, decided bool, rem []byte) {
+	for len(buf) >= 4 {
+		msgType := buf[0]
+		msgLen := int(buf[1])<<16 | int(buf[2])<<8 | int(buf[3])
+		if len(buf) < 4+msgLen {
+			return 0, false, buf
+		}
+		body := buf[4 : 4+msgLen]
+		buf = buf[4+msgLen:]
+		if msgType != 0x02 {
+			continue
+		}
+		if len(body) < 35 {
+			return 0, true, nil
+		}
+		if [32]byte(body[2:34]) == tls13HelloRetryRandom {
+			continue
+		}
+		sidLen := int(body[34])
+		pos := 35 + sidLen + 3
+		if pos > len(body) {
+			return 0, true, nil
+		}
+		ver := uint16(0x0303)
+		if pos+2 <= len(body) {
+			extLen := int(body[pos])<<8 | int(body[pos+1])
+			pos += 2
+			extEnd := min(pos+extLen, len(body))
+			for pos+4 <= extEnd {
+				extType := uint16(body[pos])<<8 | uint16(body[pos+1])
+				eLen := int(body[pos+2])<<8 | int(body[pos+3])
+				pos += 4
+				if pos+eLen > extEnd {
+					break
+				}
+				if extType == 0x002b && eLen == 2 && body[pos] == 0x03 && body[pos+1] == 0x04 {
+					ver = 0x0304
+					break
+				}
+				pos += eLen
+			}
+		}
+		return ver, true, nil
+	}
+	return 0, false, buf
+}
 
 type managedPacketConn struct {
 	*socketConn
@@ -394,6 +750,9 @@ func socketPolicyFor(ob *xrayConf.OutboundDetourConfig) socketPolicy {
 	case "grpc":
 		return socketPolicy{sharedTransport: true}
 	case "xhttp":
+		if ob.StreamSetting.Security == "" || ob.StreamSetting.Security == "none" {
+			return socketPolicy{sharedTransport: true}
+		}
 		return socketPolicy{requireHTTPGotConn: true}
 	default:
 		return socketPolicy{}
@@ -524,9 +883,11 @@ type managedError struct {
 	socket   error
 	terminal error
 	failed   bool
+	finished bool
 	sockets  map[*socketConn]bool
 	flowID   xrayCtx.ID
 	flowCtx  context.Context
+	flowDone <-chan struct{}
 	retried  atomic.Bool
 }
 
@@ -571,7 +932,7 @@ func TrackFlow(ctx context.Context) (context.Context, func()) {
 }
 
 func attachManagedError(ctx context.Context) (context.Context, *managedError) {
-	tracker := &managedError{flowCtx: ctx}
+	tracker := &managedError{flowCtx: ctx, flowDone: ctx.Done()}
 	id := xrayCtx.IDFromContext(ctx)
 	if id != 0 {
 		if _, loaded := flowTrackers.LoadOrStore(id, tracker); loaded {
@@ -590,8 +951,7 @@ func attachManagedError(ctx context.Context) (context.Context, *managedError) {
 	}
 	tracker.flowID = id
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn:              func(info httptrace.GotConnInfo) { tracker.releaseHTTPConn(info) },
-		GotFirstResponseByte: func() { tracker.releasePendingHTTPConns() },
+		GotConn: releaseHTTPConn,
 	})
 	ctx = context.WithValue(ctx, managedErrorKey{}, tracker)
 	ctx = xraySession.TrackedConnectionError(ctx, tracker)
@@ -622,32 +982,69 @@ func unwrapSocketConn(c net.Conn) *socketConn {
 	return nil
 }
 
-func (e *managedError) releaseHTTPConn(info httptrace.GotConnInfo) {
-	if info.Reused {
+func releaseHTTPConn(info httptrace.GotConnInfo) {
+	if sc := unwrapSocketConn(info.Conn); sc != nil {
+		sc.detachFromOwner()
 		return
 	}
-	sc := unwrapSocketConn(info.Conn)
-	e.mu.Lock()
-	if sc != nil {
-		delete(e.sockets, sc)
-	} else {
-		for conn, needsGotConn := range e.sockets {
-			if needsGotConn {
-				delete(e.sockets, conn)
-			}
+	if info.Conn == nil {
+		return
+	}
+	if key, ok := connAddrKeyFor(info.Conn.LocalAddr(), info.Conn.RemoteAddr()); ok {
+		if v, ok := pendingHTTPByAddr.Load(key); ok {
+			v.(*socketConn).detachFromOwner()
 		}
 	}
-	e.mu.Unlock()
 }
 
-func (e *managedError) releasePendingHTTPConns() {
-	e.mu.Lock()
-	for conn, needsGotConn := range e.sockets {
-		if needsGotConn {
-			delete(e.sockets, conn)
-		}
+func (e *managedError) isCanceled() bool {
+	if e.flowDone == nil {
+		return false
 	}
-	e.mu.Unlock()
+	select {
+	case <-e.flowDone:
+		return true
+	default:
+		return false
+	}
+}
+
+func isContextErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	text := err.Error()
+	return strings.Contains(text, context.Canceled.Error()) || strings.Contains(text, context.DeadlineExceeded.Error())
+}
+
+func (e *managedError) drainSocketsLocked(closeNonHTTP, flowCanceled bool) (toClose, toAbandon []*socketConn) {
+	for conn, needsGotConn := range e.sockets {
+		if !needsGotConn {
+			if closeNonHTTP {
+				toClose = append(toClose, conn)
+			}
+			continue
+		}
+		if flowCanceled && conn.dialAlive() {
+			toAbandon = append(toAbandon, conn)
+			continue
+		}
+		toClose = append(toClose, conn)
+	}
+	e.sockets = nil
+	return toClose, toAbandon
+}
+
+func finishDrainedSockets(toClose, toAbandon []*socketConn) {
+	for _, conn := range toAbandon {
+		conn.abandonFromOwner()
+	}
+	for _, conn := range toClose {
+		_ = conn.Close()
+	}
 }
 
 func (e *managedError) finish() {
@@ -655,32 +1052,38 @@ func (e *managedError) finish() {
 		flowTrackers.CompareAndDelete(e.flowID, e)
 	}
 	e.mu.Lock()
-	var toClose []*socketConn
-	for conn, needsGotConn := range e.sockets {
-		if needsGotConn {
-			toClose = append(toClose, conn)
-		}
-	}
-	e.sockets = nil
+	e.finished = true
+	toClose, toAbandon := e.drainSocketsLocked(false, e.isCanceled())
 	e.mu.Unlock()
-	for _, conn := range toClose {
-		_ = conn.Close()
-	}
+	finishDrainedSockets(toClose, toAbandon)
 }
 
-func (e *managedError) addSocket(conn *socketConn, requireHTTPGotConn bool) {
+func (e *managedError) addSocket(conn *socketConn) {
 	e.mu.Lock()
 	failed := e.failed
 	if !failed {
 		if e.sockets == nil {
 			e.sockets = make(map[*socketConn]bool)
 		}
-		e.sockets[conn] = requireHTTPGotConn
+		e.sockets[conn] = false
 	}
 	e.mu.Unlock()
 	if failed {
 		_ = conn.Close()
 	}
+}
+
+func (e *managedError) addHTTPSocket(conn *socketConn) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.failed || e.finished {
+		return false
+	}
+	if e.sockets == nil {
+		e.sockets = make(map[*socketConn]bool)
+	}
+	e.sockets[conn] = true
+	return true
 }
 
 func (e *managedError) removeSocket(conn *socketConn) {
@@ -689,15 +1092,12 @@ func (e *managedError) removeSocket(conn *socketConn) {
 	e.mu.Unlock()
 }
 
-func (e *managedError) closeSockets() {
+func (e *managedError) closeSockets(err error) {
 	e.mu.Lock()
 	e.failed = true
-	sockets := e.sockets
-	e.sockets = nil
+	toClose, toAbandon := e.drainSocketsLocked(true, e.isCanceled() || isContextErr(err))
 	e.mu.Unlock()
-	for conn := range sockets {
-		_ = conn.Close()
-	}
+	finishDrainedSockets(toClose, toAbandon)
 }
 
 func AllowEndpointRetry(ctx context.Context) bool {
@@ -729,12 +1129,9 @@ func (e *managedError) SubmitError(err error) {
 		}
 	}
 	e.failed = true
-	sockets := e.sockets
-	e.sockets = nil
+	toClose, toAbandon := e.drainSocketsLocked(true, e.isCanceled() || isContextErr(err))
 	e.mu.Unlock()
-	for conn := range sockets {
-		_ = conn.Close()
-	}
+	finishDrainedSockets(toClose, toAbandon)
 }
 
 type managedConn struct {
@@ -775,7 +1172,7 @@ func DialManaged(ctx context.Context, inst *xrayCore.Instance, outboundTag, netw
 	}
 	conn, err := Dial(ctx, inst, outboundTag, network, addr)
 	if err != nil {
-		tracker.closeSockets()
+		tracker.closeSockets(err)
 		tracker.finish()
 		return nil, err
 	}
