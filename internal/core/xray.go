@@ -114,7 +114,7 @@ var xrayGeoFolder string
 // xray's own Reload swaps in empty caches. A reload that fails ends the start:
 // continuing would route by the old lists. xray's system dialer holds the last
 // instance's outbounds after it closes, and with them the geoip lists of a
-// direct outbound's finalRules, so it lets go of them first.
+// direct outbound's firewall, so it lets go of them first.
 func dropXrayGeoMatchersOnFolderChange() error {
 	folder := os.Getenv(xrayAsset)
 	if folder == xrayGeoFolder {
@@ -216,7 +216,9 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	// mihomo has no such option, so its lines keep theirs.
 	cfg.LogConfig.MaskAddress = "half"
 	xrayconfig.ApplyDNS(&cfg, o.dns, routing)
-	xrayconfig.ApplyMux(&cfg, res.OutboundTags, res.VisionTags, o.muxConcurrency, o.xudpConcurrency)
+	if err := xrayconfig.ApplyMux(&cfg, res.OutboundTags, res.VisionTags, o.muxConcurrency, o.xudpConcurrency); err != nil {
+		return fmt.Errorf("[Xray] mux settings: %w", err)
+	}
 	xrayconfig.ApplyFingerprint(&cfg, res.OutboundTags, o.fingerprint)
 
 	cfg.Stats = &xrayConf.StatsConfig{}
@@ -245,7 +247,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
-		if err := x.attachXrayManagedSession(managed); err != nil {
+		if err := x.attachXrayManagedSession(managed, xrayUDPMuxBypassTags(res.OutboundTags, o)); err != nil {
 			x.xrayRollback()
 			return fmt.Errorf("[Xray] managed outbound: %w", err)
 		}
@@ -289,7 +291,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	if err != nil {
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	if err := x.attachXrayManagedSession(managed); err != nil {
+	if err := x.attachXrayManagedSession(managed, xrayUDPMuxBypassTags(res.OutboundTags, o)); err != nil {
 		x.xrayRollback()
 		return fmt.Errorf("[Xray] managed outbound: %w", err)
 	}
@@ -399,11 +401,18 @@ func (x *CoreController) endXrayLife() {
 	}
 }
 
-func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession) error {
-	if managed == nil {
-		return nil
+func xrayUDPMuxBypassTags(tags []string, o engineOpts) []string {
+	if o.muxConcurrency > 0 && o.xudpConcurrency < 0 {
+		return tags
 	}
-	if err := managed.attach(x.xrayCoreInstance); err != nil {
+	return nil
+}
+
+func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession, bypass []string) error {
+	if managed == nil {
+		return attachXrayMultiplex(x.xrayCoreInstance, nil, bypass)
+	}
+	if err := managed.attach(x.xrayCoreInstance, bypass...); err != nil {
 		return err
 	}
 	x.xrayManaged = managed

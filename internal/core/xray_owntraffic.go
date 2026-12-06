@@ -23,19 +23,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
-	"github.com/xtls/xray-core/app/proxyman"
-	xrayOutbound "github.com/xtls/xray-core/app/proxyman/outbound"
-	"github.com/xtls/xray-core/common"
-	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/common/mux"
-	xrayNet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
-	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/internet"
 )
 
 func (xrayEngine) ownTrafficAdapter() ownTrafficAdapter {
@@ -150,109 +139,12 @@ type xrayManagedSession struct {
 	release  func()
 }
 
-func (s *xrayManagedSession) attach(inst *xrayCore.Instance) error {
-	if len(s.tags) != 0 {
-		manager, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
-		if !ok {
-			return errors.New("xray instance has no outbound manager")
-		}
-		ctx := context.Background()
-		for _, tag := range s.tags {
-			handler, ok := manager.GetHandler(tag).(*xrayOutbound.Handler)
-			if !ok {
-				continue
-			}
-			settings, err := handler.SenderSettings().GetInstance()
-			if err != nil {
-				return err
-			}
-			sender, ok := settings.(*proxyman.SenderConfig)
-			if !ok {
-				return errors.New("xray outbound has no sender settings")
-			}
-			m := sender.MultiplexSettings
-			if m == nil || !m.Enabled || m.Concurrency < 0 && m.XudpConcurrency <= 0 {
-				continue
-			}
-			wrapped := &managedMuxHandler{Handler: handler, settings: m}
-			if err := manager.RemoveHandler(ctx, tag); err != nil {
-				return err
-			}
-			if err := manager.AddHandler(ctx, wrapped); err != nil {
-				_ = wrapped.Close()
-				return err
-			}
-		}
+func (s *xrayManagedSession) attach(inst *xrayCore.Instance, bypass ...string) error {
+	if err := attachXrayMultiplex(inst, s.tags, bypass); err != nil {
+		return err
 	}
 	s.instance.Store(inst)
 	return nil
-}
-
-type managedMuxHandler struct {
-	*xrayOutbound.Handler
-	settings *proxyman.MultiplexingConfig
-	tcp, udp managedMuxWorkers
-}
-
-func (h *managedMuxHandler) Dispatch(ctx context.Context, link *transport.Link) {
-	obs := session.OutboundsFromContext(ctx)
-	ob := obs[len(obs)-1]
-	dest := ob.Target
-	pool, concurrency := &h.tcp, h.settings.Concurrency
-	if dest.Network == xrayNet.Network_UDP {
-		if dest.Port == 443 && (h.settings.XudpProxyUDP443 == "reject" || h.settings.XudpProxyUDP443 == "skip") || h.settings.XudpConcurrency < 0 {
-			h.Handler.Dispatch(ctx, link)
-			return
-		}
-		if h.settings.XudpConcurrency > 0 {
-			pool, concurrency = &h.udp, h.settings.XudpConcurrency
-		}
-	}
-	if concurrency < 0 {
-		h.Handler.Dispatch(ctx, link)
-		return
-	}
-	if concurrency == 0 {
-		concurrency = 8
-	}
-	if dest.Network == xrayNet.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != dest.Address {
-		link = &transport.Link{
-			Reader: &buf.EndpointOverrideReader{Reader: link.Reader, Dest: dest.Address, OriginalDest: ob.OriginalTarget.Address},
-			Writer: &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: dest.Address, OriginalDest: ob.OriginalTarget.Address},
-		}
-	}
-	node, _ := dialAttribution(ctx)
-	// Match xray's retry when concurrent dispatches fill the same worker.
-	for range 16 {
-		worker, err := pool.pick(node, h.Handler, uint32(concurrency))
-		if err != nil {
-			break
-		}
-		if worker.Dispatch(ctx, link) {
-			worker.dependency.trackLookup(node)
-			return
-		}
-	}
-	session.SubmitOutboundErrorToOriginator(ctx, owntraffic.Unavailable)
-	common.Interrupt(link.Reader)
-	common.Interrupt(link.Writer)
-}
-
-func (h *managedMuxHandler) Close() error {
-	h.tcp.close()
-	h.udp.close()
-	return h.Handler.Close()
-}
-
-type managedMuxWorkers struct {
-	mu      sync.Mutex
-	closed  bool
-	workers []managedMuxWorker
-}
-
-type managedMuxWorker struct {
-	*mux.ClientWorker
-	dependency *muxDialDependency
 }
 
 type muxDialDependency struct {
@@ -266,7 +158,10 @@ type muxResolutionWait struct {
 	aborts     func(*resolvingNode) bool
 }
 
-func (d *muxDialDependency) canCarry(node *resolvingNode) bool {
+func (d *muxDialDependency) tryTrackLookup(node *resolvingNode) bool {
+	for node != nil && node.guard.done.Load() {
+		node = node.parent
+	}
 	if node == nil {
 		return true
 	}
@@ -279,24 +174,18 @@ func (d *muxDialDependency) canCarry(node *resolvingNode) bool {
 			return false
 		}
 	}
-	return true
-}
-
-func (d *muxDialDependency) trackLookup(node *resolvingNode) {
-	if node == nil || node.guard.done.Load() {
-		return
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, wait := range d.waits {
-		if wait.aborts != nil && wait.aborts(node) {
-			return
+	d.lookups = slices.DeleteFunc(d.lookups, func(n *resolvingNode) bool {
+		for ; n != nil; n = n.parent {
+			if !n.guard.done.Load() {
+				return false
+			}
 		}
-	}
-	d.lookups = slices.DeleteFunc(d.lookups, func(n *resolvingNode) bool { return n.guard.done.Load() })
+		return true
+	})
 	if !slices.Contains(d.lookups, node) {
 		d.lookups = append(d.lookups, node)
 	}
+	return true
 }
 
 // A mux stream and the worker's socket can reach each other in either order.
@@ -314,56 +203,6 @@ func (d *muxDialDependency) resolved(wait *muxResolutionWait) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.waits = slices.DeleteFunc(d.waits, func(w *muxResolutionWait) bool { return w == wait })
-}
-
-func (p *managedMuxWorkers) pick(node *resolvingNode, handler *xrayOutbound.Handler, concurrency uint32) (managedMuxWorker, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return managedMuxWorker{}, owntraffic.Stale
-	}
-	p.workers = slices.DeleteFunc(p.workers, func(w managedMuxWorker) bool { return w.Closed() })
-	for idx, worker := range p.workers {
-		if !worker.IsFull() && worker.dependency.canCarry(node) {
-			last := len(p.workers) - 1
-			p.workers[idx], p.workers[last] = p.workers[last], p.workers[idx]
-			return worker, nil
-		}
-	}
-	dependency := &muxDialDependency{}
-	// Xray's factory starts the worker from Background, without its initiating flow.
-	factory := mux.DialingWorkerFactory{
-		Proxy:  muxWorkerProxy{Outbound: handler.GetOutbound(), attribution: muxAttribution{node, dependency}},
-		Dialer: handler, Strategy: mux.ClientStrategy{MaxConcurrency: concurrency, MaxConnection: 128},
-	}
-	client, err := factory.Create()
-	worker := managedMuxWorker{client, dependency}
-	if err == nil {
-		p.workers = append(p.workers, worker)
-	}
-	return worker, err
-}
-
-func (p *managedMuxWorkers) close() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.closed = true
-	for _, worker := range p.workers {
-		_ = worker.Close()
-	}
-	p.workers = nil
-}
-
-type muxWorkerProxy struct {
-	proxy.Outbound
-	attribution muxAttribution
-}
-
-func (p muxWorkerProxy) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	ctx = xraydialer.WithRecursionGuard(ctx, p.attribution)
-	ctx, finish := xraydialer.TrackFlow(ctx)
-	defer finish()
-	return p.Outbound.Process(ctx, link, dialer)
 }
 
 var chainHopID atomic.Uint64

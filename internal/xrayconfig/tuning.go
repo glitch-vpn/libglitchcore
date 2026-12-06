@@ -1,6 +1,8 @@
 package xrayconfig
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 
 	xrayConf "github.com/xtls/xray-core/infra/conf"
@@ -29,35 +31,52 @@ func proxyTagSet(tags []string) map[string]bool {
 	return set
 }
 
-// ApplyMux configures Mux on the proxy outbounds. concurrency is the master
-// switch: 0 leaves mux off entirely (the default), <0 keeps the outbound
-// mux-capable but disables TCP mux, >0 enables TCP mux at that concurrency.
-// xudpConcurrency then tunes XUDP (<0 off, 0 leaves it off, >0 enables it).
-//
-// XTLS Vision and TCP mux are mutually exclusive - the server tears down mux
-// connections that carry TCP requests - so for any Vision-flow outbound TCP
-// mux is force-disabled (Concurrency=-1) even when the caller asked for it,
-// while XUDP is kept.
-func ApplyMux(cfg *xrayConf.Config, proxyTags []string, visionTags map[string]bool, concurrency, xudpConcurrency int) {
+// ApplyMux sets the native VLESS and VMess pools; zero TCP concurrency disables both.
+// Vision keeps only XUDP. The controller handles negative XUDP as a UDP bypass.
+func ApplyMux(cfg *xrayConf.Config, proxyTags []string, visionTags map[string]bool, concurrency, xudpConcurrency int) error {
 	if concurrency == 0 {
-		return
+		return nil
 	}
 	tagSet := proxyTagSet(proxyTags)
 	for i := range cfg.OutboundConfigs {
 		ob := &cfg.OutboundConfigs[i]
-		if !tagSet[ob.Tag] {
+		if !tagSet[ob.Tag] || ob.Protocol != "vless" && ob.Protocol != "vmess" {
 			continue
 		}
-		c := concurrency
-		if visionTags[ob.Tag] && c > 0 {
-			c = -1 // Vision carries TCP; mux over it is server-broken.
+		tcp := max(concurrency, 0)
+		if visionTags[ob.Tag] {
+			tcp = 0
 		}
-		ob.MuxSettings = &xrayConf.MuxConfig{
-			Enabled:         true,
-			Concurrency:     int16(c),
-			XudpConcurrency: int16(xudpConcurrency),
+		udp := max(xudpConcurrency, 0)
+		if tcp == 0 && udp == 0 {
+			continue
 		}
+		if ob.Settings == nil {
+			return errors.New("xray multiplex requires outbound settings")
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(*ob.Settings, &fields); err != nil {
+			return err
+		}
+		if fields == nil {
+			return errors.New("xray multiplex requires outbound settings")
+		}
+		mux, err := json.Marshal(xrayConf.MultiplexConfig{
+			Concurrency:     int16(min(tcp, 32767)),
+			XudpConcurrency: int16(min(udp, 32767)),
+		})
+		if err != nil {
+			return err
+		}
+		fields["multiplex"] = mux
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		settings := json.RawMessage(raw)
+		ob.Settings = &settings
 	}
+	return nil
 }
 
 func ApplyFingerprint(cfg *xrayConf.Config, proxyTags []string, fp string) {

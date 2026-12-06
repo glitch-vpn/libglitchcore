@@ -911,7 +911,9 @@ func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, 8, 0)
+	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, 8, 0); err != nil {
+		t.Fatal(err)
+	}
 	session := owntraffic.NewSession()
 	defer session.Close()
 
@@ -1063,7 +1065,9 @@ func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, 8, 0)
+	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, 8, 0); err != nil {
+		t.Fatal(err)
+	}
 	session := owntraffic.NewSession()
 	defer session.Close()
 
@@ -1245,36 +1249,28 @@ func TestXrayManagedRecursionGuardMatchesLookupFlowAndOutbound(t *testing.T) {
 	}
 }
 
-func TestXrayManagedMuxWorkerDetectsLookupBeforeCacheJoin(t *testing.T) {
+func TestXrayManagedMuxRejectsRecursionInEitherOrder(t *testing.T) {
 	guard := &resolvingGuard{resolution: make(chan struct{})}
 	defer guard.finish()
 	node := &resolvingNode{guard: guard}
 	var dependency muxDialDependency
-	if !dependency.canCarry(node) {
-		t.Fatal("worker without a pending resolution refused the lookup")
-	}
 	cycle := false
 	wait := &muxResolutionWait{resolution: guard.resolution, aborts: func(n *resolvingNode) bool {
 		cycle = n.guard == guard
 		return cycle
 	}}
 	if !dependency.waitOn(wait) || cycle {
-		t.Fatal("a pick without admission blocked a cache join")
+		t.Fatal("a cache join without an admitted lookup was refused")
 	}
-	if dependency.canCarry(node) {
-		t.Fatal("lookup picked the worker waiting for its answer")
-	}
-	dependency.trackLookup(node)
-	if !cycle {
-		t.Fatal("admission after a cache join missed the cycle")
+	if dependency.tryTrackLookup(node) || cycle {
+		t.Fatal("lookup must skip the waiting lane without aborting its own resolution")
 	}
 	dependency.resolved(wait)
-	dependency.trackLookup(node)
-	if dependency.waitOn(wait) {
-		t.Fatal("worker joined a resolution it was already carrying")
+	if !dependency.tryTrackLookup(node) {
+		t.Fatal("lane without a pending resolution refused the lookup")
 	}
-	if !dependency.canCarry(node) {
-		t.Fatal("worker still depended on a completed resolution")
+	if dependency.waitOn(wait) || !cycle {
+		t.Fatal("worker joined a resolution it was already carrying")
 	}
 }
 

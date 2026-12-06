@@ -149,7 +149,9 @@ func testXrayManagedActiveServerSocketAttribution(t *testing.T, concurrency int,
 	if err != nil {
 		t.Fatal(err)
 	}
-	xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, concurrency, 0)
+	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, concurrency, 0); err != nil {
+		t.Fatal(err)
+	}
 	session := owntraffic.NewSession()
 	defer session.Close()
 
