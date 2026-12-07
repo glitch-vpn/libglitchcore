@@ -134,6 +134,35 @@ func TestWireGuardConfig_SeveralPeersNeedAllowedIPs(t *testing.T) {
 	}
 }
 
+func TestWireGuardConfig_KeepaliveSpellings(t *testing.T) {
+	firstPeer, _, _ := strings.Cut(twoPeerINI, "\n\n[Peer]\nPublicKey = "+wgPrivateKey)
+	for _, tt := range []struct {
+		value string
+		want  any
+	}{
+		{"off", nil},
+		{"oFf", nil},
+		{"off # disabled", nil},
+		{"0", nil},
+		{"-0", nil},
+		{"+25", 25},
+		{"0025", 25},
+		{"25 # seconds", 25},
+		{"+25 - 30", 25},
+	} {
+		t.Run(tt.value, func(t *testing.T) {
+			ini := strings.Replace(firstPeer, "PersistentKeepalive = 25", "PersistentKeepalive = "+tt.value, 1)
+			proxy, err := ProxyMapFromLink(ini)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := proxy["persistent-keepalive"]; got != tt.want {
+				t.Errorf("persistent-keepalive = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // Each AmneziaWG key a raw config or an awg:// link carries reaches mihomo
 // the same way through a wg:// link.
 func TestWireGuardLinks_CarryEveryAmneziaWGKey(t *testing.T) {

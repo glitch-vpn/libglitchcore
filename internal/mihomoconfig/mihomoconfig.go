@@ -1661,17 +1661,20 @@ func readWireGuardPeer(peer map[string]string, several bool) (wireguardPeer, err
 			}
 		}
 	}
-	if raw := strings.TrimSpace(peer["persistentkeepalive"]); raw != "" {
-		low, high, ranged := strings.Cut(raw, "-")
-		low = strings.TrimSpace(low)
-		raw = low
-		if ranged {
-			raw += "-" + strings.TrimSpace(high)
+	raw, _, _ := strings.Cut(peer["persistentkeepalive"], "#")
+	if raw = strings.TrimSpace(raw); raw != "" && !strings.EqualFold(raw, "off") {
+		w.keepalive, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			low, high, ranged := strings.Cut(raw, "-")
+			low = strings.TrimPrefix(strings.TrimSpace(low), "+")
+			if !ranged || awgconfig.CheckRange(low+"-"+strings.TrimSpace(high)) != nil {
+				return w, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard persistent keepalive.")
+			}
+			w.keepalive, _ = strconv.ParseInt(low, 10, 64)
 		}
-		if err := awgconfig.CheckRange(raw); err != nil {
+		if w.keepalive < 0 || w.keepalive > math.MaxUint32 {
 			return w, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard persistent keepalive.")
 		}
-		w.keepalive, _ = strconv.ParseInt(low, 10, 64)
 	}
 	return w, nil
 }

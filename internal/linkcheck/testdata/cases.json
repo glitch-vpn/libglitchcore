@@ -964,6 +964,11 @@
     "mihomoCode": "invalid"
   },
   {
+    "name": "wireguard-ini-keepalive-off",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = Off\n",
+    "mihomoCarried": true
+  },
+  {
     "name": "wireguard-ini-keepalive-out-of-range",
     "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = 65536\n",
     "mihomoCode": "invalid"
