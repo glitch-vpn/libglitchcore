@@ -518,3 +518,24 @@ func TestNamedTargets_LaterHopSocketOptionsDoNotResolveLocally(t *testing.T) {
 		t.Errorf("hop sockopt = %+v", got)
 	}
 }
+
+func TestNamedTargets_XHTTPDownloadKeyCaseKeepsPreviousHop(t *testing.T) {
+	resolveAs(t, map[string]string{"one.example": "192.0.2.11"})
+	for _, key := range []string{"downloadSettings", "DownloadSettings"} {
+		t.Run(key, func(t *testing.T) {
+			extra := strings.Replace(downloadExtra, "downloadSettings", key, 1)
+			res, err := BuildConfig([]string{poolLink}, BalancerOptions{}, chainProfile(linkOne, xhttpLink(extra)), "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			built, err := res.Config.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			xhttp := builtXHTTP(t, built, "rc-c1-1")
+			if got := xhttp.GetDownloadSettings().GetSocketSettings().GetDialerProxy(); got != "rc-c1-0" {
+				t.Fatalf("built download leg uses %q, want rc-c1-0", got)
+			}
+		})
+	}
+}

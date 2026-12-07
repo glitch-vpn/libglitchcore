@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
@@ -31,6 +32,32 @@ func buildLink(t *testing.T, link string) *BuildResult {
 		t.Fatalf("xray rejects the config: %v", err)
 	}
 	return res
+}
+
+func builtXHTTP(t *testing.T, cfg *xrayCore.Config, tag string) *splithttp.Config {
+	t.Helper()
+	for _, ob := range cfg.Outbound {
+		if ob.Tag != tag {
+			continue
+		}
+		sender, err := ob.SenderSettings.GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := sender.(interface{ GetStreamSettings() *internet.StreamConfig }).GetStreamSettings()
+		for _, transport := range stream.GetTransportSettings() {
+			settings, err := transport.Settings.GetInstance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if xhttp, ok := settings.(*splithttp.Config); ok {
+				return xhttp
+			}
+		}
+		break
+	}
+	t.Fatalf("no XHTTP settings for %q", tag)
+	return nil
 }
 
 func TestStream_SkipVerificationIsRefusedNamingPCS(t *testing.T) {
@@ -188,24 +215,7 @@ func TestStream_XHTTPExtraDecodedOnceAndPreservesAllFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("xray Build: %v", err)
 	}
-	var sc *internet.StreamConfig
-	for _, ob := range built.Outbound {
-		if ob.Tag == OutboundTag {
-			sender, err := ob.SenderSettings.GetInstance()
-			if err != nil {
-				t.Fatal(err)
-			}
-			sc = sender.(interface{ GetStreamSettings() *internet.StreamConfig }).GetStreamSettings()
-		}
-	}
-	if sc == nil || len(sc.TransportSettings) == 0 {
-		t.Fatal("built outbound has no transport settings")
-	}
-	rawCfg, err := sc.TransportSettings[0].Settings.GetInstance()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := rawCfg.(*splithttp.Config)
+	cfg := builtXHTTP(t, built, OutboundTag)
 	if cfg.Headers["X-Plus"] != "a+b=c" || cfg.Headers["X-Pct"] != "50%off 100%25" || cfg.Headers["X-Note"] != "привет-世界" {
 		t.Fatalf("headers = %#v", cfg.Headers)
 	}
