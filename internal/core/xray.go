@@ -372,9 +372,6 @@ func waitSocksReady(endpoint string) bool {
 	return false
 }
 
-// newXrayInstance builds the session's instance. The user's flows are counted at
-// its dispatcher against exitTags, the main exit's outbounds, for the liveness
-// loop.
 func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*xrayCore.Instance, error) {
 	sockets, err := xraydialer.BindSessionSockets(cfg, res)
 	if err != nil {
@@ -389,6 +386,9 @@ func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.Bu
 	return inst, nil
 }
 
+// newXrayInstance builds the session's instance. The user's flows are counted at
+// its dispatcher against exitTags, the main exit's outbounds, for the liveness
+// loop.
 func (x *CoreController) newXrayInstance(cfg *xrayCore.Config, exitTags []string) (*xrayCore.Instance, error) {
 	counter := newXrayUserTraffic(exitTags)
 	if !countUserTraffic(cfg) {
