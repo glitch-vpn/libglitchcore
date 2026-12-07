@@ -26,10 +26,15 @@ func newCheckInstance() (*xrayCore.Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	logType := string((&xrayAppLog.Config{}).ProtoReflect().Descriptor().FullName())
-	cfg.App = slices.DeleteFunc(cfg.App, func(app *serial.TypedMessage) bool { return app.Type == logType })
+	StripLogApp(cfg)
 	defer internet.InitSystemDialer(nil, nil)
 	return xrayCore.New(cfg)
+}
+
+// StripLogApp prevents a standalone instance from replacing the session's log handler.
+func StripLogApp(cfg *xrayCore.Config) {
+	logType := string((&xrayAppLog.Config{}).ProtoReflect().Descriptor().FullName())
+	cfg.App = slices.DeleteFunc(cfg.App, func(app *serial.TypedMessage) bool { return app.Type == logType })
 }
 
 func CheckOutbound(ob *xrayCore.OutboundHandlerConfig) (err error) {

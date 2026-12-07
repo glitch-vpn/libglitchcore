@@ -7,16 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"slices"
 	"strings"
-
-	xrayAppLog "github.com/xtls/xray-core/app/log"
-	"github.com/xtls/xray-core/common/serial"
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 )
 
 func init() {
@@ -102,15 +99,11 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 }
 
 func openXrayConfig(res *xrayconfig.BuildResult) (dialFunc, func(), error) {
-	built, err := res.Config.Build()
+	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, "")
 	if err != nil {
 		return nil, nil, fmt.Errorf("build core config: %w", err)
 	}
-	// An instance registers its log app's handler with xray's log package and
-	// leaves it there after it closes, which would take the running session's
-	// lines with it.
-	logApp := string((&xrayAppLog.Config{}).ProtoReflect().Descriptor().FullName())
-	built.App = slices.DeleteFunc(built.App, func(app *serial.TypedMessage) bool { return app.Type == logApp })
+	instance.StripLogApp(built)
 	inst, err := xraydialer.NewProbe(built)
 	if err != nil {
 		return nil, nil, fmt.Errorf("new instance: %w", err)
