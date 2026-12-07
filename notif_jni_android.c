@@ -1,5 +1,6 @@
 // Android-only (compiled solely for GOOS=android via the _android.c filename
-// suffix). JNI wrapper for the notification stats read.
+// suffix). JNI wrappers for the notification stats read (nativeEngineTraffic)
+// and the connection reset (nativeEngineResetConnections).
 //
 // This lives in a .c file rather than a Go cgo preamble so that <jni.h> never
 // reaches the cgo-generated C header (libglitchcore.h): a //export function's
