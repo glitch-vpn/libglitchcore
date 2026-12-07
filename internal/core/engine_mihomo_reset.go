@@ -26,7 +26,7 @@ func mihomoProxy(name string) (C.Proxy, bool) {
 	return proxy, ok
 }
 
-func (x *CoreController) resetMihomoConnections(mark int64, servers []string, parse func() (*mihomoCfg.Config, error), apply func(*mihomoCfg.Config, bool)) {
+func (x *CoreController) resetMihomoConnections(mark int64, parse func() (*mihomoCfg.Config, error), apply func(*mihomoCfg.Config, bool)) {
 	mihomoConfigMu.Lock()
 	defer mihomoConfigMu.Unlock()
 	if x.sessionGen.Load() != mark || !x.mihomoSession.runsSession(mark) {
@@ -42,7 +42,7 @@ func (x *CoreController) resetMihomoConnections(mark int64, servers []string, pa
 	// applied settings, including the fd already owned by the listener.
 	cfg.General.Tun = listener.LastTunConf
 	closeMihomoProxies()
-	closeMihomoConnections(servers)
+	closeMihomoConnections(false)
 	resolvers := []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
 	for i, old := range resolvers {
 		if old != nil && !slices.Contains(resolvers[:i], old) {
@@ -63,15 +63,29 @@ func closeMihomoProxies() {
 	}
 }
 
-// servers nil closes every tracked flow. A name list closes a flow only when
-// its outbound, chain[0] as in mihomoRejected, is one of the session's servers.
-func closeMihomoConnections(servers []string) {
+// all closes every tracked flow. A reset closes a flow whose leaf, chain[0],
+// dials a server and leaves mihomo's own adapters open.
+func closeMihomoConnections(all bool) {
+	var proxies map[string]C.Proxy
+	if !all {
+		proxies = mihomoTunnel.Proxies()
+	}
 	statistic.DefaultManager.Range(func(t statistic.Tracker) bool {
-		chain := t.Info().Chain
-		if servers != nil && (len(chain) == 0 || !slices.Contains(servers, chain[0])) {
+		if !all && !mihomoServerFlow(proxies, t.Info().Chain) {
 			return true
 		}
 		_ = t.Close()
 		return true
 	})
+}
+
+func mihomoServerFlow(proxies map[string]C.Proxy, chain C.Chain) bool {
+	if len(chain) == 0 {
+		return false
+	}
+	proxy, ok := proxies[chain[0]]
+	if !ok {
+		return true
+	}
+	return mihomoLeafClass(proxy.Type()) == mihomoLeafServer
 }

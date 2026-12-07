@@ -468,7 +468,7 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		timings: o.liveness,
 		traffic: x.mihomoLivenessTraffic,
 		probe:   tunnelProber(x.mihomoProbeDial(links, inbound, mark), o.probeURL),
-		reset:   func() { x.resetMihomoConnections(mark, exitNames, parse, apply) },
+		reset:   func() { x.resetMihomoConnections(mark, parse, apply) },
 	})
 	log.Println("[mihomo] started")
 	return nil
@@ -571,7 +571,7 @@ func mihomoTeardown() {
 	}
 	// mihomo's tunnel outlives the session and keeps each flow until its own
 	// timeout; a stopped session ends the flows it opened.
-	closeMihomoConnections(nil)
+	closeMihomoConnections(true)
 	stopMihomoLogBridge()
 	stopMihomoConnInspector()
 }

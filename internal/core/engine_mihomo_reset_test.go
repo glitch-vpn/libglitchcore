@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
@@ -41,7 +43,7 @@ func TestMihomoResetUsesAppliedTunSettings(t *testing.T) {
 	mark := x.sessionGen.Load()
 	x.mihomoSession.up(mark)
 	applied := false
-	x.resetMihomoConnections(mark, nil, parse, func(cfg *mihomoCfg.Config, force bool) {
+	x.resetMihomoConnections(mark, parse, func(cfg *mihomoCfg.Config, force bool) {
 		applied = true
 		if force || !want.Equal(cfg.General.Tun) {
 			t.Errorf("reload force = %v, TUN settings = %+v, want %+v", force, cfg.General.Tun, want)
@@ -54,22 +56,38 @@ func TestMihomoResetUsesAppliedTunSettings(t *testing.T) {
 	}
 }
 
-// A direct flow stays up across a reset. A flow whose chain ends at a session
-// server is closed. The group is named after the outbound, so the end that is
-// read is the outbound.
+// A direct flow and a reject stay up across a reset. A flow whose leaf dials a
+// server is closed: a pool member, a routing-tier server, a group's member and
+// a chain hop. The leaf is chain[0].
 func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	mihomoTestHome(t)
 	t.Cleanup(mihomoTeardown)
 	mihomoTunnel.OnRunning()
+	prevProxies, prevProviders := mihomoTunnel.Proxies(), mihomoTunnel.Providers()
+	mihomoTunnel.UpdateProxies(map[string]C.Proxy{
+		"DIRECT":  adapter.NewProxy(outbound.NewDirect()),
+		"REJECT":  adapter.NewProxy(outbound.NewReject()),
+		"proxy-0": adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "proxy-0", Type: C.Vless})),
+		"rt-a":    adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "rt-a", Type: C.Vless})),
+		"rg-b-0":  adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "rg-b-0", Type: C.Trojan})),
+		"rc-c-1":  adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "rc-c-1", Type: C.Shadowsocks})),
+	}, nil)
+	t.Cleanup(func() { mihomoTunnel.UpdateProxies(prevProxies, prevProviders) })
 
 	direct := &flowTracker{id: "direct-flow", chain: C.Chain{"DIRECT", "glitch"}}
+	reject := &flowTracker{id: "reject-flow", chain: C.Chain{"REJECT"}}
 	server := &flowTracker{id: "server-flow", chain: C.Chain{"proxy-0", "glitch"}}
-	statistic.DefaultManager.Join(direct)
-	statistic.DefaultManager.Join(server)
+	tier := &flowTracker{id: "tier-server", chain: C.Chain{"rt-a", "glitch"}}
+	member := &flowTracker{id: "group-member", chain: C.Chain{"rg-b-0", "rb-b", "glitch"}}
+	hop := &flowTracker{id: "chain-hop", chain: C.Chain{"rc-c-1", "rc-c-0"}}
+	for _, flow := range []*flowTracker{direct, reject, server, tier, member, hop} {
+		statistic.DefaultManager.Join(flow)
+	}
 	t.Cleanup(func() {
-		_ = direct.Close()
-		_ = server.Close()
+		for _, flow := range []*flowTracker{direct, reject, server, tier, member, hop} {
+			_ = flow.Close()
+		}
 	})
 
 	parse := func() (*mihomoCfg.Config, error) {
@@ -81,7 +99,7 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	var x CoreController
 	mark := x.sessionGen.Load()
 	x.mihomoSession.up(mark)
-	x.resetMihomoConnections(mark, []string{"proxy-0"}, parse, func(cfg *mihomoCfg.Config, force bool) {
+	x.resetMihomoConnections(mark, parse, func(cfg *mihomoCfg.Config, force bool) {
 		if mihomoTunnel.Status() != mihomoTunnel.Suspend {
 			t.Errorf("tunnel status %s during the swap", mihomoTunnel.Status())
 		}
@@ -90,8 +108,13 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	if direct.closed.Load() {
 		t.Fatal("direct flow closed by reset")
 	}
-	if !server.closed.Load() {
-		t.Fatal("server flow survived the reset")
+	if reject.closed.Load() {
+		t.Fatal("reject flow closed by reset")
+	}
+	for _, flow := range []*flowTracker{server, tier, member, hop} {
+		if !flow.closed.Load() {
+			t.Fatalf("%s survived the reset", flow.id)
+		}
 	}
 }
 
@@ -104,7 +127,7 @@ func TestMihomoResetParseErrorDoesNotSuspend(t *testing.T) {
 	x.mihomoSession.up(mark)
 	parsed := false
 	applied := false
-	x.resetMihomoConnections(mark, []string{"proxy-0"}, func() (*mihomoCfg.Config, error) {
+	x.resetMihomoConnections(mark, func() (*mihomoCfg.Config, error) {
 		parsed = true
 		if mihomoTunnel.Status() != mihomoTunnel.Running {
 			t.Errorf("tunnel status %s while parsing", mihomoTunnel.Status())

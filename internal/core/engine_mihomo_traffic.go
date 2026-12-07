@@ -79,6 +79,29 @@ func (t *mihomoTraffic) carriedByExit() (rx, tx uint64) {
 	return t.exitDown, t.exitUp
 }
 
+type mihomoLeaf int
+
+const (
+	mihomoLeafDirect mihomoLeaf = iota
+	mihomoLeafLocal
+	mihomoLeafGroup
+	mihomoLeafServer
+)
+
+// The off-exit count and the reset share this split: only a server leaf is closed.
+func mihomoLeafClass(tp C.AdapterType) mihomoLeaf {
+	switch tp {
+	case C.Direct:
+		return mihomoLeafDirect
+	case C.Reject, C.RejectDrop, C.Pass, C.Compatible, C.Dns:
+		return mihomoLeafLocal
+	case C.Relay, C.Selector, C.Fallback, C.URLTest, C.LoadBalance:
+		return mihomoLeafGroup
+	default:
+		return mihomoLeafServer
+	}
+}
+
 // The adapter is swapped inside the parsed proxy rather than the proxy
 // replaced, so every group and the GLOBAL selector, built from that same
 // proxy, reach the counted one too. A group is left as it is: its bytes are its
@@ -89,10 +112,10 @@ func countMihomoOffExit(cfg *mihomoCfg.Config, t *mihomoTraffic, exitNames []str
 		if !ok || slices.Contains(exitNames, name) {
 			continue
 		}
-		switch leaf.Type() {
-		case C.Relay, C.Selector, C.Fallback, C.URLTest, C.LoadBalance:
+		switch mihomoLeafClass(leaf.Type()) {
+		case mihomoLeafGroup:
 			continue
-		case C.Direct:
+		case mihomoLeafDirect:
 			leaf.ProxyAdapter = &countingAdapter{ProxyAdapter: leaf.ProxyAdapter, up: &t.directUp, down: &t.directDown}
 		default:
 			leaf.ProxyAdapter = &countingAdapter{ProxyAdapter: leaf.ProxyAdapter, up: &t.offExitUp, down: &t.offExitDown}
