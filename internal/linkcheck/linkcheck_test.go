@@ -17,6 +17,8 @@ type linkCase struct {
 	Fingerprint   string
 	XrayCarried   *bool
 	MihomoCarried *bool
+	XrayCode      string
+	MihomoCode    string
 }
 
 func cases(t testing.TB) []linkCase {
@@ -53,9 +55,9 @@ func testStartParity(t *testing.T, engine string, build func(string, string) err
 	}
 	for i, c := range inputs {
 		t.Run(c.Name, func(t *testing.T) {
-			got, pinned := results[i].Xray, c.XrayCarried
+			got, pinned, code := results[i].Xray, c.XrayCarried, c.XrayCode
 			if engine == "mihomo" {
-				got, pinned = results[i].Mihomo, c.MihomoCarried
+				got, pinned, code = results[i].Mihomo, c.MihomoCarried, c.MihomoCode
 			}
 			want := linkverdict.From(false, build(c.Link, c.Fingerprint))
 			if got.Carried != want.Carried || got.Code != want.Code {
@@ -63,6 +65,9 @@ func testStartParity(t *testing.T, engine string, build func(string, string) err
 			}
 			if pinned != nil && got.Carried != *pinned {
 				t.Errorf("check = %+v, fixture expects carried = %t", got, *pinned)
+			}
+			if code != "" && got.Code != code {
+				t.Errorf("check = %+v, fixture expects code %q", got, code)
 			}
 			assertVerdict(t, got)
 		})

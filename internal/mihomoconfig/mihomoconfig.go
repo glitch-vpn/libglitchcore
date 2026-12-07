@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -1081,10 +1082,14 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	}
 	q := sharelink.ParseQuery(u.RawQuery)
 	network := strings.ToLower(strings.TrimSpace(q.Get("type")))
-	if network == "" {
+	switch network {
+	case "":
 		network = "tcp"
-	} else if network == "splithttp" {
+	case "splithttp":
 		network = "xhttp"
+	case "tcp", "raw", "ws", "httpupgrade", "http", "h2", "grpc", "xhttp":
+	default:
+		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported VLESS transport.")
 	}
 
 	p := map[string]any{
@@ -1485,6 +1490,9 @@ func wireguardProxy(link, name string) (map[string]any, error) {
 	if iface["privatekey"] == "" {
 		return nil, linkverdict.New(linkverdict.Malformed, "Missing WireGuard private key.")
 	}
+	if _, ok := decodeWireGuardKey(iface["privatekey"]); !ok {
+		return nil, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard private key.")
+	}
 	wgPeers := make([]wireguardPeer, len(peers))
 	for i, peer := range peers {
 		wgPeers[i], err = readWireGuardPeer(peer, len(peers) > 1)
@@ -1497,9 +1505,14 @@ func wireguardProxy(link, name string) (map[string]any, error) {
 	}
 	seenKeys := map[string]bool{}
 	for i, peer := range wgPeers {
-		id := peer.publicKey
-		if key, err := awgconfig.KeyBytes(id); err == nil {
-			id = string(key)
+		id, ok := decodeWireGuardKey(peer.publicKey)
+		if !ok {
+			return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard peer public key."))
+		}
+		if peer.presharedKey != "" {
+			if _, ok := decodeWireGuardKey(peer.presharedKey); !ok {
+				return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard peer pre-shared key."))
+			}
 		}
 		if seenKeys[id] {
 			return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "Repeated WireGuard peer public key."))
@@ -1561,15 +1574,26 @@ func wireguardProxy(link, name string) (map[string]any, error) {
 	// mihomo takes one keepalive for the whole outbound, and one interval of an
 	// AWG 3.x range; it gets the shortest across the peers and the range, which
 	// keeps every NAT mapping alive as well as any value they hold.
+	var keepalive int64
 	for _, peer := range wgPeers {
-		if peer.keepalive > 0 && (p["persistent-keepalive"] == nil || peer.keepalive < p["persistent-keepalive"].(int)) {
-			p["persistent-keepalive"] = peer.keepalive
+		if peer.keepalive > 0 && (keepalive == 0 || peer.keepalive < keepalive) {
+			keepalive = peer.keepalive
 		}
 	}
 
 	awgOpt, err := amneziaOption(iface)
 	if err != nil {
 		return nil, linkverdict.Wrap(linkverdict.Invalid, "Invalid AmneziaWG options.", err)
+	}
+	maxKeepalive := int64(math.MaxUint16)
+	if awgOpt["version"] == 3 {
+		maxKeepalive = min(int64(math.MaxUint32), int64(math.MaxInt))
+	}
+	if keepalive > maxKeepalive {
+		return nil, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard persistent keepalive.")
+	}
+	if keepalive > 0 {
+		p["persistent-keepalive"] = int(keepalive)
 	}
 	if len(awgOpt) > 0 {
 		p["amnezia-wg-option"] = awgOpt
@@ -1578,10 +1602,17 @@ func wireguardProxy(link, name string) (map[string]any, error) {
 	return p, nil
 }
 
+// Mihomo decodes base64 at build time but the device enforces key size at dial.
+func decodeWireGuardKey(raw string) (string, bool) {
+	key, err := base64.StdEncoding.DecodeString(raw)
+	return string(key), err == nil && len(key) == 32
+}
+
 // wireguardPeer is one [Peer] as mihomo's wireguard outbound takes it.
 type wireguardPeer struct {
 	host, publicKey, presharedKey string
-	port, keepalive               int
+	port                          int
+	keepalive                     int64
 	reserved                      []int
 	allowedIPs                    []string
 }
@@ -1622,9 +1653,25 @@ func readWireGuardPeer(peer map[string]string, several bool) (wireguardPeer, err
 		}
 		w.allowedIPs = []string{"0.0.0.0/0", "::/0"}
 	}
-	keepalive, _, _ := strings.Cut(peer["persistentkeepalive"], "-")
-	if ka, err := strconv.Atoi(strings.TrimSpace(keepalive)); err == nil && ka > 0 {
-		w.keepalive = ka
+	// Mihomo derives the single peer's routes from the local address families.
+	if several {
+		for _, prefix := range w.allowedIPs {
+			if _, err := netip.ParsePrefix(strings.TrimPrefix(prefix, "-")); err != nil {
+				return w, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard peer AllowedIPs.")
+			}
+		}
+	}
+	if raw := strings.TrimSpace(peer["persistentkeepalive"]); raw != "" {
+		low, high, ranged := strings.Cut(raw, "-")
+		low = strings.TrimSpace(low)
+		raw = low
+		if ranged {
+			raw += "-" + strings.TrimSpace(high)
+		}
+		if err := awgconfig.CheckRange(raw); err != nil {
+			return w, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard persistent keepalive.")
+		}
+		w.keepalive, _ = strconv.ParseInt(low, 10, 64)
 	}
 	return w, nil
 }

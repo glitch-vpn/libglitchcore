@@ -101,15 +101,21 @@
   },
   {
     "name": "b0666-026",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%7D%7D"
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%7D%7D",
+    "xrayCarried": true,
+    "mihomoCarried": true
   },
   {
     "name": "b0666-027",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22network%22%3A%22xhttp%22%2C%22port%22%3A443%7D%7D"
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22network%22%3A%22xhttp%22%2C%22port%22%3A443%7D%7D",
+    "xrayCode": "invalid",
+    "mihomoCode": "invalid"
   },
   {
     "name": "b0666-028",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22Address%22%3Anull%7D%7D"
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22Address%22%3Anull%7D%7D",
+    "xrayCode": "invalid",
+    "mihomoCode": "invalid"
   },
   {
     "name": "b0666-029",
@@ -437,7 +443,9 @@
   },
   {
     "name": "vless-unknown-transport",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=unsupported-fixture&security=tls"
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=unsupported-fixture&security=tls",
+    "xrayCode": "unsupported",
+    "mihomoCode": "unsupported"
   },
   {
     "name": "vless-unknown-security",
@@ -901,8 +909,14 @@
     "mihomoCarried": false
   },
   {
+    "name": "wireguard-address-prefix-invalid",
+    "link": "wireguard://AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=@vpn.example.org:51820?publickey=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0%2BP0A%3D&address=192.0.2.20%2F33",
+    "mihomoCode": "malformed"
+  },
+  {
     "name": "wireguard-address-invalid",
-    "link": "wireguard://AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=@vpn.example.org:51820?publickey=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0%2BP0A%3D&address=192.0.2.20%2F33"
+    "link": "wireguard://AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=@vpn.example.org:51820?publickey=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0%2BP0A%3D&address=not-an-ip",
+    "mihomoCarried": false
   },
   {
     "name": "wireguard-address-missing",
@@ -923,5 +937,50 @@
     "name": "wireguard-ini-invalid-preshared-key",
     "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nPresharedKey = not-a-key\nEndpoint = 192.0.2.10:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nReserved = 1,2,3\n",
     "mihomoCarried": false
+  },
+  {
+    "name": "wireguard-ini-short-private-key",
+    "link": "[Interface]\nPrivateKey = AA==\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\n",
+    "mihomoCode": "invalid"
+  },
+  {
+    "name": "wireguard-ini-short-public-key",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = AA==\nEndpoint = 192.0.2.10:51820\n",
+    "mihomoCode": "invalid"
+  },
+  {
+    "name": "wireguard-ini-short-preshared-key",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nPresharedKey = AA==\nEndpoint = 192.0.2.10:51820\n",
+    "mihomoCode": "invalid"
+  },
+  {
+    "name": "wireguard-ini-single-peer-allowed-ips-unused",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nAllowedIPs = 0.0.0.0/0, ::/129\n",
+    "mihomoCarried": true
+  },
+  {
+    "name": "wireguard-ini-invalid-multi-peer-allowed-ips",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nAllowedIPs = ::/129\n\n[Peer]\nPublicKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nEndpoint = 192.0.2.11:51820\nAllowedIPs = 0.0.0.0/0\n",
+    "mihomoCode": "invalid"
+  },
+  {
+    "name": "wireguard-ini-keepalive-out-of-range",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = 65536\n",
+    "mihomoCode": "invalid"
+  },
+  {
+    "name": "wireguard-ini-keepalive-reversed-range",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = 30-22\n",
+    "mihomoCode": "invalid"
+  },
+  {
+    "name": "awg3-ini-keepalive-above-legacy-range",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\nRandomTrailers = true\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = 65536\n",
+    "mihomoCarried": true
+  },
+  {
+    "name": "awg3-ini-keepalive-out-of-range",
+    "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\nRandomTrailers = true\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = 4294967296\n",
+    "mihomoCode": "invalid"
   }
 ]
