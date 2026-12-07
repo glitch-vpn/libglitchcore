@@ -1,0 +1,193 @@
+//go:build !no_xray
+
+package xraydialer
+
+import (
+	"context"
+	"net"
+	"runtime"
+	"slices"
+	"strconv"
+	"sync"
+	"weak"
+
+	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	"github.com/xtls/xray-core/app/proxyman"
+	xrayNet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/serial"
+	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/splithttp"
+	"google.golang.org/protobuf/proto"
+)
+
+const sessionSocketPrefix = "glitch-server-socket:"
+
+var sessionSocketDials sync.Map
+
+type sessionSocketDial struct {
+	session       *SessionSockets
+	interfaceName string
+	hasOptions    bool
+}
+
+type SessionSockets struct {
+	mu          sync.Mutex
+	dials       context.Context
+	cancelDials context.CancelFunc
+	next        uint64
+	conns       map[uint64]func()
+	markers     []string
+	managed     []*managedSocket
+}
+
+func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*SessionSockets, error) {
+	s := &SessionSockets{conns: make(map[uint64]func())}
+	s.dials, s.cancelDials = context.WithCancel(context.Background())
+	for _, ob := range cfg.Outbound {
+		if _, managed := res.ServerDials[ob.Tag]; !managed && !slices.Contains(res.TrafficTags, ob.Tag) {
+			continue
+		}
+		msg, err := ob.SenderSettings.GetInstance()
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		sender := msg.(*proxyman.SenderConfig)
+		if sender.StreamSettings == nil {
+			sender.StreamSettings = &internet.StreamConfig{}
+		}
+		if err := s.markStream(sender.StreamSettings); err != nil {
+			s.Close()
+			return nil, err
+		}
+		ob.SenderSettings = serial.ToTypedMessage(sender)
+	}
+	return s, nil
+}
+
+func (s *SessionSockets) markStream(stream *internet.StreamConfig) error {
+	opts := stream.SocketSettings
+	if entry, ok := managedSockets.Load(opts.GetInterface()); ok {
+		s.managed = append(s.managed, entry.(*managedSocket))
+	} else {
+		// A stream's options also reach transport redials with detached contexts.
+		marker := sessionSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
+		sessionSocketDials.Store(marker, sessionSocketDial{s, opts.GetInterface(), opts != nil})
+		s.markers = append(s.markers, marker)
+		if opts == nil {
+			opts = &internet.SocketConfig{}
+			stream.SocketSettings = opts
+		}
+		opts.Interface = marker
+	}
+	for _, transport := range stream.TransportSettings {
+		if transport.ProtocolName != "splithttp" {
+			continue
+		}
+		msg, err := transport.Settings.GetInstance()
+		if err != nil {
+			return err
+		}
+		settings := msg.(*splithttp.Config)
+		if settings.DownloadSettings != nil {
+			if err := s.markStream(settings.DownloadSettings); err != nil {
+				return err
+			}
+			transport.Settings = serial.ToTypedMessage(settings)
+		}
+	}
+	return nil
+}
+
+func (s *SessionSockets) Reset() {
+	s.closeSockets(false)
+	for _, managed := range s.managed {
+		managed.reset()
+	}
+}
+
+func (s *SessionSockets) Close() {
+	for _, marker := range s.markers {
+		sessionSocketDials.Delete(marker)
+	}
+	s.closeSockets(true)
+}
+
+func (s *SessionSockets) closeSockets(final bool) {
+	s.mu.Lock()
+	if s.conns == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.cancelDials()
+	conns := s.conns
+	s.conns = nil
+	if !final {
+		s.conns = make(map[uint64]func())
+		s.dials, s.cancelDials = context.WithCancel(context.Background())
+	}
+	s.mu.Unlock()
+	for _, closeSocket := range conns {
+		closeSocket()
+	}
+}
+
+func (d *managedSystemDialer) dialSession(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	entry, ok := sessionSocketDials.Load(opts.Interface)
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	marked := entry.(sessionSocketDial)
+	if marked.hasOptions {
+		opts = proto.CloneOf(opts)
+		opts.Interface = marked.interfaceName
+	} else {
+		opts = nil
+	}
+	s := marked.session
+	s.mu.Lock()
+	dials := s.dials
+	s.mu.Unlock()
+	dial, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(dials, cancel)
+	conn, err := d.DefaultSystemDialer.Dial(dial, src, dst, opts)
+	stop()
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if dials.Err() != nil {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
+	switch c := conn.(type) {
+	case *net.TCPConn:
+		rememberSocket(s, c, (*net.TCPConn).Close)
+	case *xrayNet.PacketConnWrapper:
+		if udp, ok := c.PacketConn.(*net.UDPConn); ok {
+			rememberSocket(s, udp, (*net.UDPConn).Close)
+		}
+	}
+	s.mu.Unlock()
+	return conn, nil
+}
+
+// Track the socket itself so QUIC and Vision retain its native interfaces.
+func rememberSocket[T any](s *SessionSockets, socket *T, closeSocket func(*T) error) {
+	ref := weak.Make(socket)
+	s.next++
+	key := s.next
+	s.conns[key] = func() {
+		if socket := ref.Value(); socket != nil {
+			_ = closeSocket(socket)
+		}
+	}
+	runtime.AddCleanup(socket, func(key uint64) {
+		s.mu.Lock()
+		delete(s.conns, key)
+		s.mu.Unlock()
+	}, key)
+}

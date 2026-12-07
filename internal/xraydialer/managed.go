@@ -59,6 +59,9 @@ func EnableManagedSockets() {
 type managedSystemDialer struct{ internet.DefaultSystemDialer }
 
 func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	if strings.HasPrefix(opts.GetInterface(), sessionSocketPrefix) {
+		return d.dialSession(ctx, src, dst, opts)
+	}
 	if opts == nil || !strings.HasPrefix(opts.Interface, managedSocketPrefix) {
 		return d.DefaultSystemDialer.Dial(ctx, src, dst, opts)
 	}
@@ -94,6 +97,7 @@ func registerManagedSocket(dial owntraffic.Dial, policy socketPolicy) (string, f
 		cancel: cancel,
 		conns:  make(map[weak.Pointer[socketConn]]func() error),
 	}
+	socket.dials, socket.cancelDials = context.WithCancel(ctx)
 	managedSockets.Store(key, socket)
 	return key, func() {
 		managedSockets.Delete(key)
@@ -102,12 +106,14 @@ func registerManagedSocket(dial owntraffic.Dial, policy socketPolicy) (string, f
 }
 
 type managedSocket struct {
-	dial   owntraffic.Dial
-	policy socketPolicy
-	ctx    context.Context
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	conns  map[weak.Pointer[socketConn]]func() error
+	dial        owntraffic.Dial
+	policy      socketPolicy
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	dials       context.Context
+	cancelDials context.CancelFunc
+	conns       map[weak.Pointer[socketConn]]func() error
 }
 
 func flowTrackerFor(ctx context.Context) *managedError {
@@ -143,6 +149,9 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 	if s.ctx.Err() != nil {
 		return nil, owntraffic.Stale
 	}
+	s.mu.Lock()
+	dials := s.dials
+	s.mu.Unlock()
 	var setupDeadline time.Time
 	if network == "tcp" && s.policy.tcpSetup || network == "udp" && s.policy.quicIdle > 0 {
 		setupDeadline = time.Now().Add(managedstate.SocketSetupBudget)
@@ -159,7 +168,7 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 	}
 	dialCtx := &managedDialContext{Context: ctx}
 	dialCtx.caller.Store(&caller)
-	stop := context.AfterFunc(s.ctx, cancel)
+	stop := context.AfterFunc(dials, cancel)
 	stopCaller := context.AfterFunc(caller, cancel)
 	raw, err := s.dial(dialCtx, network, addr)
 	dialCtx.caller.Store(nil)
@@ -167,7 +176,7 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 	stopCaller()
 
 	s.mu.Lock()
-	if err != nil || raw == nil || s.ctx.Err() != nil || caller.Err() != nil {
+	if err != nil || raw == nil || dials.Err() != nil || caller.Err() != nil {
 		s.mu.Unlock()
 		cancel()
 		if raw != nil {
@@ -178,6 +187,9 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 		}
 		if caller.Err() != nil {
 			return nil, owntraffic.Reason(context.Cause(caller))
+		}
+		if dials.Err() != nil {
+			return nil, owntraffic.Unavailable
 		}
 		return nil, owntraffic.Reason(err)
 	}
@@ -221,9 +233,18 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 
 func (s *managedSocket) close() {
 	s.cancel()
+	s.reset()
+}
+
+func (s *managedSocket) reset() {
 	s.mu.Lock()
+	s.cancelDials()
 	conns := s.conns
 	s.conns = nil
+	if s.ctx.Err() == nil {
+		s.conns = make(map[weak.Pointer[socketConn]]func() error)
+		s.dials, s.cancelDials = context.WithCancel(s.ctx)
+	}
 	s.mu.Unlock()
 	for _, closeSocket := range conns {
 		_ = closeSocket()

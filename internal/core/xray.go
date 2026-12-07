@@ -45,6 +45,7 @@ func (xrayEngine) Traffic(x *CoreController) (uint64, uint64, bool) {
 }
 
 func init() {
+	xraydialer.InstallManagedDialer()
 	if ownTrafficV1Enabled {
 		xraydialer.EnableManagedSockets()
 	}
@@ -242,7 +243,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 			return fmt.Errorf("[Xray] Config build failed: %w", berr)
 		}
 		var err error
-		if x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags); err != nil {
+		if x.xrayCoreInstance, err = x.newXraySession(builtCfg, res); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
 		if err := x.attachXrayManagedSession(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
@@ -276,6 +277,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 			timings: o.liveness,
 			traffic: x.xrayLivenessTraffic,
 			probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
+			reset:   x.xraySockets.Reset,
 		})
 		log.Printf("[Xray] Proxy mode: SOCKS5 at %s (no TUN)", endpoint)
 		return nil
@@ -285,7 +287,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	if err != nil {
 		return fmt.Errorf("[Xray] Config build failed: %w", err)
 	}
-	x.xrayCoreInstance, err = x.newXrayInstance(builtCfg, res.OutboundTags)
+	x.xrayCoreInstance, err = x.newXraySession(builtCfg, res)
 	if err != nil {
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
@@ -348,6 +350,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		timings: o.liveness,
 		traffic: x.xrayLivenessTraffic,
 		probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
+		reset:   x.xraySockets.Reset,
 	})
 
 	return nil
@@ -372,6 +375,20 @@ func waitSocksReady(endpoint string) bool {
 // newXrayInstance builds the session's instance. The user's flows are counted at
 // its dispatcher against exitTags, the main exit's outbounds, for the liveness
 // loop.
+func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*xrayCore.Instance, error) {
+	sockets, err := xraydialer.BindSessionSockets(cfg, res)
+	if err != nil {
+		return nil, err
+	}
+	inst, err := x.newXrayInstance(cfg, res.OutboundTags)
+	if err != nil {
+		sockets.Close()
+		return nil, err
+	}
+	x.xraySockets = sockets
+	return inst, nil
+}
+
 func (x *CoreController) newXrayInstance(cfg *xrayCore.Config, exitTags []string) (*xrayCore.Instance, error) {
 	counter := newXrayUserTraffic(exitTags)
 	if !countUserTraffic(cfg) {
@@ -396,6 +413,10 @@ func (x *CoreController) endXrayLife() {
 	if x.xrayLifeCancel != nil {
 		x.xrayLifeCancel()
 		x.xrayLife, x.xrayLifeCancel = nil, nil
+	}
+	if x.xraySockets != nil {
+		x.xraySockets.Close()
+		x.xraySockets = nil
 	}
 }
 
