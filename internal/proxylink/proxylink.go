@@ -43,11 +43,16 @@ type Link struct {
 
 // Protocol is the proxy a link's scheme names, "" for any other link.
 func Protocol(link string) string {
-	scheme, _, ok := strings.Cut(strings.ToLower(strings.TrimSpace(link)), "://")
+	scheme, _, ok := strings.Cut(strings.TrimSpace(link), "://")
 	if !ok {
 		return ""
 	}
-	return schemes[scheme]
+	return ProtocolForScheme(scheme)
+}
+
+// ProtocolForScheme recognizes proxy schemes even when the link is malformed.
+func ProtocolForScheme(scheme string) string {
+	return schemes[strings.ToLower(scheme)]
 }
 
 func IsLink(link string) bool {

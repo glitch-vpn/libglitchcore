@@ -16,7 +16,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 )
 
-const scheme = "vmess://"
+const Scheme = "vmess"
+const schemePrefix = Scheme + "://"
 
 // maxSharedJSON bounds the base64 payload; a real one is well under 2 KiB.
 const maxSharedJSON = 64 << 10
@@ -36,7 +37,7 @@ type Link struct {
 }
 
 func IsLink(link string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), scheme)
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), schemePrefix)
 }
 
 // Parse fills what it can read even when it fails, so a caller that only
@@ -46,7 +47,7 @@ func Parse(link string) (Link, error) {
 	if !IsLink(link) {
 		return Link{}, errors.New("vmess: not a vmess:// link")
 	}
-	body := link[len(scheme):]
+	body := link[len(schemePrefix):]
 	// base64 has no '@'; the URI form always has one before the host. A
 	// remark after '#' may hold one in either form.
 	payload, _, _ := strings.Cut(body, "#")
@@ -58,7 +59,7 @@ func Parse(link string) (Link, error) {
 
 // The URI form: vmess://uuid@host:port?type=ws&security=tls&encryption=auto#name.
 func parseURI(link string) (Link, error) {
-	u, err := sharelink.ParseURL(link, "vmess")
+	u, err := sharelink.ParseURL(link, Scheme)
 	if err != nil {
 		return Link{}, err
 	}

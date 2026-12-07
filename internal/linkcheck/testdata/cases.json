@@ -1036,6 +1036,12 @@
     "xrayCode": "protocol"
   },
   {
+    "name": "wireguard-ini-url-in-comment",
+    "link": "# https://vpn.example.org\n[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\n",
+    "xrayCode": "protocol",
+    "mihomoCarried": true
+  },
+  {
     "name": "vless-ini-marker-in-remark",
     "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls#[Interface]",
     "xrayCarried": true
@@ -1043,6 +1049,11 @@
   {
     "name": "malformed-vless-ini-marker-in-remark",
     "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:bad#[Interface]",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-uppercase-vless-port",
+    "link": "VLESS://00000000-0000-4000-8000-000000000001@vpn.example.org:bad",
     "xrayCode": "malformed"
   },
   {
@@ -1063,6 +1074,26 @@
   {
     "name": "malformed-https-with-nested-scheme",
     "link": "https:/path?value=http://vpn.example.org#%zz",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-vmess-single-slash",
+    "link": "vmess:/foo",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-https-single-slash",
+    "link": "https:/vpn.example.org:443",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-socks5-opaque-address",
+    "link": "socks5:127.0.0.1:1080",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-https-single-slash-with-nested-scheme",
+    "link": "https:/path?value=http://vpn.example.org",
     "xrayCode": "malformed"
   }
 ]

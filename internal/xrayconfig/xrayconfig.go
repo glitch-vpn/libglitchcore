@@ -217,13 +217,14 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 
 // outboundFromLink also returns the server host and its pre-resolved IPv4 dial address.
 func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
-	// Most vmess:// links are base64 JSON, which url.Parse would misread.
-	if vmesslink.IsLink(link) {
-		return outboundFromVMess(link, tag, resolve)
-	}
-	// A base64 credential may hold a '/', which url.Parse would take for the path.
-	if proxylink.IsLink(link) {
-		return outboundFromProxy(link, tag, resolve)
+	// Dispatch by scheme alone so these parsers handle broken separators and base64 that url.Parse would misread.
+	if prefix, _, ok := strings.Cut(strings.TrimSpace(link), ":"); ok {
+		switch {
+		case strings.ToLower(prefix) == vmesslink.Scheme:
+			return outboundFromVMess(link, tag, resolve)
+		case proxylink.ProtocolForScheme(prefix) != "":
+			return outboundFromProxy(link, tag, resolve)
+		}
 	}
 	u, err := url.Parse(link)
 	var scheme string
