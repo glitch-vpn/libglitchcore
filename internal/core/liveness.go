@@ -24,6 +24,10 @@ var (
 
 var downResetDelays = [...]time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}
 
+// downResetHold is how long the link must stay up before the reset schedule
+// is dropped. A fall back to down sooner continues the schedule.
+const downResetHold = 60 * time.Second
+
 // livenessTimings are the loop's waits. Each is a default a caller changes
 // through the EngineStart option named in its comment.
 type livenessTimings struct {
@@ -333,8 +337,15 @@ func (x *CoreController) startLiveness(p livenessParams) {
 		retry.Stop()
 		defer retry.Stop()
 		var resetAt <-chan time.Time
+		var resetDeadline time.Time
+		var upSince time.Time
 		resetCount := 0
 		forceProbe := false
+		armRetry := func(wait time.Duration) {
+			resetDeadline = time.Now().Add(wait)
+			retry.Reset(wait)
+			resetAt = retry.C
+		}
 		resetNow := func(scheduled bool) {
 			p.reset()
 			forceProbe = true
@@ -345,9 +356,15 @@ func (x *CoreController) startLiveness(p livenessParams) {
 					wait = downResetDelays[resetCount]
 					resetCount++
 				}
-				retry.Reset(wait)
-				resetAt = retry.C
+				armRetry(wait)
 			}
+		}
+		clearResetSchedule := func() {
+			retry.Stop()
+			resetAt = nil
+			resetDeadline = time.Time{}
+			upSince = time.Time{}
+			resetCount = 0
 		}
 		for {
 			select {
@@ -473,17 +490,34 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			}
 			if s := tr.State(); s != liveness.StateUnknown {
 				x.linkState.Store(int32(s))
-				if s == liveness.StateDown && p.reset != nil && resetAt == nil {
-					resetNow(true)
-					continue
+				if s == liveness.StateDown && p.reset != nil {
+					upSince = time.Time{}
+					if resetAt == nil {
+						if !resetDeadline.IsZero() && time.Now().Before(resetDeadline) {
+							// Keep the deadline already set; armRetry would start the wait over.
+							remain := time.Until(resetDeadline)
+							retry.Reset(remain)
+							resetAt = retry.C
+						} else {
+							resetNow(true)
+							continue
+						}
+					}
 				}
 			}
 			if linkRecovered {
-				retry.Stop()
-				resetAt, resetCount = nil, 0
 				// The exit IP may (re)appear or change on recovery; the round
 				// reads the link state stored above.
 				x.triggerIPResolve("link-up")
+				if resetAt != nil {
+					// The deadline stays. While the link is up the wait does not fire.
+					upSince = time.Now()
+					retry.Stop()
+					resetAt = nil
+				}
+			}
+			if !upSince.IsZero() && !time.Now().Before(upSince.Add(downResetHold)) {
+				clearResetSchedule()
 			}
 			next := p.timings.silence
 			switch {
@@ -491,6 +525,11 @@ func (x *CoreController) startLiveness(p livenessParams) {
 				next = min(p.timings.quick, downDataCheck)
 			case tr.State() != liveness.StateUp || tr.Pending():
 				next = p.timings.quick
+			}
+			if !upSince.IsZero() {
+				if remain := time.Until(upSince.Add(downResetHold)); remain < next {
+					next = max(remain, 0)
+				}
 			}
 			timer.Reset(next)
 		}

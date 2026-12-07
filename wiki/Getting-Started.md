@@ -48,10 +48,12 @@ UI can hide what is not there.
 `linkUp` in the traffic stats reflects traffic received through the exit or
 the result of a tunnel probe. When the link reads down, the core resets
 server connections and probes immediately. Xray closes the session's server
-sockets. Mihomo closes the old outbounds and tracked connections, then
-applies the session's config with fresh outbounds. If the link remains down,
-the core repeats the reset after waits of 10, 30 and 60 seconds, then at
-`livenessIntervalSec` (30 seconds by default). Recovery clears the schedule.
+sockets. Mihomo closes the old outbounds and the tracked flows that end at a
+server outbound, then applies the session's config with fresh outbounds. If
+the link remains down, the core repeats the reset after waits of 10, 30 and
+60 seconds, then at `livenessIntervalSec` (30 seconds by default). The
+schedule is cleared once the link has stayed up for 60 seconds; a fall back
+to down before then continues it.
 
 On Android, the network-change callback can request the same connection reset
 and immediate probe through `GlitchVpnService.nativeEngineResetConnections()`.

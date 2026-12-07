@@ -69,7 +69,7 @@ func TestLiveness_ServerResetSchedule(t *testing.T) {
 		link.cut.Store(false)
 		link.rx.Add(1)
 		waitState(t, &x, liveness.StateUp, 2*time.Second)
-		time.Sleep(2 * timings.idle)
+		time.Sleep(downResetHold)
 		resets = waitForResets()
 		if len(resets) != 6 {
 			t.Fatalf("retry after recovery: %v", resets)
@@ -86,6 +86,133 @@ func TestLiveness_ServerResetSchedule(t *testing.T) {
 		resets = waitForResets()
 		if len(resets) != 8 || resets[7].Sub(resets[6]) != 10*time.Second {
 			t.Fatalf("second outage did not restart the schedule: %v", resets)
+		}
+	})
+}
+
+func TestLiveness_BriefRecoveryKeepsResetSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var x CoreController
+		link := &fakeTunnel{}
+		link.cut.Store(true)
+		timings := defaultLivenessTimings()
+		timings.probeTimeout = 50 * time.Millisecond
+		timings.stall = 50 * time.Millisecond
+		timings.quick = 50 * time.Millisecond
+		timings.silence = 50 * time.Millisecond
+		timings.idle = time.Hour
+		var resetsMu sync.Mutex
+		var resetTimes []time.Time
+		waitForResets := func() []time.Time {
+			synctest.Wait()
+			resetsMu.Lock()
+			defer resetsMu.Unlock()
+			return slices.Clone(resetTimes)
+		}
+		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+			resetsMu.Lock()
+			resetTimes = append(resetTimes, time.Now())
+			resetsMu.Unlock()
+		}})
+		defer x.stopLiveness()
+
+		time.Sleep(timings.stall + timings.probeTimeout)
+		resets := waitForResets()
+		if len(resets) != 1 {
+			t.Fatalf("first reset: %v", resets)
+		}
+		first := resets[0]
+
+		link.cut.Store(false)
+		link.rx.Add(1)
+		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		time.Sleep(time.Second)
+		if resets = waitForResets(); len(resets) != 1 {
+			t.Fatalf("resets while up: %v", resets)
+		}
+
+		link.cut.Store(true)
+		link.tx.Add(1)
+		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		if resets = waitForResets(); len(resets) != 1 {
+			t.Fatalf("fall back to down reset early: %v", resets)
+		}
+		time.Sleep(time.Until(first.Add(10*time.Second)) - time.Millisecond)
+		if resets = waitForResets(); len(resets) != 1 {
+			t.Fatalf("reset before the continued 10s wait: %v", resets)
+		}
+		time.Sleep(time.Millisecond)
+		resets = waitForResets()
+		if len(resets) != 2 || !resets[1].Equal(first.Add(10*time.Second)) {
+			t.Fatalf("schedule did not continue at 10s: %v", resets)
+		}
+		time.Sleep(time.Until(resets[1].Add(30*time.Second)) - time.Millisecond)
+		if resets = waitForResets(); len(resets) != 2 {
+			t.Fatalf("reset before the continued 30s wait: %v", resets)
+		}
+		time.Sleep(time.Millisecond)
+		resets = waitForResets()
+		if len(resets) != 3 || resets[2].Sub(resets[1]) != 30*time.Second {
+			t.Fatalf("schedule did not continue at 30s: %v", resets)
+		}
+	})
+}
+
+func TestLiveness_SustainedRecoveryClearsResetSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var x CoreController
+		link := &fakeTunnel{}
+		link.cut.Store(true)
+		timings := defaultLivenessTimings()
+		timings.probeTimeout = 50 * time.Millisecond
+		timings.stall = 50 * time.Millisecond
+		timings.quick = 50 * time.Millisecond
+		timings.silence = 50 * time.Millisecond
+		timings.idle = time.Hour
+		var resetsMu sync.Mutex
+		var resetTimes []time.Time
+		waitForResets := func() []time.Time {
+			synctest.Wait()
+			resetsMu.Lock()
+			defer resetsMu.Unlock()
+			return slices.Clone(resetTimes)
+		}
+		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+			resetsMu.Lock()
+			resetTimes = append(resetTimes, time.Now())
+			resetsMu.Unlock()
+		}})
+		defer x.stopLiveness()
+
+		time.Sleep(timings.stall + timings.probeTimeout)
+		resets := waitForResets()
+		if len(resets) != 1 {
+			t.Fatalf("first reset: %v", resets)
+		}
+
+		link.cut.Store(false)
+		link.rx.Add(1)
+		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		time.Sleep(downResetHold)
+		if resets = waitForResets(); len(resets) != 1 {
+			t.Fatalf("resets during a sustained recovery: %v", resets)
+		}
+
+		link.cut.Store(true)
+		link.tx.Add(1)
+		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		resets = waitForResets()
+		if len(resets) != 2 {
+			t.Fatalf("sustained recovery did not start a new schedule: %v", resets)
+		}
+		time.Sleep(time.Until(resets[1].Add(10*time.Second)) - time.Millisecond)
+		if resets = waitForResets(); len(resets) != 2 {
+			t.Fatalf("new schedule reset before 10s: %v", resets)
+		}
+		time.Sleep(time.Millisecond)
+		resets = waitForResets()
+		if len(resets) != 3 || resets[2].Sub(resets[1]) != 10*time.Second {
+			t.Fatalf("new schedule did not reset at 10s: %v", resets)
 		}
 	})
 }

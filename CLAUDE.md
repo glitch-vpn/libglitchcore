@@ -198,13 +198,15 @@ first. A flow that sends continuously and is answered only every few seconds is 
 silence window comes round, at most every 5 s.
 
 Reading down resets the server connections at once and then after waits of
-10 s, 30 s and 60 s, followed by the idle interval. Recovery clears the
-schedule. Each reset wakes a fresh probe, including a reset requested by
+10 s, 30 s and 60 s, followed by the idle interval. The schedule is cleared
+once the link has stayed up for 60 s; a fall back to down before then
+continues it. Each reset wakes a fresh probe, including a reset requested by
 Android's `GlitchVpnService.nativeEngineResetConnections()`. Xray closes
 the session's tracked TCP and UDP sockets. Mihomo parses its session config
-again, closes the old outbounds and tracked connections, and applies the new
-outbounds with `force=false` and the already applied TUN settings. Mihomo
-keeps the listener when its TUN config compares equal.
+again, closes the old outbounds and the tracked flows that end at a server
+outbound, and applies the new outbounds with `force=false` and the already
+applied TUN settings. Mihomo keeps the listener when its TUN config compares
+equal.
 
 ### Controller concurrency
 
