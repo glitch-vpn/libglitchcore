@@ -377,3 +377,44 @@ func TestLiveness_ResetDuringRecoveryStillClearsTheSchedule(t *testing.T) {
 		}
 	})
 }
+
+// A request buffered while the loop is outside its select is chosen against
+// the closed quit about half the time. The reset must not run after stop.
+func TestLiveness_StopWithABufferedResetDoesNotReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 100 {
+			var x CoreController
+			held := make(chan struct{})
+			release := make(chan struct{})
+			var n atomic.Int32
+			var resets atomic.Int32
+			x.startLiveness(livenessParams{
+				timings: livenessTimingsQuickAt(time.Hour),
+				probe: func(context.Context) (time.Duration, error) {
+					return time.Millisecond, nil
+				},
+				traffic: func() (uint64, uint64, bool) {
+					if n.Add(1) == 2 {
+						close(held)
+						<-release
+					}
+					return 0, 0, false
+				},
+				reset: func() { resets.Add(1) },
+			})
+			<-held
+			x.requestServerConnectionReset()
+			stopped := make(chan struct{})
+			go func() {
+				x.stopLiveness()
+				close(stopped)
+			}()
+			synctest.Wait()
+			close(release)
+			<-stopped
+			if got := resets.Load(); got != 0 {
+				t.Fatalf("reset ran %d times after stop closed quit", got)
+			}
+		}
+	})
+}

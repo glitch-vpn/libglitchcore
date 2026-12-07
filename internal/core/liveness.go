@@ -347,6 +347,13 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			resetAt = retry.C
 		}
 		resetNow := func(scheduled bool) {
+			// Stop closes quit before the session generation moves, and a
+			// buffered request can still be the one the select takes.
+			select {
+			case <-quit:
+				return
+			default:
+			}
 			p.reset()
 			forceProbe = true
 			timer.Reset(0)
