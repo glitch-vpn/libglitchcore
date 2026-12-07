@@ -13,6 +13,7 @@
 // Defined in Go via //export glitchEngineTraffic. Returns a malloc'd "rx,tx"
 // (decimal bytes) or "", which we must free().
 extern char *glitchEngineTraffic(void);
+extern void glitchEngineResetConnections(void);
 
 // com.glitch_vpn.core.GlitchVpnService.nativeEngineTraffic(): String
 //
@@ -28,4 +29,11 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeEngineTraffic(JNIEnv *env, jobj
         free(s);
     }
     return r;
+}
+
+JNIEXPORT void JNICALL
+Java_com_glitch_1vpn_core_GlitchVpnService_nativeEngineResetConnections(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    glitchEngineResetConnections();
 }

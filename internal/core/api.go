@@ -157,6 +157,12 @@ func EngineTraffic() (rx, tx uint64, running bool) {
 	return x.readEngineTraffic()
 }
 
+func EngineResetConnections() {
+	if x := globalController.Load(); x != nil {
+		x.requestServerConnectionReset()
+	}
+}
+
 func StartStats(interval time.Duration) int32 {
 	x := globalController.Load()
 	if x == nil || interval <= 0 {

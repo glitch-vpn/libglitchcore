@@ -24,3 +24,8 @@ func glitchEngineTraffic() *C.char {
 	}
 	return C.CString(out)
 }
+
+//export glitchEngineResetConnections
+func glitchEngineResetConnections() {
+	core.EngineResetConnections()
+}

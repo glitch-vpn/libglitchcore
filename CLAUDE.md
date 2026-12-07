@@ -33,7 +33,8 @@ under `internal/`. One `CoreController`, one engine at a time.
 1. **Do not add or change C exports casually.** Prefer an event code + `Opts`
    key. If an export is unavoidable, say so and account for: header change,
    plugin ffigen regen, Windows service `dispatchCommand` case + client
-   wrapper + `ipc_stub.go` stub.
+   wrapper + `ipc_stub.go` stub. Android-only JNI methods use private C
+   shims in `notif_stats_android.go` and `notif_jni_android.c`.
 2. **`//export` preambles use plain C types only.** Anything included there
    leaks into `libglitchcore.h` and breaks ffigen (see
    `notif_stats_android.go`). JNI and other native headers stay in `.c` files.
@@ -71,7 +72,8 @@ under `internal/`. One `CoreController`, one engine at a time.
 
 ```
 main.go                    # the entire cgo/FFI shell (//export functions)
-notif_stats_android.go     # extra export for the Android notification JNI
+notif_stats_android.go     # Go exports for Android notification and reset JNI
+notif_jni_android.c        # Android GlitchVpnService JNI methods
 internal/
   core/                    # controller, engines, stats, liveness, ipresolve,
                            # session state, Windows service + IPC, platform TUN
@@ -86,6 +88,7 @@ internal/
   linkrelay/               # OpenLinkRelay/CloseLinkRelay: a loopback SOCKS5 listener over that dial, no session
   linkcheck/               # CheckLinks: offline per-engine link checks
   linkverdict/             # refusal codes and safe verdict details
+  xraydialer/              # xray system dialer and session-owned server sockets
   xraydialer/instance/     # xray instance construction and outbound checks
   liveness/                # up/down debounce tracker
   smoke/                   # end-to-end self-verification (integration tag)
@@ -193,6 +196,13 @@ that only sends, one that reads down and one whose probe never answers settle at
 interval (120 an hour by default), and an exit flow beside direct or blocked traffic at none after the
 first. A flow that sends continuously and is answered only every few seconds is asked about as the
 silence window comes round, at most every 5 s.
+
+On xray, reading down also closes the session's server sockets, at once and
+then after waits of 10 s, 30 s and 60 s, followed by the idle interval.
+Recovery clears the schedule. Each reset wakes a fresh probe, including a
+reset requested by Android's `GlitchVpnService.nativeEngineResetConnections()`.
+The dialer preserves the engine's socket options and native TCP and UDP
+connections while tracking them for the session.
 
 ### Controller concurrency
 
