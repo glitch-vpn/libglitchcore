@@ -89,11 +89,16 @@ func grpcResetLink(t *testing.T) (string, <-chan *freezeRelayConn) {
 }
 
 func TestSmoke_XrayResetRestoresGRPC(t *testing.T) {
+	checkGRPCSessionReset(t, "xray")
+}
+
+func checkGRPCSessionReset(t *testing.T, engine string) {
+	t.Helper()
 	core.Initialize()
 	events := captureEvents(t)
 	link, accepted := grpcResetLink(t)
 	probe := echoBody(t, "probe")
-	port := startEngineInProxyMode(t, "xray", link, map[string]string{
+	port := startEngineInProxyMode(t, engine, link, map[string]string{
 		"probeUrl": probe.URL, "resolveExternalIp": "0", "disableIPv6": "1",
 	}, nil)
 	events.waitFor(t, core.EngineConnected, 30*time.Second)
@@ -140,6 +145,10 @@ func assertGRPCSocketRecovery(t *testing.T, dial func(context.Context, string, s
 		beforeGoroutines, beforeSockets = settledResources()
 	}
 	for range cycles {
+		rx, tx, running := core.EngineTraffic()
+		if !running {
+			t.Fatal("engine stopped before the reset")
+		}
 		old.frozen.Store(true)
 		if err := fetch(350 * time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("frozen transport should block until the request times out, got %v", err)
@@ -172,6 +181,9 @@ func assertGRPCSocketRecovery(t *testing.T, dial func(context.Context, string, s
 		case old = <-accepted:
 		default:
 			t.Fatal("traffic resumed without a new server connection")
+		}
+		if afterRx, afterTx, running := core.EngineTraffic(); !running || afterRx < rx || afterTx < tx {
+			t.Fatalf("reset regressed the session counters: (%d, %d) -> (%d, %d)", rx, tx, afterRx, afterTx)
 		}
 	}
 	if cycles > 1 {
