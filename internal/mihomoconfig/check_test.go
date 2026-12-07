@@ -63,6 +63,25 @@ func TestFingerprintOverrideDoesNotMakeMihomoHopUsable(t *testing.T) {
 	}
 }
 
+func TestAnyTLSCheckUsesAdapterValidation(t *testing.T) {
+	pmap, err := ProxyMapFromLink("anytls://fixture-password@hop.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmap["ech-opts"] = map[string]any{"enable": true, "config": "not-base64"}
+	proxy, startErr := parseProxy(pmap)
+	if startErr == nil {
+		_ = proxy.Close()
+		t.Fatal("startup adapter accepted an invalid ECH config")
+	}
+	if checkErr := checkProxy(pmap); checkErr == nil || checkErr.Error() != startErr.Error() {
+		t.Errorf("check error = %v, want the startup adapter error %v", checkErr, startErr)
+	}
+	if _, changed := pmap["disable-reuse"]; changed {
+		t.Error("check changed the startup proxy map")
+	}
+}
+
 func TestCheckLinkRefusals(t *testing.T) {
 	const private = "private-mark"
 	const wgNoAddress = "wireguard://" + wgPrivateKey + "@192.0.2.10:51820?publickey=" + wgPublicKey

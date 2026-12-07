@@ -4,6 +4,7 @@ package mihomoconfig
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/metacubex/mihomo/adapter"
@@ -31,6 +32,11 @@ func CheckLink(link, fingerprint string) (laterHop bool, err error) {
 }
 
 func checkProxy(pmap map[string]any) error {
+	if pmap["type"] == "anytls" {
+		// Disable only session reuse; the idle worker sleeps even after Close.
+		pmap = maps.Clone(pmap)
+		pmap["disable-reuse"] = true
+	}
 	proxy, err := parseProxy(pmap)
 	if err != nil {
 		return err
