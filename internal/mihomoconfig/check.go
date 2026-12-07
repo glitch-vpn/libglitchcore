@@ -11,24 +11,18 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 )
 
-// CheckLink builds and closes one adapter without using it to dial.
-func CheckLink(link, fingerprint string) (laterHop bool, err error) {
+// CheckLink checks the pool and named-hop builds without dialing.
+func CheckLink(link, fingerprint string) (bool, error) {
 	pmap, err := standaloneProxyMap(link, fingerprint)
-	if err != nil {
-		return false, err
+	if err == nil {
+		err = checkProxy(pmap)
 	}
-	if err := checkProxy(pmap); err != nil {
-		return false, err
+	if !ValidFingerprint(strings.TrimSpace(fingerprint)) {
+		return err == nil && refuseEchLookup(pmap) == nil, err
 	}
-	if ValidFingerprint(strings.TrimSpace(fingerprint)) {
-		// Named hops use the link fingerprint, not the main pool's override.
-		pmap, err = standaloneProxyMap(link, "")
-		if err != nil || refuseEchLookup(pmap) != nil {
-			return false, nil
-		}
-		return checkProxy(pmap) == nil, nil
-	}
-	return refuseEchLookup(pmap) == nil, nil
+	// Named hops keep the link fingerprint even if the override was refused.
+	hop, hopErr := standaloneProxyMap(link, "")
+	return hopErr == nil && refuseEchLookup(hop) == nil && checkProxy(hop) == nil, err
 }
 
 func checkProxy(pmap map[string]any) error {

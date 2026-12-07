@@ -13,24 +13,32 @@ import (
 	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 )
 
-// CheckLink builds an ordinary outbound without resolving the server or starting xray.
-func CheckLink(link, fingerprint string) (laterHop bool, err error) {
+// CheckLink checks the pool and named-hop builds without resolving or starting xray.
+func CheckLink(link, fingerprint string) (bool, error) {
 	link = strings.TrimSpace(link)
 	ob, _, _, err := outboundFromLink(link, OutboundTag, keepHost)
 	if err != nil {
 		return false, err
 	}
-	// Named hops retain the link fingerprint even when the main pool overrides it.
-	laterHop = chainableOnXray(link) && checkFingerprint(ob.StreamSetting) == nil
-	cfg := &xrayConf.Config{OutboundConfigs: []xrayConf.OutboundDetourConfig{*ob}}
-	built, err := BuildCoreConfig(cfg, []string{OutboundTag}, fingerprint)
+	return checkLaterHop(link), checkOutbound(*ob, []string{OutboundTag}, fingerprint)
+}
+
+func checkLaterHop(link string) bool {
+	if !chainableOnXray(link) {
+		return false
+	}
+	// Named hops have their own stream settings and retain the link fingerprint.
+	ob, _, _, err := outboundFromLink(link, chainHopTagPrefix+"check-1", keepHost)
+	return err == nil && setDialerProxy(ob, chainHopTagPrefix+"check-0") == nil && checkOutbound(*ob, nil, "") == nil
+}
+
+func checkOutbound(ob xrayConf.OutboundDetourConfig, proxyTags []string, fingerprint string) error {
+	cfg := &xrayConf.Config{OutboundConfigs: []xrayConf.OutboundDetourConfig{ob}}
+	built, err := BuildCoreConfig(cfg, proxyTags, fingerprint)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err := instance.CheckOutbound(built.Outbound[0]); err != nil {
-		return false, err
-	}
-	return laterHop && setDialerProxy(&cfg.OutboundConfigs[0], "previous") == nil, nil
+	return instance.CheckOutbound(built.Outbound[0])
 }
 
 // BuildCoreConfig applies the session fingerprint before xray validates the config.

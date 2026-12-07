@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 type linkCase struct {
@@ -74,6 +75,31 @@ func testStartParity(t *testing.T, engine string, build func(string, string) err
 	}
 }
 
+const chainPoolLink = "ss://chacha20-ietf-poly1305:fixture-password@192.0.2.10:8388#pool"
+
+func chainProfile(first, later string) routing.Profile {
+	return routing.Profile{
+		Tiers: []routing.Tier{{Routes: []routing.Route{{To: "chain", Match: []string{"full:chain.example"}}}}},
+		Targets: &routing.Targets{
+			Version: routing.TargetsVersion,
+			Servers: []routing.TargetServer{{ID: "first", Link: first}, {ID: "later", Link: later}},
+			Chains:  []routing.TargetChain{{ID: "chain", Hops: []string{"first", "later"}}},
+		},
+	}
+}
+
+func testLaterHopParity(t *testing.T, verdict func(Result) linkverdict.Verdict, build func(string, string) error) {
+	t.Helper()
+	for _, c := range cases(t) {
+		t.Run(c.Name, func(t *testing.T) {
+			got := verdict(Check(Request{Links: []string{c.Link}, Fingerprint: c.Fingerprint}).Results[0])
+			if err := build(c.Link, c.Fingerprint); got.LaterHop != (err == nil) {
+				t.Errorf("check = %+v, chain start build error = %v", got, err)
+			}
+		})
+	}
+}
+
 func assertVerdict(t *testing.T, v linkverdict.Verdict) {
 	t.Helper()
 	if v.Carried {
@@ -84,7 +110,7 @@ func assertVerdict(t *testing.T, v linkverdict.Verdict) {
 	}
 	codes := []string{linkverdict.NotInBuild, linkverdict.Protocol, linkverdict.Malformed, linkverdict.Unsupported,
 		linkverdict.Unsafe, linkverdict.Invalid, linkverdict.Engine}
-	if v.LaterHop || !slices.Contains(codes, v.Code) || v.Detail == "" {
+	if !slices.Contains(codes, v.Code) || v.Detail == "" || v.Code == linkverdict.NotInBuild && v.LaterHop {
 		t.Errorf("invalid refusal: %+v", v)
 	}
 }

@@ -22,10 +22,10 @@ Both engine keys are always present:
 ```
 
 `carried` means that the engine accepted the link's single-outbound build.
-`laterHop` also requires a protocol the engine can place after the first hop
-in a chain. Named hops use the fingerprint on the link, regardless of the
-request's `fingerprint` override. A refusal sets both to `false` and gives a
-code:
+`laterHop` means the engine accepted the link's build as a named hop after the
+first hop in a chain. Named hops use the fingerprint on the link, so `laterHop`
+can be `true` even when the request's `fingerprint` override makes `carried`
+`false`. When `carried` is `false`, `code` and `detail` describe the pool refusal:
 
 | Code | Meaning |
 |---|---|

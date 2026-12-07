@@ -93,7 +93,7 @@ func (t *Targets) Link(id string) string {
 	if t != nil {
 		for _, s := range t.Servers {
 			if s.ID == id {
-				return s.Link
+				return strings.TrimSpace(s.Link)
 			}
 		}
 	}

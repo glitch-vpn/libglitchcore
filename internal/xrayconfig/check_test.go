@@ -57,7 +57,7 @@ func TestCheckLink(t *testing.T) {
 		{name: "fingerprint override in pool only", link: testVLESSLink + "security=tls&fp=" + secret, fingerprint: " chrome "},
 		{name: "unknown override ignored", link: testVLESSLink + "security=tls&fp=firefox", fingerprint: secret, laterHop: true},
 		{name: "plain TLS intentional", link: testVLESSLink + "security=tls&fp=unsafe", laterHop: true},
-		{name: "plain TLS on REALITY", link: reality, fingerprint: "unsafe", code: linkverdict.Invalid},
+		{name: "plain TLS override on REALITY", link: reality + "&fp=chrome", fingerprint: "unsafe", code: linkverdict.Invalid, laterHop: true},
 		{name: "missing REALITY key", link: testVLESSLink + "security=reality", code: linkverdict.Invalid},
 		{name: "invalid REALITY key", link: testVLESSLink + "security=reality&pbk=" + secret, code: linkverdict.Engine},
 		{name: "invalid REALITY spider path", link: reality + "&spx=/%ZZ", code: linkverdict.Invalid},

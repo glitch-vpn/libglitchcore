@@ -964,6 +964,12 @@
     "mihomoCode": "invalid"
   },
   {
+    "name": "whitespace-padded-vless",
+    "link": " \tvless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls\r\n",
+    "xrayCarried": true,
+    "mihomoCarried": true
+  },
+  {
     "name": "wireguard-ini-keepalive-off",
     "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = Off\n",
     "mihomoCarried": true

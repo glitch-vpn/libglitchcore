@@ -50,7 +50,7 @@ func From(laterHop bool, err error) Verdict {
 	}
 	var e *refusal
 	if errors.As(err, &e) {
-		return Verdict{Code: e.code, Detail: logfmt.Scrub(e.detail)}
+		return Verdict{LaterHop: laterHop, Code: e.code, Detail: logfmt.Scrub(e.detail)}
 	}
-	return Verdict{Code: Engine, Detail: "The engine rejected the link configuration."}
+	return Verdict{LaterHop: laterHop, Code: Engine, Detail: "The engine rejected the link configuration."}
 }
