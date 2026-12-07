@@ -274,7 +274,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 		port = uint16(p)
 	}
 	if userID == "" || host == "" || port == 0 {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "VLESS requires a user ID, server host and port")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing user ID, server host or port for VLESS")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
@@ -296,7 +296,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	flow := strings.TrimSpace(q.Get("flow"))
 	if (flow == "xtls-rprx-vision" || flow == "xtls-rprx-vision-udp443") && encryption == vlessencryption.None &&
 		(*stream.Network != "tcp" || stream.Security == "") {
-		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "VLESS Vision without VLESS encryption requires TLS or REALITY directly over TCP")
+		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "without VLESS encryption, VLESS Vision requires TLS or REALITY directly over TCP")
 	}
 	vlessSettings := &xrayConf.VLessOutboundConfig{
 		Address:    &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
@@ -331,7 +331,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 	switch network := strings.ToLower(strings.TrimSpace(q.Get("type"))); network {
 	case "tcp", "raw", "":
 		if header := strings.ToLower(q.Get("headerType")); header != "" && header != "none" {
-			gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "TCP header type is not supported")}
+			gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "the TCP header type is not supported")}
 		}
 		proto := xrayConf.TransportProtocol("tcp")
 		stream.Network = &proto
@@ -432,7 +432,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			r.PublicKey = pbk
 		}
 		if strings.TrimSpace(r.PublicKey) == "" {
-			return nil, nil, linkverdict.New(linkverdict.Invalid, "REALITY requires a public key")
+			return nil, nil, linkverdict.New(linkverdict.Invalid, "missing public key for REALITY")
 		}
 		if sid := q.Get("sid"); sid != "" {
 			r.ShortId = sid
@@ -490,7 +490,7 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		port = uint16(p)
 	}
 	if password == "" || host == "" || port == 0 {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "Trojan requires a password, server host and port")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing password, server host or port for Trojan")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
@@ -576,7 +576,7 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 	}
 
 	if method == "" || password == "" || host == "" || port == 0 {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "Shadowsocks requires a cipher, password, server host and port")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing cipher, password, server host or port for Shadowsocks")
 	}
 	if err := checkSSCipher(method); err != nil {
 		return nil, "", "", err

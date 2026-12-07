@@ -28,7 +28,7 @@ var udpProxyTypes = []any{"hysteria2", "tuic", "wireguard"}
 // asked of, through the hop before it, when the caller names none.
 const DefaultHopResolver = "1.1.1.1:53"
 
-var errEchLookup = linkverdict.New(linkverdict.Unsafe, "A later hop must provide its ECH config list so the lookup does not bypass the preceding hop.")
+var errEchLookup = linkverdict.New(linkverdict.Unsafe, "a later hop must provide its ECH config list so the lookup does not bypass the preceding hop")
 
 // refuseEchLookup: ech=1 with no config list makes mihomo look the name up
 // with its own resolver.

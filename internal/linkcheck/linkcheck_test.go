@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
@@ -112,6 +114,10 @@ func assertVerdict(t *testing.T, v linkverdict.Verdict) {
 		linkverdict.Unsafe, linkverdict.Invalid, linkverdict.Engine}
 	if !slices.Contains(codes, v.Code) || v.Detail == "" || v.Code == linkverdict.NotInBuild && v.LaterHop {
 		t.Errorf("invalid refusal: %+v", v)
+	}
+	first, _ := utf8.DecodeRuneInString(v.Detail)
+	if !unicode.IsLower(first) || strings.HasSuffix(v.Detail, ".") {
+		t.Errorf("core detail is not in Go error style: %q", v.Detail)
 	}
 }
 

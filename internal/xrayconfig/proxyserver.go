@@ -25,7 +25,7 @@ func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	switch l.Protocol {
 	case proxylink.Socks:
 		if len(l.Username) > 255 || len(l.Password) > 255 {
-			return nil, "", "", linkverdict.New(linkverdict.Invalid, "SOCKS5 credentials cannot exceed 255 bytes per field")
+			return nil, "", "", linkverdict.New(linkverdict.Invalid, "credentials for SOCKS5 cannot exceed 255 bytes per field")
 		}
 		protocol = "socks"
 		settings = &xrayConf.SocksClientConfig{Address: address, Port: uint16(l.Port), Username: l.Username, Password: l.Password}

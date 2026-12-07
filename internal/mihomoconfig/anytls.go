@@ -28,7 +28,7 @@ func anytlsProxy(link, name string) (map[string]any, error) {
 		}
 	}
 	if password == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing AnyTLS password.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing AnyTLS password")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
@@ -38,7 +38,7 @@ func anytlsProxy(link, name string) (map[string]any, error) {
 	switch network := strings.ToLower(strings.TrimSpace(q.Get("type"))); network {
 	case "", "tcp", "raw":
 	default:
-		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported AnyTLS transport.")
+		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported AnyTLS transport")
 	}
 
 	p := map[string]any{

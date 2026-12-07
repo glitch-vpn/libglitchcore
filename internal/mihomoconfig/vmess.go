@@ -20,14 +20,14 @@ var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305", "none", 
 func vmessProxy(link, name string) (map[string]any, error) {
 	l, err := vmesslink.Parse(link)
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "Malformed VMess link.", err)
+		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed VMess link", err)
 	}
 	if l.ID == "" || l.Host == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing VMess user ID or server host.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing VMess user ID or server host")
 	}
 	cipher := strings.ToLower(l.Cipher)
 	if !slices.Contains(vmessCiphers, cipher) {
-		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported VMess cipher.")
+		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
 	}
 	q := l.Params
 	p := map[string]any{
@@ -70,7 +70,7 @@ func vmessProxy(link, name string) (map[string]any, error) {
 			return nil, err
 		}
 	default:
-		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported VMess security.")
+		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VMess security")
 	}
 	return p, nil
 }
@@ -91,7 +91,7 @@ func applyVmessTransport(p map[string]any, q url.Values) error {
 			}
 			p["http-opts"] = opts
 		default:
-			return linkverdict.New(linkverdict.Unsupported, "Unsupported VMess TCP header.")
+			return linkverdict.New(linkverdict.Unsupported, "unsupported VMess TCP header")
 		}
 	case "h2":
 		p["network"] = "h2"
@@ -130,7 +130,7 @@ func applyVmessTransport(p map[string]any, q url.Values) error {
 		p["network"] = "grpc"
 		p["grpc-opts"] = map[string]any{"grpc-service-name": q.Get("serviceName")}
 	default:
-		return linkverdict.New(linkverdict.Unsupported, "Unsupported VMess transport.")
+		return linkverdict.New(linkverdict.Unsupported, "unsupported VMess transport")
 	}
 	return nil
 }
@@ -158,7 +158,7 @@ func splitEarlyData(path string) (string, int, error) {
 	}
 	n, err := strconv.Atoi(ed)
 	if err != nil || n < 0 {
-		return "", 0, linkverdict.New(linkverdict.Invalid, "Invalid VMess WebSocket early-data size.")
+		return "", 0, linkverdict.New(linkverdict.Invalid, "invalid VMess WebSocket early-data size")
 	}
 	q.Del("ed")
 	u.RawQuery = q.Encode()

@@ -13,10 +13,10 @@ import (
 func parseShareLink(link, protocol string) (*url.URL, error) {
 	u, err := sharelink.ParseURL(link, protocol)
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "Malformed share link.", err)
+		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed share link", err)
 	}
 	if u.Hostname() == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing server host.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing server host")
 	}
 	return u, nil
 }
@@ -59,13 +59,13 @@ func applyCertChecks(p map[string]any, q url.Values) error {
 	}
 	if pin = strings.TrimSpace(pin); pin != "" {
 		if strings.Contains(pin, ",") {
-			return linkverdict.New(linkverdict.Unsupported, "More than one pinned certificate is not supported.")
+			return linkverdict.New(linkverdict.Unsupported, "more than one pinned certificate is not supported")
 		}
 		p["fingerprint"] = pin
 	}
 	if name := strings.TrimSpace(q.Get("vcn")); name != "" {
 		if strings.Contains(name, ",") {
-			return linkverdict.New(linkverdict.Unsupported, "More than one certificate name to verify is not supported.")
+			return linkverdict.New(linkverdict.Unsupported, "more than one certificate name to verify is not supported")
 		}
 		p["name-cert-verify"] = name
 	}
@@ -91,7 +91,7 @@ func echOptions(v string) (map[string]any, error) {
 		return map[string]any{"enable": true}, nil
 	}
 	if _, err := base64.StdEncoding.DecodeString(v); err != nil {
-		return nil, linkverdict.New(linkverdict.Invalid, "ECH must be a base64 ECHConfigList.")
+		return nil, linkverdict.New(linkverdict.Invalid, "expected a base64 ECHConfigList for ECH")
 	}
 	return map[string]any{"enable": true, "config": v}, nil
 }
@@ -103,6 +103,6 @@ func requireTLSSecurity(q url.Values) error {
 	case "", "tls":
 		return nil
 	default:
-		return linkverdict.New(linkverdict.Unsupported, "Only TLS security is supported for this protocol.")
+		return linkverdict.New(linkverdict.Unsupported, "only TLS security is supported for this protocol")
 	}
 }

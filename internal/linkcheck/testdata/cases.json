@@ -893,6 +893,11 @@
     "xrayCode": "protocol"
   },
   {
+    "name": "anytls-missing-password",
+    "link": "anytls://vpn.example.org:443",
+    "mihomoCode": "malformed"
+  },
+  {
     "name": "anytls-unsupported-transport",
     "link": "anytls://fixture-password@vpn.example.org:443?type=ws"
   },

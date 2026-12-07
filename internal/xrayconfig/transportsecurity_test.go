@@ -66,7 +66,7 @@ func TestTransportSecurity_VLESSRealityRequiresPublicKey(t *testing.T) {
 	for _, transport := range []string{"", "tcp", "raw", "grpc", "xhttp", "splithttp", "ws", "httpupgrade"} {
 		for _, key := range []string{"", "&pbk=", "&pbk=%20"} {
 			_, err := BuildConfig([]string{base + "&type=" + transport + key}, BalancerOptions{}, RoutingProfile{}, "none")
-			if err == nil || !strings.Contains(err.Error(), "REALITY requires a public key") {
+			if err == nil || !strings.Contains(err.Error(), "missing public key for REALITY") {
 				t.Errorf("type=%q, key query=%q: got %v, want the missing public key refusal", transport, key, err)
 			}
 		}

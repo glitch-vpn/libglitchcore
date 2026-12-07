@@ -7,12 +7,12 @@ import (
 
 // An http proxy has no UDP, and mihomo skips a rule whose target lacks UDP and
 // sends the flow on to the next one, which ends at DIRECT; xray drops it.
-var errHTTPProxyOnMihomo = linkverdict.New(linkverdict.Unsafe, "An HTTP or HTTPS proxy carries no UDP, which mihomo would send direct.")
+var errHTTPProxyOnMihomo = linkverdict.New(linkverdict.Unsafe, "an HTTP or HTTPS proxy carries no UDP, which mihomo would send direct")
 
 func socksProxy(link, name string) (map[string]any, error) {
 	l, err := proxylink.Parse(link)
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "Malformed SOCKS proxy link.", err)
+		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed SOCKS proxy link", err)
 	}
 	p := map[string]any{
 		"name":   name,

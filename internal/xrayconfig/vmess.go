@@ -29,7 +29,7 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed VMess link", err)
 	}
 	if l.ID == "" || l.Host == "" {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "VMess requires a user ID and server host")
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing user ID or server host for VMess")
 	}
 	var gap error
 	if l.AlterID > 0 {
@@ -37,11 +37,11 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	}
 	cipher := strings.ToLower(l.Cipher)
 	if !slices.Contains(vmessCiphers, cipher) {
-		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "VMess cipher is not supported")
+		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
 	}
 	q := l.Params
 	if strings.ToLower(strings.TrimSpace(q.Get("security"))) == "reality" {
-		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "VMess does not support REALITY")
+		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "cannot use REALITY with VMess")
 	}
 	stream, streamGap, err := buildStreamSettings(l.Host, q)
 	if err != nil {
@@ -71,7 +71,7 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		switch ech := strings.TrimSpace(q.Get("ech")); strings.ToLower(ech) {
 		case "", "0", "false":
 		case "1", "true":
-			return nil, "", "", linkverdict.New(linkverdict.Invalid, "VMess ECH must name a config list or a DNS server to query")
+			return nil, "", "", linkverdict.New(linkverdict.Invalid, "missing config list or DNS server for VMess ECH")
 		default:
 			tls.ECHConfigList = ech
 		}

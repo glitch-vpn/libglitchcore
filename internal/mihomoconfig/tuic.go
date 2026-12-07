@@ -30,7 +30,7 @@ func tuicProxy(link, name string) (map[string]any, error) {
 		user = u.User.Username()
 	}
 	if user == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing TUIC user ID or token.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing TUIC user ID or token")
 	}
 
 	p := map[string]any{
@@ -62,13 +62,13 @@ func tuicProxy(link, name string) (map[string]any, error) {
 	}
 	if cc := strings.ToLower(strings.TrimSpace(q.Get("congestion_control"))); cc != "" {
 		if !slices.Contains(tuicCongestionControls, cc) {
-			return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported TUIC congestion control.")
+			return nil, linkverdict.New(linkverdict.Unsupported, "unsupported TUIC congestion control")
 		}
 		p["congestion-controller"] = cc
 	}
 	if mode := strings.ToLower(strings.TrimSpace(q.Get("udp_relay_mode"))); mode != "" {
 		if mode != "native" && mode != "quic" {
-			return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported TUIC UDP relay mode.")
+			return nil, linkverdict.New(linkverdict.Unsupported, "unsupported TUIC UDP relay mode")
 		}
 		p["udp-relay-mode"] = mode
 	}

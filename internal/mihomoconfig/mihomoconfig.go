@@ -257,7 +257,7 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 		raw.Proxy = append(raw.Proxy, proxy)
 	}
 	if len(names) == 0 {
-		return nil, nil, linkverdict.New(linkverdict.Malformed, "Missing link.")
+		return nil, nil, linkverdict.New(linkverdict.Malformed, "missing link")
 	}
 
 	if len(names) > 1 {
@@ -905,7 +905,7 @@ func validateCertPin(p map[string]any) error {
 	if pin, _ := p["fingerprint"].(string); pin != "" {
 		hash, err := hex.DecodeString(strings.TrimSpace(strings.ReplaceAll(pin, ":", "")))
 		if err != nil || len(hash) != sha256.Size {
-			return linkverdict.New(linkverdict.Invalid, "Invalid TLS certificate pin.")
+			return linkverdict.New(linkverdict.Invalid, "invalid TLS certificate pin")
 		}
 	}
 	return nil
@@ -953,7 +953,7 @@ func linkProxy(link, name string) (map[string]any, error) {
 	lower := strings.ToLower(link)
 	switch {
 	case link == "":
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing link.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing link")
 	case strings.HasPrefix(lower, "vless://"):
 		return vlessProxy(link, name)
 	case strings.HasPrefix(lower, "ss://"):
@@ -975,7 +975,7 @@ func linkProxy(link, name string) (map[string]any, error) {
 	case awgconfig.IsLink(link):
 		return wireguardProxy(link, name)
 	default:
-		return nil, linkverdict.New(linkverdict.Protocol, "Unsupported link scheme.")
+		return nil, linkverdict.New(linkverdict.Protocol, "unsupported link scheme")
 	}
 }
 
@@ -1078,7 +1078,7 @@ func vlessProxy(link, name string) (map[string]any, error) {
 		return nil, err
 	}
 	if u.User.Username() == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing VLESS user ID.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing VLESS user ID")
 	}
 	q := sharelink.ParseQuery(u.RawQuery)
 	network := strings.ToLower(strings.TrimSpace(q.Get("type")))
@@ -1089,7 +1089,7 @@ func vlessProxy(link, name string) (map[string]any, error) {
 		network = "xhttp"
 	case "tcp", "raw", "ws", "httpupgrade", "http", "h2", "grpc", "xhttp":
 	default:
-		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported VLESS transport.")
+		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VLESS transport")
 	}
 
 	p := map[string]any{
@@ -1106,7 +1106,7 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	}
 	encryption, err := vlessencryption.Normalize(q.Get("encryption"))
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Invalid, "Invalid VLESS encryption.", err)
+		return nil, linkverdict.Wrap(linkverdict.Invalid, "invalid VLESS encryption", err)
 	}
 	if encryption != vlessencryption.None {
 		p["encryption"] = encryption
@@ -1121,18 +1121,18 @@ func vlessProxy(link, name string) (map[string]any, error) {
 		}
 	case "reality":
 		if strings.TrimSpace(q.Get("pbk")) == "" {
-			return nil, linkverdict.New(linkverdict.Invalid, "VLESS REALITY requires a public key.")
+			return nil, linkverdict.New(linkverdict.Invalid, "missing public key for VLESS REALITY")
 		}
 		switch network {
 		case "tcp", "raw", "grpc", "xhttp", "h2", "http":
 		default:
-			return nil, linkverdict.New(linkverdict.Unsupported, "VLESS REALITY does not support this transport.")
+			return nil, linkverdict.New(linkverdict.Unsupported, "unsupported transport for VLESS REALITY")
 		}
 		applyTLS(p, q)
 		applyRealityOpts(p, q)
 	case "", "none":
 	default:
-		return nil, linkverdict.New(linkverdict.Unsupported, "Unsupported VLESS security.")
+		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VLESS security")
 	}
 
 	switch network {
@@ -1198,7 +1198,7 @@ func trojanProxy(link, name string) (map[string]any, error) {
 		return nil, err
 	}
 	if u.User.Username() == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing Trojan password.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing Trojan password")
 	}
 	q := sharelink.ParseQuery(u.RawQuery)
 	p := map[string]any{
@@ -1238,17 +1238,17 @@ func applyTrojanReality(p map[string]any, q url.Values) error {
 		return nil
 	}
 	if strings.TrimSpace(q.Get("pbk")) == "" {
-		return linkverdict.New(linkverdict.Invalid, "Trojan REALITY requires a public key.")
+		return linkverdict.New(linkverdict.Invalid, "missing public key for Trojan REALITY")
 	}
 	// mihomo's Trojan dials REALITY only on plain TCP and gRPC; its WebSocket
 	// branch dials ordinary TLS.
 	switch network := strings.ToLower(strings.TrimSpace(q.Get("type"))); network {
 	case "tcp", "raw", "", "grpc":
 	default:
-		return linkverdict.New(linkverdict.Unsupported, "Trojan REALITY does not support this transport.")
+		return linkverdict.New(linkverdict.Unsupported, "unsupported transport for Trojan REALITY")
 	}
 	if q.Get("spx") != "" {
-		return linkverdict.New(linkverdict.Unsupported, "Trojan REALITY does not support a spider path.")
+		return linkverdict.New(linkverdict.Unsupported, "cannot use a spider path with Trojan REALITY")
 	}
 	applyRealityOpts(p, q)
 	return nil
@@ -1262,7 +1262,7 @@ func applyTrojanTransport(p map[string]any, q url.Values) error {
 	switch network {
 	case "tcp", "raw", "":
 		if header := strings.ToLower(strings.TrimSpace(q.Get("headerType"))); header != "" && header != "none" {
-			return linkverdict.New(linkverdict.Unsupported, "Unsupported Trojan TCP header.")
+			return linkverdict.New(linkverdict.Unsupported, "unsupported Trojan TCP header")
 		}
 	case "ws", "websocket", "httpupgrade":
 		p["network"] = "ws"
@@ -1281,7 +1281,7 @@ func applyTrojanTransport(p map[string]any, q url.Values) error {
 		p["network"] = "grpc"
 		p["grpc-opts"] = map[string]any{"grpc-service-name": q.Get("serviceName")}
 	default:
-		return linkverdict.New(linkverdict.Unsupported, "Unsupported Trojan transport.")
+		return linkverdict.New(linkverdict.Unsupported, "unsupported Trojan transport")
 	}
 	return nil
 }
@@ -1293,11 +1293,11 @@ func hysteria2Proxy(link, name string) (map[string]any, error) {
 	}
 	u, err := url.Parse(normalized)
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "Malformed Hysteria2 link.", logfmt.WithoutURL(err))
+		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed Hysteria2 link", logfmt.WithoutURL(err))
 	}
 	host := u.Hostname()
 	if host == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing Hysteria2 server host.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing Hysteria2 server host")
 	}
 	port, ports, err := hy2Ports(portSpec)
 	if err != nil {
@@ -1381,7 +1381,7 @@ func hysteria2Proxy(link, name string) (map[string]any, error) {
 func normalizeHy2Link(link string) (normalized, portSpec string, err error) {
 	schemeIdx := strings.Index(link, "://")
 	if schemeIdx < 0 {
-		return "", "", linkverdict.New(linkverdict.Malformed, "Missing Hysteria2 scheme.")
+		return "", "", linkverdict.New(linkverdict.Malformed, "missing Hysteria2 scheme")
 	}
 	prefix := link[:schemeIdx+3]
 	rest := link[schemeIdx+3:]
@@ -1402,7 +1402,7 @@ func normalizeHy2Link(link string) (normalized, portSpec string, err error) {
 
 	host, portSpec := hy2SplitHostPort(hostport)
 	if host == "" {
-		return "", "", linkverdict.New(linkverdict.Malformed, "Missing Hysteria2 server host.")
+		return "", "", linkverdict.New(linkverdict.Malformed, "missing Hysteria2 server host")
 	}
 	firstPort := "443"
 	if portSpec != "" {
@@ -1460,7 +1460,7 @@ func hy2Ports(portSpec string) (port int, ports string, err error) {
 	}
 	if n, err := strconv.Atoi(portSpec); err == nil {
 		if n <= 0 || n > 65535 {
-			return 0, "", linkverdict.New(linkverdict.Invalid, "Hysteria2 invalid port: expected a number from 1 to 65535.")
+			return 0, "", linkverdict.New(linkverdict.Invalid, "invalid Hysteria2 port: expected a number from 1 to 65535")
 		}
 		return n, "", nil
 	}
@@ -1470,7 +1470,7 @@ func hy2Ports(portSpec string) (port int, ports string, err error) {
 	}
 	n, err := strconv.Atoi(first)
 	if err != nil || n <= 0 || n > 65535 {
-		return 0, "", linkverdict.New(linkverdict.Invalid, "Hysteria2 invalid port range.")
+		return 0, "", linkverdict.New(linkverdict.Invalid, "invalid Hysteria2 port range")
 	}
 	return n, portSpec, nil
 }
@@ -1481,17 +1481,17 @@ func hy2Ports(portSpec string) (port int, ports string, err error) {
 func wireguardProxy(link, name string) (map[string]any, error) {
 	ini, err := awgconfig.NormalizeToINI(link)
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "Malformed WireGuard configuration.", err)
+		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed WireGuard configuration", err)
 	}
 	iface, peers := awgconfig.ParseINI(ini)
 	if len(peers) == 0 {
-		return nil, linkverdict.New(linkverdict.Malformed, "WireGuard configuration has no peer.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing peer in WireGuard configuration")
 	}
 	if iface["privatekey"] == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing WireGuard private key.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing WireGuard private key")
 	}
 	if _, ok := decodeWireGuardKey(iface["privatekey"]); !ok {
-		return nil, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard private key.")
+		return nil, linkverdict.New(linkverdict.Invalid, "invalid WireGuard private key")
 	}
 	wgPeers := make([]wireguardPeer, len(peers))
 	for i, peer := range peers {
@@ -1507,15 +1507,15 @@ func wireguardProxy(link, name string) (map[string]any, error) {
 	for i, peer := range wgPeers {
 		id, ok := decodeWireGuardKey(peer.publicKey)
 		if !ok {
-			return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard peer public key."))
+			return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "invalid WireGuard peer public key"))
 		}
 		if peer.presharedKey != "" {
 			if _, ok := decodeWireGuardKey(peer.presharedKey); !ok {
-				return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard peer pre-shared key."))
+				return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "invalid WireGuard peer pre-shared key"))
 			}
 		}
 		if seenKeys[id] {
-			return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "Repeated WireGuard peer public key."))
+			return nil, fmt.Errorf("awg peer %d: %w", i+1, linkverdict.New(linkverdict.Invalid, "repeated WireGuard peer public key"))
 		}
 		seenKeys[id] = true
 	}
@@ -1583,14 +1583,14 @@ func wireguardProxy(link, name string) (map[string]any, error) {
 
 	awgOpt, err := amneziaOption(iface)
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Invalid, "Invalid AmneziaWG options.", err)
+		return nil, linkverdict.Wrap(linkverdict.Invalid, "invalid AmneziaWG options", err)
 	}
 	maxKeepalive := int64(math.MaxUint16)
 	if awgOpt["version"] == 3 {
 		maxKeepalive = min(int64(math.MaxUint32), int64(math.MaxInt))
 	}
 	if keepalive > maxKeepalive {
-		return nil, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard persistent keepalive.")
+		return nil, linkverdict.New(linkverdict.Invalid, "invalid WireGuard persistent keepalive")
 	}
 	if keepalive > 0 {
 		p["persistent-keepalive"] = int(keepalive)
@@ -1624,23 +1624,23 @@ func readWireGuardPeer(peer map[string]string, several bool) (wireguardPeer, err
 	var w wireguardPeer
 	host, portStr, err := net.SplitHostPort(peer["endpoint"])
 	if err != nil {
-		return w, linkverdict.Wrap(linkverdict.Malformed, "Malformed WireGuard peer endpoint.", err)
+		return w, linkverdict.Wrap(linkverdict.Malformed, "malformed WireGuard peer endpoint", err)
 	}
 	port, err := linkPort(portStr)
 	if err != nil {
 		return w, fmt.Errorf("awg endpoint port: %w", err)
 	}
 	if host == "" {
-		return w, linkverdict.New(linkverdict.Malformed, "Missing WireGuard peer host.")
+		return w, linkverdict.New(linkverdict.Malformed, "missing WireGuard peer host")
 	}
 	if peer["publickey"] == "" {
-		return w, linkverdict.New(linkverdict.Malformed, "Missing WireGuard peer public key.")
+		return w, linkverdict.New(linkverdict.Malformed, "missing WireGuard peer public key")
 	}
 	w.host, w.port, w.publicKey, w.presharedKey = host, port, peer["publickey"], peer["presharedkey"]
 	if v := peer["reserved"]; v != "" {
 		b, err := awgconfig.ReservedBytes(v)
 		if err != nil {
-			return w, linkverdict.Wrap(linkverdict.Invalid, "Invalid WireGuard reserved bytes.", err)
+			return w, linkverdict.Wrap(linkverdict.Invalid, "invalid WireGuard reserved bytes", err)
 		}
 		if b != [3]byte{} {
 			w.reserved = []int{int(b[0]), int(b[1]), int(b[2])}
@@ -1649,7 +1649,7 @@ func readWireGuardPeer(peer map[string]string, several bool) (wireguardPeer, err
 	w.allowedIPs = splitCSV(peer["allowedips"])
 	if len(w.allowedIPs) == 0 {
 		if several {
-			return w, linkverdict.New(linkverdict.Malformed, "Missing WireGuard peer AllowedIPs.")
+			return w, linkverdict.New(linkverdict.Malformed, "missing WireGuard peer AllowedIPs")
 		}
 		w.allowedIPs = []string{"0.0.0.0/0", "::/0"}
 	}
@@ -1657,7 +1657,7 @@ func readWireGuardPeer(peer map[string]string, several bool) (wireguardPeer, err
 	if several {
 		for _, prefix := range w.allowedIPs {
 			if _, err := netip.ParsePrefix(strings.TrimPrefix(prefix, "-")); err != nil {
-				return w, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard peer AllowedIPs.")
+				return w, linkverdict.New(linkverdict.Invalid, "invalid WireGuard peer AllowedIPs")
 			}
 		}
 	}
@@ -1668,12 +1668,12 @@ func readWireGuardPeer(peer map[string]string, several bool) (wireguardPeer, err
 			low, high, ranged := strings.Cut(raw, "-")
 			low = strings.TrimPrefix(strings.TrimSpace(low), "+")
 			if !ranged || awgconfig.CheckRange(low+"-"+strings.TrimSpace(high)) != nil {
-				return w, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard persistent keepalive.")
+				return w, linkverdict.New(linkverdict.Invalid, "invalid WireGuard persistent keepalive")
 			}
 			w.keepalive, _ = strconv.ParseInt(low, 10, 64)
 		}
 		if w.keepalive < 0 || w.keepalive > math.MaxUint32 {
-			return w, linkverdict.New(linkverdict.Invalid, "Invalid WireGuard persistent keepalive.")
+			return w, linkverdict.New(linkverdict.Invalid, "invalid WireGuard persistent keepalive")
 		}
 	}
 	return w, nil
@@ -1874,7 +1874,7 @@ func ssProxy(link, name string) (map[string]any, error) {
 
 	at := strings.LastIndex(body, "@")
 	if at < 0 {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing Shadowsocks server host and port.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing Shadowsocks server host and port")
 	}
 	userInfo, hostPort := body[:at], body[at+1:]
 
@@ -1886,16 +1886,16 @@ func ssProxy(link, name string) (map[string]any, error) {
 	}
 	colon := strings.IndexByte(userInfo, ':')
 	if colon < 0 {
-		return nil, linkverdict.New(linkverdict.Malformed, "Shadowsocks link requires a method and password.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing method or password for Shadowsocks")
 	}
 	method, password := userInfo[:colon], userInfo[colon+1:]
 
 	host, portStr, err := net.SplitHostPort(hostPort)
 	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "Malformed Shadowsocks server address.", err)
+		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed Shadowsocks server address", err)
 	}
 	if host == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "Missing Shadowsocks server host.")
+		return nil, linkverdict.New(linkverdict.Malformed, "missing Shadowsocks server host")
 	}
 	port, err := linkPort(portStr)
 	if err != nil {

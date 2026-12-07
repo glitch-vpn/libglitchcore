@@ -16,18 +16,18 @@ func validateProxyTLS(p map[string]any) error {
 	_, reality := p["reality-opts"]
 	if p["network"] == "xhttp" && isXHTTPH3(p["alpn"]) {
 		if reality {
-			return linkverdict.New(linkverdict.Unsupported, "XHTTP over HTTP/3 does not support REALITY.")
+			return linkverdict.New(linkverdict.Unsupported, "cannot use REALITY with XHTTP over HTTP/3")
 		}
 	} else {
 		fp, _ := p["client-fingerprint"].(string)
 		switch fp {
 		case "", "none":
 			if reality {
-				return linkverdict.New(linkverdict.Invalid, "REALITY requires a client fingerprint.")
+				return linkverdict.New(linkverdict.Invalid, "missing client fingerprint for REALITY")
 			}
 		default:
 			if !validLinkFingerprint(fp) {
-				return linkverdict.New(linkverdict.Invalid, "Unknown TLS client fingerprint.")
+				return linkverdict.New(linkverdict.Invalid, "unknown TLS client fingerprint")
 			}
 		}
 	}
