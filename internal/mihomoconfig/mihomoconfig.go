@@ -141,6 +141,14 @@ func ValidFingerprint(fp string) bool {
 
 // BuildConfig: one link -> that proxy; multiple -> balancer group.
 func BuildConfig(links []string, in Inbound, opts Options, prof routing.Profile) (*config.Config, error) {
+	raw, err := BuildRawConfig(links, in, opts, prof)
+	if err != nil {
+		return nil, err
+	}
+	return config.ParseRawConfig(raw)
+}
+
+func BuildRawConfig(links []string, in Inbound, opts Options, prof routing.Profile) (*config.RawConfig, error) {
 	raw, geoRules, err := buildRaw(links, in, opts, prof)
 	if err != nil {
 		return nil, err
@@ -153,7 +161,7 @@ func BuildConfig(links []string, in Inbound, opts Options, prof routing.Profile)
 	if err := checkGeoAssets(geoRules, filter); err != nil {
 		return nil, err
 	}
-	return config.ParseRawConfig(raw)
+	return raw, nil
 }
 
 // buildRaw is the config as mihomo reads it before parsing, with the rules

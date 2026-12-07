@@ -392,9 +392,31 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	}
 	startMihomoLogBridge()
 
-	cfg, err := mihomoconfig.BuildConfig(links, inbound,
+	raw, err := mihomoconfig.BuildRawConfig(links, inbound,
 		mihomoconfig.Options{Strategy: o.strategy, DisableSniffing: !o.sniffing, ProbeURL: o.probeURL, Fingerprint: o.fingerprint, HopResolver: hopResolver(dns)}, prof)
 	if err != nil {
+		stopMihomoLogBridge()
+		x.releaseDesktopAdapter()
+		return fmt.Errorf("[mihomo] config build: %w", err)
+	}
+	exitNames := mihomoconfig.ProxyNames(links)
+	parse := func() (*mihomoCfg.Config, error) {
+		// The parser can trim the raw IPv6 settings as interfaces change.
+		settings := *raw
+		cfg, err := mihomoCfg.ParseRawConfig(&settings)
+		if err == nil {
+			countMihomoOffExit(cfg, &mihomoSessionTraffic, exitNames)
+		}
+		return cfg, err
+	}
+	apply := func(cfg *mihomoCfg.Config, force bool) {
+		applyMihomoConfig(cfg, inbound, bridge != nil, prof, force)
+	}
+
+	mihomoConfigMu.Lock()
+	cfg, err := parse()
+	if err != nil {
+		mihomoConfigMu.Unlock()
 		stopMihomoLogBridge()
 		x.releaseDesktopAdapter()
 		return fmt.Errorf("[mihomo] config build: %w", err)
@@ -403,7 +425,6 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	if bridge != nil {
 		bridge.adoptDirectBlocks(cfg, prof)
 	}
-	countMihomoOffExit(cfg, &mihomoSessionTraffic, mihomoconfig.ProxyNames(links))
 	mihomoSessionTraffic.startSession()
 
 	log.Println("[mihomo] applying config")
@@ -413,9 +434,11 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	// ApplyConfig is void but blocks through TUN creation; a cleared TUN Enable
 	// flag is the only success signal (checked below, native TUN mode only).
 	applyStarted := time.Now()
-	applyMihomoConfig(cfg, inbound, bridge != nil, prof)
+	apply(cfg, true)
+	tunStarted := listener.GetTunConf().Enable
+	mihomoConfigMu.Unlock()
 	logTunStep("mihomo config applied", applyStarted)
-	if bridge == nil && proxyPort <= 0 && !listener.GetTunConf().Enable {
+	if bridge == nil && proxyPort <= 0 && !tunStarted {
 		mihomoTeardown()
 		x.releaseDesktopAdapter()
 		return fmt.Errorf("[mihomo] TUN listener failed to start (see mihomo logs)")
@@ -445,6 +468,7 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		timings: o.liveness,
 		traffic: x.mihomoLivenessTraffic,
 		probe:   tunnelProber(x.mihomoProbeDial(links, inbound, mark), o.probeURL),
+		reset:   func() { x.resetMihomoConnections(mark, parse, apply) },
 	})
 	log.Println("[mihomo] started")
 	return nil
@@ -469,7 +493,7 @@ func (x *CoreController) mihomoTunnelDial(proxy string, mark int64) tunnelDialFu
 		if proxy == "" {
 			return inner.HandleTcp(mihomoTunnel.Tunnel, addr, proxy)
 		}
-		pinned, ok := mihomoTunnel.Proxies()[proxy]
+		pinned, ok := mihomoProxy(proxy)
 		if !ok {
 			return nil, fmt.Errorf("proxy %s not found", proxy)
 		}
@@ -510,7 +534,7 @@ func (x *CoreController) initMihomoServerState(links []string, o engineOpts) {
 		nameIdx[n] = i
 	}
 	x.startSelectionWatch(sel, func() int {
-		p, ok := mihomoTunnel.Proxies()[mihomoconfig.GroupTag]
+		p, ok := mihomoProxy(mihomoconfig.GroupTag)
 		if !ok || p == nil {
 			return -1
 		}
@@ -530,12 +554,15 @@ const mihomoTeardownConfig = "log-level: silent"
 
 // Safe under coreMutex - no controller re-entry.
 func mihomoTeardown() {
+	mihomoConfigMu.Lock()
+	defer mihomoConfigMu.Unlock()
 	// The listeners and the TUN close first, so the resolver stands until no
 	// packet can arrive: a query between the two would otherwise be answered
 	// by mihomo's system client, plain.
 	shutdownStarted := time.Now()
 	executor.Shutdown()
 	logTunStep("mihomo listeners and TUN shut down", shutdownStarted)
+	closeMihomoProxies()
 	mihomoDirectLookup.set(nil)
 	if empty, err := mihomoCfg.Parse([]byte(mihomoTeardownConfig)); err == nil {
 		emptyStarted := time.Now()
@@ -544,10 +571,7 @@ func mihomoTeardown() {
 	}
 	// mihomo's tunnel outlives the session and keeps each flow until its own
 	// timeout; a stopped session ends the flows it opened.
-	statistic.DefaultManager.Range(func(t statistic.Tracker) bool {
-		_ = t.Close()
-		return true
-	})
+	closeMihomoConnections()
 	stopMihomoLogBridge()
 	stopMihomoConnInspector()
 }

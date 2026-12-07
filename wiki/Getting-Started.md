@@ -46,13 +46,15 @@ UI can hide what is not there.
 ## Recovering a stalled link
 
 `linkUp` in the traffic stats reflects traffic received through the exit or
-the result of a tunnel probe. When xray's link reads down, the core closes
-the session's server sockets and probes immediately. If the link remains
-down, it repeats the reset after waits of 10, 30 and 60 seconds, then at
+the result of a tunnel probe. When the link reads down, the core resets
+server connections and probes immediately. Xray closes the session's server
+sockets. Mihomo closes the old outbounds and tracked connections, then
+applies the session's config with fresh outbounds. If the link remains down,
+the core repeats the reset after waits of 10, 30 and 60 seconds, then at
 `livenessIntervalSec` (30 seconds by default). Recovery clears the schedule.
 
-On Android, the network-change callback can request the same socket reset
-and immediate probe for xray through `GlitchVpnService.nativeEngineResetConnections()`.
+On Android, the network-change callback can request the same connection reset
+and immediate probe through `GlitchVpnService.nativeEngineResetConnections()`.
 The JNI method takes no arguments and returns `void`. The engine keeps its
 TUN and session while its transports reconnect.
 

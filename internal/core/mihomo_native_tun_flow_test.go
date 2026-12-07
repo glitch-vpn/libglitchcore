@@ -76,7 +76,7 @@ func TestMihomoNativeTun_RoutesByAppAndByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Proxies[target] = recorder
-	applyMihomoConfig(cfg, inbound, false, prof)
+	applyMihomoConfig(cfg, inbound, false, prof, true)
 
 	routed := mihomoLog.Subscribe()
 	t.Cleanup(func() { mihomoLog.UnSubscribe(routed) })
@@ -163,7 +163,7 @@ func TestMihomoNativeTun_DirectAppNamedFlowMeetsAddressBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Proxies[target] = recorder
-	applyMihomoConfig(cfg, inbound, false, prof)
+	applyMihomoConfig(cfg, inbound, false, prof, true)
 
 	routed := mihomoLog.Subscribe()
 	t.Cleanup(func() { mihomoLog.UnSubscribe(routed) })

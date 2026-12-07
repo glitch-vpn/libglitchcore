@@ -108,7 +108,7 @@ func startNativeDirectApp(t *testing.T, prof routing.Profile, directResolverAddr
 		t.Fatal(err)
 	}
 	cfg.Proxies[target] = recorder
-	applyMihomoConfig(cfg, inbound, false, prof)
+	applyMihomoConfig(cfg, inbound, false, prof, true)
 }
 
 var nativeDirectAppProfile = routing.Profile{

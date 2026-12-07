@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
+	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/dns"
-	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 )
 
 // mihomoProbeDial is the liveness probe's dial. In a pool with a WireGuard or
@@ -35,11 +35,7 @@ func (x *CoreController) mihomoProbeDial(links []string, inbound mihomoconfig.In
 // the device, and `system://` and `dhcp://` resolvers ask from the device
 // (resolveInsideTunnel in mihomoconfig).
 func mihomoProbeResolver(target string, servers []string) func(ctx context.Context, host string) (netip.Addr, error) {
-	newResolver := func() (probeResolver, error) {
-		pinned, ok := mihomoTunnel.Proxies()[target]
-		if !ok {
-			return nil, fmt.Errorf("proxy %s not found", target)
-		}
+	newResolver := func(pinned C.Proxy) (probeResolver, error) {
 		nameServers, err := dns.ParseNameServer(servers)
 		if err != nil {
 			return nil, err
@@ -51,20 +47,29 @@ func mihomoProbeResolver(target string, servers []string) func(ctx context.Conte
 	}
 	var mu sync.Mutex
 	var shared probeResolver
-	sharedResolver := func() (probeResolver, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if shared == nil {
-			resolver, err := newResolver()
-			if err != nil {
-				return nil, err
-			}
-			shared = resolver
-		}
-		return shared, nil
-	}
+	var sharedProxy C.Proxy
 	return func(ctx context.Context, host string) (netip.Addr, error) {
-		return lookupIPv4Retransmitting(ctx, probeLookupFirstWait, sharedResolver, newResolver, host)
+		pinned, ok := mihomoProxy(target)
+		if !ok {
+			return netip.Addr{}, fmt.Errorf("proxy %s not found", target)
+		}
+		fresh := func() (probeResolver, error) { return newResolver(pinned) }
+		sharedResolver := func() (probeResolver, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if sharedProxy != pinned {
+				next, err := fresh()
+				if err != nil {
+					return nil, err
+				}
+				if shared != nil {
+					shared.ResetConnection()
+				}
+				shared, sharedProxy = next, pinned
+			}
+			return shared, nil
+		}
+		return lookupIPv4Retransmitting(ctx, probeLookupFirstWait, sharedResolver, fresh, host)
 	}
 }
 

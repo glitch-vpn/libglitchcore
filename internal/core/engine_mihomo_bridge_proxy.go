@@ -49,14 +49,6 @@ type mihomoBridgeProxy struct {
 	// name, then every address the direct resolvers answer, and a flow one of
 	// them refuses, or one they cannot answer, is refused here.
 	directBlocks []C.Rule
-	// hostMapper and directResolver are mihomo's, taken once its session was
-	// applied: stopping the session replaces both while flows still arrive,
-	// and a read of the package's variables could meet that write.
-	hostMapper     resolver.Enhancer
-	directResolver resolver.Resolver
-	// direct is mihomo's DIRECT outbound, dialing the checked addresses of a
-	// named flow here, with the dialer options (interface, protect) it holds.
-	direct C.Proxy
 }
 
 // destination is what the flow is dialed at: dst, or, with the blocks checked
@@ -66,19 +58,22 @@ func (p *mihomoBridgeProxy) destination(ctx context.Context, dst netip.Addr) (ho
 	if p.directBlocks == nil {
 		return "", []netip.Addr{dst}, nil
 	}
-	if p.hostMapper == nil {
+	mihomoConfigMu.RLock()
+	mapper, directResolver := resolver.DefaultHostMapper, resolver.DirectHostResolver
+	mihomoConfigMu.RUnlock()
+	if mapper == nil {
 		return "", []netip.Addr{dst}, nil
 	}
-	host, ok := p.hostMapper.FindHostByIP(dst)
+	host, ok := mapper.FindHostByIP(dst)
 	if !ok {
-		if p.hostMapper.IsFakeIP(dst) {
+		if mapper.IsFakeIP(dst) {
 			return "", nil, errFakeRecordMissing
 		}
 		return "", []netip.Addr{dst}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, resolver.DefaultDNSTimeout)
 	defer cancel()
-	addresses, err := p.directAddresses(ctx, host)
+	addresses, err := p.directAddresses(ctx, host, directResolver)
 	if err != nil {
 		return "", nil, err
 	}
@@ -89,7 +84,7 @@ func (p *mihomoBridgeProxy) destination(ctx context.Context, dst netip.Addr) (ho
 // address rule against every address the direct resolvers answer for it,
 // resolved at the first such rule. It returns the addresses when no rule
 // refuses the flow.
-func (p *mihomoBridgeProxy) directAddresses(ctx context.Context, host string) ([]netip.Addr, error) {
+func (p *mihomoBridgeProxy) directAddresses(ctx context.Context, host string, directResolver resolver.Resolver) ([]netip.Addr, error) {
 	var addresses []netip.Addr
 	resolved := false
 	resolve := func() error {
@@ -98,10 +93,10 @@ func (p *mihomoBridgeProxy) directAddresses(ctx context.Context, host string) ([
 		}
 		resolved = true
 		var err error
-		if p.directResolver != nil {
-			addresses, err = resolver.LookupIPWithResolver(ctx, host, p.directResolver)
+		if directResolver != nil {
+			addresses, err = resolver.LookupIPWithResolver(ctx, host, directResolver)
 		}
-		if p.directResolver == nil || err != nil || len(addresses) == 0 {
+		if directResolver == nil || err != nil || len(addresses) == 0 {
 			// The resolver's own error may quote the name.
 			return errDirectNameUnresolved
 		}
@@ -174,7 +169,8 @@ func (p *mihomoBridgeProxy) DialContext(ctx context.Context, m *M.Metadata) (net
 // after another until one answers, through DIRECT itself: handed to mihomo's
 // tunnel, a name is looked up again and an address is mapped back to one.
 func (p *mihomoBridgeProxy) dialChecked(ctx context.Context, m *M.Metadata, host string, addresses []netip.Addr) (net.Conn, error) {
-	if p.direct == nil {
+	direct, ok := mihomoProxy("DIRECT")
+	if !ok {
 		return nil, errDirectNameUnresolved
 	}
 	ctx, cancel := context.WithTimeout(ctx, C.DefaultTCPTimeout)
@@ -195,7 +191,7 @@ func (p *mihomoBridgeProxy) dialChecked(ctx context.Context, m *M.Metadata, host
 			DstPort: m.DstPort,
 		}
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attempt)
-		conn, err := p.direct.DialContext(attemptCtx, metadata)
+		conn, err := direct.DialContext(attemptCtx, metadata)
 		cancelAttempt()
 		if err != nil {
 			dialErr = err

@@ -52,16 +52,14 @@ const directCheckedAdapter = "DIRECT-CHECKED"
 
 var errDirectFlowRefused = errors.New("direct flow refused: an address of its name is blocked or unchecked")
 
-// applyMihomoConfig starts mihomo on cfg. On the native TUN with the process
-// rules leading and an address block in the profile, a process-direct app's
-// flows meet the address blocks at the addresses they dial.
-func applyMihomoConfig(cfg *mihomoCfg.Config, inbound mihomoconfig.Inbound, bridged bool, prof routing.Profile) {
+// Process-direct flows on the native TUN meet address blocks at the addresses they dial.
+func applyMihomoConfig(cfg *mihomoCfg.Config, inbound mihomoconfig.Inbound, bridged bool, prof routing.Profile, force bool) {
 	guard := !bridged && inbound.Tun != nil && inbound.Tun.ProcessFirst && prof.HasAddressBlock()
 	if guard {
 		guardDirectAppAddressBlocks(cfg, &mihomoDirectLookup)
 	}
 	// ApplyConfig is void but blocks through TUN creation.
-	executor.ApplyConfig(cfg, true)
+	executor.ApplyConfig(cfg, force)
 	if guard {
 		mihomoDirectLookup.set(resolver.DirectHostResolver)
 	}

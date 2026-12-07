@@ -8,10 +8,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
-	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 	t2sproxy "github.com/xjasonlyu/tun2socks/v2/proxy"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
@@ -103,9 +101,7 @@ func mihomoBridgeProxies(x *CoreController, b *bridgeSetup, mark int64) (app, fo
 		force = &mihomoBridgeProxy{x: x, mark: mark, inName: mihomoconfig.ForceProxyInName}
 	}
 	if b.forceDirect {
-		direct = &mihomoBridgeProxy{x: x, mark: mark, inName: mihomoconfig.ForceDirectInName, directBlocks: b.directBlocks,
-			hostMapper: resolver.DefaultHostMapper, directResolver: resolver.DirectHostResolver,
-			direct: mihomoTunnel.Proxies()["DIRECT"]}
+		direct = &mihomoBridgeProxy{x: x, mark: mark, inName: mihomoconfig.ForceDirectInName, directBlocks: b.directBlocks}
 	}
 	return app, force, direct
 }
