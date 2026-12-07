@@ -19,6 +19,7 @@ is one consumer, not the only shape.
 ## Pages
 
 * **[Getting Started](Getting-Started)** — start a tunnel, read events, stop it.
+* **[Check Links](Check-Links)** — check which engines can build a link.
 * **[Engine Compositions](Engine-Compositions)** — ship only the engines you
   need; sizes and licence consequences.
 * **[Bottlenecks](Bottlenecks)** — what this does not do, and the sharp edges

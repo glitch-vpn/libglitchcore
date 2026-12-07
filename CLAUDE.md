@@ -84,6 +84,9 @@ internal/
   proxylink/               # socks:// and http(s):// proxy links -> one shape
   pinger/                  # MeasurePings (standalone per-engine probes) and the dial through one link
   linkrelay/               # OpenLinkRelay/CloseLinkRelay: a loopback SOCKS5 listener over that dial, no session
+  linkcheck/               # CheckLinks: offline per-engine link checks
+  linkverdict/             # refusal codes and safe verdict details
+  xraydialer/instance/     # xray instance construction and outbound checks
   liveness/                # up/down debounce tracker
   smoke/                   # end-to-end self-verification (integration tag)
   loopbackport/            # loopback ports free on TCP and UDP, for the tests
