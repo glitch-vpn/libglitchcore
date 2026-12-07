@@ -1,0 +1,116 @@
+package core
+
+import (
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/glitch-vpn/libglitchcore/internal/liveness"
+)
+
+func TestLiveness_ServerResetSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var x CoreController
+		link := &fakeTunnel{}
+		link.cut.Store(true)
+		timings := defaultLivenessTimings()
+		timings.idle = 17 * time.Second
+		var resets []time.Time
+		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+			if !linkIs(&x, liveness.StateDown) {
+				t.Error("automatic reset ran before the link read down")
+			}
+			resets = append(resets, time.Now())
+		}})
+		defer x.stopLiveness()
+
+		time.Sleep(timings.stall + timings.probeTimeout - time.Millisecond)
+		synctest.Wait()
+		if len(resets) != 0 {
+			t.Fatalf("reset before the failed probe round finished: %v", resets)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if len(resets) != 1 || !resets[0].Equal(time.Now()) {
+			t.Fatalf("first reset = %v, want one immediately when link reads down", resets)
+		}
+		first := resets[0]
+		for i, wait := range []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, timings.idle, timings.idle} {
+			time.Sleep(wait - time.Millisecond)
+			synctest.Wait()
+			if len(resets) != i+1 {
+				t.Fatalf("before retry %d: got %d resets", i+1, len(resets))
+			}
+			time.Sleep(time.Millisecond)
+			synctest.Wait()
+			if len(resets) != i+2 || !resets[i+1].Equal(time.Now()) {
+				t.Fatalf("retry %d did not reset after %s: %v", i+1, wait, resets)
+			}
+		}
+		starts := link.startOffsets(first)
+		for _, at := range resets {
+			if !slices.Contains(starts, at.Sub(first)) {
+				t.Fatalf("reset at %s did not probe immediately, starts = %v", at.Sub(first), starts)
+			}
+		}
+
+		link.cut.Store(false)
+		link.rx.Add(1)
+		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		time.Sleep(2 * timings.idle)
+		synctest.Wait()
+		if len(resets) != 6 {
+			t.Fatalf("retry after recovery: %v", resets)
+		}
+
+		link.cut.Store(true)
+		link.tx.Add(1)
+		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		synctest.Wait()
+		if len(resets) != 7 {
+			t.Fatalf("second outage did not reset immediately: %v", resets)
+		}
+		time.Sleep(time.Until(resets[6].Add(10 * time.Second)))
+		synctest.Wait()
+		if len(resets) != 8 || resets[7].Sub(resets[6]) != 10*time.Second {
+			t.Fatalf("second outage did not restart the schedule: %v", resets)
+		}
+	})
+}
+
+func TestLiveness_RequestedResetReplacesInFlightProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var x CoreController
+		link := &fakeTunnel{latency: time.Second}
+		started := time.Now()
+		var resets int
+		x.startLiveness(livenessParams{probe: link.probe, reset: func() { resets++ }})
+		defer x.stopLiveness()
+
+		time.Sleep(500 * time.Millisecond)
+		x.requestServerConnectionReset()
+		synctest.Wait()
+		if starts := link.startOffsets(started); resets != 1 || !slices.Equal(starts, []time.Duration{0, 500 * time.Millisecond}) {
+			t.Fatalf("in-flight probe: resets = %d, probe starts = %v", resets, starts)
+		}
+		if got := link.inFlight.Load(); got != 1 {
+			t.Fatalf("%d probes in flight after reset, want one", got)
+		}
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !linkIs(&x, liveness.StateUp) {
+			t.Fatal("link did not read up after the replacement probe answered")
+		}
+		x.requestServerConnectionReset()
+		synctest.Wait()
+		if starts := link.startOffsets(started); resets != 2 || !slices.Equal(starts, []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond}) {
+			t.Fatalf("idle link: resets = %d, probe starts = %v", resets, starts)
+		}
+		x.stopLiveness()
+		if got := link.inFlight.Load(); got != 0 {
+			t.Fatalf("%d probes in flight after stop", got)
+		}
+	})
+}

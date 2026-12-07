@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -15,6 +16,13 @@ import (
 )
 
 const defaultLivenessProbeURL = "https://www.gstatic.com/generate_204"
+
+var (
+	errResetRequested = errors.New("server socket reset requested")
+	errResetDue       = errors.New("server socket reset due")
+)
+
+var downResetDelays = [...]time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}
 
 // livenessTimings are the loop's waits. Each is a default a caller changes
 // through the EngineStart option named in its comment.
@@ -71,7 +79,7 @@ func livenessTimingsFromOpts(o map[string]string) livenessTimings {
 // success. Otherwise failures counts the probes that failed and err is the first
 // one's error; a probe that failed before the stall counts alone, and the caller
 // retries it after the quick interval.
-func probeRound(ctx context.Context, timings livenessTimings, second bool, probe func(ctx context.Context) (time.Duration, error)) (elapsed time.Duration, failures int, err error) {
+func probeRound(ctx context.Context, timings livenessTimings, second bool, probe func(ctx context.Context) (time.Duration, error), reset <-chan struct{}) (elapsed time.Duration, failures int, err error) {
 	type outcome struct {
 		elapsed time.Duration
 		err     error
@@ -98,6 +106,10 @@ func probeRound(ctx context.Context, timings livenessTimings, second bool, probe
 	defer stall.Stop()
 	for {
 		select {
+		case <-reset:
+			return 0, 0, errResetRequested
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
 		case <-stall.C:
 			if second && launched == 1 {
 				launch()
@@ -175,9 +187,9 @@ func (b *probeBackoff) answered(timings livenessTimings) {
 // interval, each with its own timeout and never more than maxProbesInFlight at
 // once, until one answers or the tunnel's own data arrives, so a link coming
 // back is met by a probe that started after it did while one that stays down is
-// asked about no more than once an idle interval. answered is false only when
-// ctx ended first.
-func probeUntilAnswered(ctx context.Context, timings livenessTimings, backoff *probeBackoff, probe func(ctx context.Context) (time.Duration, error), dataArrived func() bool) (elapsed time.Duration, answered bool) {
+// asked about no more than once an idle interval between resets.
+func probeUntilAnswered(ctx context.Context, p livenessParams, backoff *probeBackoff, dataArrived func() bool, force bool, reset <-chan struct{}, resetAt <-chan time.Time) (time.Duration, error) {
+	timings := p.timings
 	round, cancelRound := context.WithCancel(ctx)
 	var running sync.WaitGroup
 	defer running.Wait()
@@ -192,7 +204,7 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, backoff *p
 			defer running.Done()
 			attempt, cancel := context.WithTimeout(round, timings.probeTimeout)
 			defer cancel()
-			if took, err := probe(attempt); err == nil {
+			if took, err := p.probe(attempt); err == nil {
 				select {
 				case answers <- took:
 				default:
@@ -202,7 +214,11 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, backoff *p
 		}()
 	}
 
-	launchAt := time.NewTimer(max(0, time.Until(backoff.notBefore)))
+	wait := max(0, time.Until(backoff.notBefore))
+	if force {
+		wait = 0
+	}
+	launchAt := time.NewTimer(wait)
 	defer launchAt.Stop()
 	launchDue := false
 	launchAndSchedule := func() {
@@ -216,7 +232,14 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, backoff *p
 	for {
 		select {
 		case took := <-answers:
-			return took, true
+			return took, nil
+		case <-reset:
+			return 0, errResetRequested
+		case <-resetAt:
+			if dataArrived() {
+				return -1, nil
+			}
+			return 0, errResetDue
 		case <-ended:
 			inFlight--
 			if launchDue {
@@ -230,10 +253,10 @@ func probeUntilAnswered(ctx context.Context, timings livenessTimings, backoff *p
 			}
 		case <-dataCheck.C:
 			if dataArrived() {
-				return -1, true
+				return -1, nil
 			}
 		case <-ctx.Done():
-			return 0, false
+			return 0, ctx.Err()
 		}
 	}
 }
@@ -248,6 +271,7 @@ type livenessParams struct {
 	timings livenessTimings
 	probe   func(ctx context.Context) (time.Duration, error)
 	traffic func() (rx, tx uint64, ok bool)
+	reset   func()
 }
 
 // startLiveness decides the link's state from the user's own traffic first:
@@ -273,8 +297,12 @@ func (x *CoreController) startLiveness(p livenessParams) {
 
 	quit := make(chan struct{})
 	done := make(chan struct{})
+	var requests chan struct{}
+	if p.reset != nil {
+		requests = make(chan struct{}, 1)
+	}
 	x.loopsMu.Lock()
-	x.livenessQuit, x.livenessDone = quit, done
+	x.livenessQuit, x.livenessDone, x.livenessReset = quit, done, requests
 	x.loopsMu.Unlock()
 	log.Printf("[liveness] started for %s (idle interval %s)", p.engine, p.timings.idle)
 
@@ -301,12 +329,37 @@ func (x *CoreController) startLiveness(p livenessParams) {
 		silenceGapLongest := max(p.timings.idle, p.timings.silence)
 		timer := time.NewTimer(0)
 		defer timer.Stop()
+		retry := time.NewTimer(time.Hour)
+		retry.Stop()
+		defer retry.Stop()
+		var resetAt <-chan time.Time
+		resetCount := 0
+		forceProbe := false
+		resetNow := func(scheduled bool) {
+			p.reset()
+			forceProbe = true
+			timer.Reset(0)
+			if scheduled {
+				wait := p.timings.idle
+				if resetCount < len(downResetDelays) {
+					wait = downResetDelays[resetCount]
+					resetCount++
+				}
+				retry.Reset(wait)
+				resetAt = retry.C
+			}
+		}
 		for {
 			select {
 			case <-quit:
 				return
+			case <-requests:
+				resetNow(false)
+				continue
 			case <-timer.C:
 			}
+			force := forceProbe
+			forceProbe = false
 
 			now := time.Now()
 			currentRx, currentTx, trafficKnown := p.traffic()
@@ -316,6 +369,8 @@ func (x *CoreController) startLiveness(p livenessParams) {
 
 			probeNow, askedBySilence := false, false
 			switch {
+			case force:
+				probeNow = true
 			case received:
 			case tr.State() != liveness.StateUp || tr.Pending():
 				probeNow = true
@@ -324,7 +379,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			case now.Sub(lastProof) >= p.timings.idle:
 				probeNow = true
 			}
-			if probeNow && tr.State() != liveness.StateDown && now.Before(backoff.notBefore) {
+			if probeNow && !force && tr.State() != liveness.StateDown && now.Before(backoff.notBefore) {
 				probeNow, askedBySilence = false, false
 			}
 
@@ -366,17 +421,27 @@ func (x *CoreController) startLiveness(p livenessParams) {
 					return known && current != rx
 				}
 				if tr.State() == liveness.StateDown {
-					elapsed, answered := probeUntilAnswered(probes, p.timings, &backoff, p.probe, dataArrived)
-					if !answered {
+					elapsed, err := probeUntilAnswered(probes, p, &backoff, dataArrived, force, requests, resetAt)
+					switch err {
+					case nil:
+						proven(elapsed)
+					case errResetRequested, errResetDue:
+						resetNow(err == errResetDue)
+						continue
+					default:
 						return
 					}
-					proven(elapsed)
 				} else {
 					// A link whose probes have not answered since they last failed
 					// is not asked twice at once: the second is to tell a lost
 					// probe from a dead path, and that is settled.
-					elapsed, failures, err := probeRound(probes, p.timings, backoff.failedRounds == 0, p.probe)
+					elapsed, failures, err := probeRound(probes, p.timings, backoff.failedRounds == 0, p.probe, requests)
 					switch {
+					case err == errResetRequested:
+						resetNow(false)
+						continue
+					case probes.Err() != nil:
+						return
 					case failures == 0:
 						proven(elapsed)
 					case dataArrived():
@@ -408,8 +473,14 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			}
 			if s := tr.State(); s != liveness.StateUnknown {
 				x.linkState.Store(int32(s))
+				if s == liveness.StateDown && p.reset != nil && resetAt == nil {
+					resetNow(true)
+					continue
+				}
 			}
 			if linkRecovered {
+				retry.Stop()
+				resetAt, resetCount = nil, 0
 				// The exit IP may (re)appear or change on recovery; the round
 				// reads the link state stored above.
 				x.triggerIPResolve("link-up")
@@ -426,12 +497,21 @@ func (x *CoreController) startLiveness(p livenessParams) {
 	}()
 }
 
+func (x *CoreController) requestServerConnectionReset() {
+	x.loopsMu.Lock()
+	defer x.loopsMu.Unlock()
+	select {
+	case x.livenessReset <- struct{}{}:
+	default:
+	}
+}
+
 // Pointers swap out under the lock, close and wait happen outside it: a
 // second concurrent stop must find nil rather than double-close quit.
 func (x *CoreController) stopLiveness() {
 	x.loopsMu.Lock()
 	quit, done := x.livenessQuit, x.livenessDone
-	x.livenessQuit, x.livenessDone = nil, nil
+	x.livenessQuit, x.livenessDone, x.livenessReset = nil, nil, nil
 	x.loopsMu.Unlock()
 	if quit == nil {
 		return

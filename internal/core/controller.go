@@ -95,9 +95,10 @@ type CoreController struct {
 	// loopsMu guards the quit/done pointers of the session loops (liveness,
 	// selection watch). Held only across the pointer swap - never while
 	// waiting on done, or a loop that needs coreMutex would deadlock a stop.
-	loopsMu      sync.Mutex
-	livenessQuit chan struct{}
-	livenessDone chan struct{}
+	loopsMu       sync.Mutex
+	livenessQuit  chan struct{}
+	livenessDone  chan struct{}
+	livenessReset chan struct{}
 	// statsTransMu serializes whole start/stop transitions; statsMu still
 	// guards the fields and is what the loop itself takes.
 	statsTransMu sync.Mutex
