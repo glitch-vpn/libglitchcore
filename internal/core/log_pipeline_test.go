@@ -270,6 +270,58 @@ func TestEmitStatus_DefersInOrderDuringFFICall(t *testing.T) {
 	}
 }
 
+func TestEmitStatus_DefersWhileAnotherFFICallRemains(t *testing.T) {
+	controller := &CoreController{}
+	replaceController(t, controller)
+	entered, finishCall, callDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		runFFICall(func() int {
+			close(entered)
+			<-finishCall
+			return 0
+		})
+		close(callDone)
+	}()
+	defer func() {
+		close(finishCall)
+		<-callDone
+	}()
+	<-entered
+	runFFICall(func() int { return 0 })
+	if got := inFFICall.Load(); got != 1 {
+		t.Fatalf("active FFI calls = %d, want 1", got)
+	}
+
+	unblockSink, delivered := make(chan struct{}), make(chan struct{})
+	const message = "overlapping FFI calls"
+	setStatusSink(func(code int32, msg string) {
+		if code != EngineConnecting || msg != message {
+			return
+		}
+		<-unblockSink
+		close(delivered)
+	})
+	defer setStatusSink(nil)
+	returned := make(chan struct{})
+	go func() {
+		controller.emitStatus(EngineConnecting, message)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+		close(unblockSink)
+	case <-time.After(5 * time.Second):
+		close(unblockSink)
+		<-returned
+		t.Fatal("event was delivered synchronously during the remaining FFI call")
+	}
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deferred event was not delivered")
+	}
+}
+
 // stalledSink delivers nothing until release is closed, then records the codes
 // in the order they arrive.
 type stalledSink struct {

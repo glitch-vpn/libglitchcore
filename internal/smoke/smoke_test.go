@@ -160,6 +160,17 @@ func (e *eventLog) all(code int32) []string {
 	return append([]string(nil), e.byCode[code]...)
 }
 
+func countSessionEvents(ev *eventLog) int {
+	n := 0
+	for _, code := range []int32{
+		core.EngineConnecting, core.EngineConnected, core.EngineError,
+		core.EngineDisconnecting, core.EngineDisconnected, core.ServerEvent, core.IPEvent,
+	} {
+		n += len(ev.all(code))
+	}
+	return n
+}
+
 func (e *eventLog) last(code int32) (string, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

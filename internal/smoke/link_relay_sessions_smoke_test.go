@@ -94,14 +94,3 @@ func TestSmoke_LinkRelayRunsBesideSessions(t *testing.T) {
 		t.Error("closing the relay stopped the session")
 	}
 }
-
-func countSessionEvents(ev *eventLog) int {
-	n := 0
-	for _, code := range []int32{
-		core.EngineConnecting, core.EngineConnected, core.EngineError,
-		core.EngineDisconnecting, core.EngineDisconnected, core.ServerEvent, core.IPEvent,
-	} {
-		n += len(ev.all(code))
-	}
-	return n
-}

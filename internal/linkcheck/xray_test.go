@@ -9,6 +9,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
+	xrayLog "github.com/xtls/xray-core/common/log"
 )
 
 func TestXrayStartParity(t *testing.T) {
@@ -42,5 +43,10 @@ func buildXrayStart(link, fingerprint string) error {
 }
 
 func BenchmarkCheckXray(b *testing.B) {
+	xrayLog.RegisterHandler(discardXrayLog{})
 	benchmarkCheck(b, checkXray)
 }
+
+type discardXrayLog struct{}
+
+func (discardXrayLog) Handle(xrayLog.Message) {}

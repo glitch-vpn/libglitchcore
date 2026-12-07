@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,10 +26,10 @@ func TestSmoke_CheckLinks(t *testing.T) {
 		t.Fatal("capabilities lack linkCheck")
 	}
 
-	link := fmt.Sprintf("vless://%s@127.0.0.1:%d?encryption=none&security=none", testUUID, startVlessServer(t))
-	request, err := json.Marshal(linkcheck.Request{Links: []string{
-		link, "vless://@server.example:443",
-	}})
+	base := fmt.Sprintf("vless://%s@127.0.0.1:%d?encryption=none", testUUID, startVlessServer(t))
+	link := base + "&security=none"
+	refused := base + "&security=tls&pcs=not-a-digest"
+	request, err := json.Marshal(linkcheck.Request{Links: []string{link, refused}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,13 +61,29 @@ func TestSmoke_CheckLinks(t *testing.T) {
 				}
 				return
 			}
-			if !good.Carried || !good.LaterHop || bad.Carried || bad.Code == "" {
+			if !good.Carried || !good.LaterHop || bad.Carried || bad.Code != linkverdict.Invalid {
 				t.Fatalf("expected a chainable link and a refusal, got %+v %+v", good, bad)
+			}
+			ev := captureEvents(t)
+			if idle := check(); !slices.Equal(idle.Results, before.Results) {
+				t.Fatalf("verdict changed after initialization: %+v", idle)
 			}
 			if core.EngineIsRunning(engine) == core.ResultSuccess {
 				t.Fatal("check started a session")
 			}
-			ev := captureEvents(t)
+			if n := countSessionEvents(ev); n != 0 {
+				t.Fatalf("idle check emitted %d session events", n)
+			}
+
+			t.Run("refused", func(t *testing.T) {
+				ev := captureEvents(t)
+				startEngineInProxyMode(t, engine, refused, nil, nil)
+				if msg := ev.waitFor(t, core.EngineError, 10*time.Second); !strings.Contains(strings.ToLower(msg), "certificate pin") {
+					t.Fatalf("EngineError = %q, want certificate pin refusal", msg)
+				}
+			})
+
+			ev = captureEvents(t)
 			echo := echoBody(t, "198.51.100.27")
 			port := startEngineInProxyMode(t, engine, link, map[string]string{
 				"probeUrl": echo.URL, "resolveExternalIp": "0",
