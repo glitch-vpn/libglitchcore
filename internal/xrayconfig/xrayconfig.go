@@ -21,6 +21,7 @@ import (
 
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
+	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
@@ -225,30 +226,39 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 		return outboundFromProxy(link, tag, resolve)
 	}
 	u, err := url.Parse(link)
-	if err != nil {
-		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed share link", logfmt.WithoutURL(err))
+	var scheme string
+	if err == nil {
+		scheme = u.Scheme
+	} else if prefix, rest, ok := strings.Cut(link, ":"); ok && strings.HasPrefix(rest, "//") {
+		// An unrelated protocol can use syntax url.Parse rejects, such as a port list.
+		if prefixURL, _ := url.Parse(prefix + ":"); prefixURL != nil {
+			scheme = prefixURL.Scheme
+		}
 	}
 
-	switch strings.ToLower(u.Scheme) {
+	var build func(*url.URL, string, dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error)
+	switch scheme {
 	case "vless":
-		return outboundFromVLESS(u, tag, resolve)
+		build = outboundFromVLESS
 	case "ss":
-		ob, server, dialIP, perr := outboundFromSS(u, tag, resolve)
-		if perr != nil {
-			return nil, "", "", perr
-		}
-		return ob, server, dialIP, nil
+		build = outboundFromSS
 	case "trojan":
-		ob, server, dialIP, perr := outboundFromTrojan(u, tag, resolve)
-		if perr != nil {
-			return nil, "", "", perr
-		}
-		return ob, server, dialIP, nil
+		build = outboundFromTrojan
 	case "":
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "share link has no scheme")
+		if !awgconfig.HasInterfaceSection(link) {
+			break
+		}
+		fallthrough
 	default:
 		return nil, "", "", linkverdict.New(linkverdict.Protocol, "link protocol is not supported by xray")
 	}
+	if err != nil {
+		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed share link", logfmt.WithoutURL(err))
+	}
+	if build == nil {
+		return nil, "", "", linkverdict.New(linkverdict.Malformed, "share link has no scheme")
+	}
+	return build(u, tag, resolve)
 }
 
 func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {

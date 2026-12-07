@@ -827,7 +827,8 @@
   },
   {
     "name": "hysteria2-valid",
-    "link": "hysteria2://fixture-password@vpn.example.org:443?obfs=salamander&obfs-password=fixture-obfs&pinSHA256=1212121212121212121212121212121212121212121212121212121212121212"
+    "link": "hysteria2://fixture-password@vpn.example.org:443?obfs=salamander&obfs-password=fixture-obfs&pinSHA256=1212121212121212121212121212121212121212121212121212121212121212",
+    "xrayCode": "protocol"
   },
   {
     "name": "hysteria2-unknown-obfs",
@@ -845,7 +846,14 @@
   },
   {
     "name": "hysteria2-hop-ports-valid",
-    "link": "hysteria2://fixture-password@vpn.example.org:443,8443-8444?hop-interval=30"
+    "link": "hysteria2://fixture-password@vpn.example.org:443,8443-8444?hop-interval=30",
+    "xrayCode": "protocol",
+    "mihomoCarried": true
+  },
+  {
+    "name": "hy2-hop-ports-valid",
+    "link": "HY2://fixture-password@vpn.example.org:443,8443-8444?hop-interval=30",
+    "xrayCode": "protocol"
   },
   {
     "name": "hysteria2-hop-ports-invalid",
@@ -859,7 +867,8 @@
   },
   {
     "name": "tuic-valid",
-    "link": "tuic://00000000-0000-4000-8000-000000000001:fixture-password@vpn.example.org:443?pcs=1212121212121212121212121212121212121212121212121212121212121212"
+    "link": "tuic://00000000-0000-4000-8000-000000000001:fixture-password@vpn.example.org:443?pcs=1212121212121212121212121212121212121212121212121212121212121212",
+    "xrayCode": "protocol"
   },
   {
     "name": "tuic-pin-invalid",
@@ -880,7 +889,8 @@
   },
   {
     "name": "anytls-valid",
-    "link": "anytls://fixture-password@vpn.example.org:443"
+    "link": "anytls://fixture-password@vpn.example.org:443",
+    "xrayCode": "protocol"
   },
   {
     "name": "anytls-unsupported-transport",
@@ -889,7 +899,20 @@
   {
     "name": "wireguard-valid",
     "link": "wireguard://AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=@vpn.example.org:51820?publickey=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0%2BP0A%3D&address=192.0.2.20%2F32&reserved=1,2,3",
+    "xrayCode": "protocol",
     "mihomoCarried": true
+  },
+  {
+    "name": "wg-share-link",
+    "link": "wg://AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=@vpn.example.org:51820?publickey=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0%2BP0A%3D&address=192.0.2.20%2F32",
+    "xrayCode": "protocol",
+    "mihomoCarried": true
+  },
+  {
+    "name": "awg-share-link",
+    "link": "awg://W0ludGVyZmFjZV0K",
+    "xrayCode": "protocol",
+    "mihomoCode": "malformed"
   },
   {
     "name": "wireguard-invalid-private-key",
@@ -972,6 +995,7 @@
   {
     "name": "wireguard-ini-keepalive-off",
     "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = Off\n",
+    "xrayCode": "protocol",
     "mihomoCarried": true
   },
   {
@@ -987,11 +1011,53 @@
   {
     "name": "awg3-ini-keepalive-above-legacy-range",
     "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\nRandomTrailers = true\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = 65536\n",
+    "xrayCode": "protocol",
     "mihomoCarried": true
   },
   {
     "name": "awg3-ini-keepalive-out-of-range",
     "link": "[Interface]\nPrivateKey = AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\nAddress = 192.0.2.20/32\nRandomTrailers = true\n\n[Peer]\nPublicKey = ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=\nEndpoint = 192.0.2.10:51820\nPersistentKeepalive = 4294967296\n",
     "mihomoCode": "invalid"
+  },
+  {
+    "name": "wireguard-ini-header-only",
+    "link": "[Interface]",
+    "xrayCode": "protocol",
+    "mihomoCode": "malformed"
+  },
+  {
+    "name": "wireguard-ini-padded-header",
+    "link": "# fixture\r\n  [ interface ]\r\n[Peer]",
+    "xrayCode": "protocol"
+  },
+  {
+    "name": "vless-ini-marker-in-remark",
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls#[Interface]",
+    "xrayCarried": true
+  },
+  {
+    "name": "malformed-vless-ini-marker-in-remark",
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:bad#[Interface]",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "ini-marker-in-relative-remark",
+    "link": "notes#[Interface]",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-vmess-scheme-separator",
+    "link": "vmess:/%zz",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-https-scheme-separator",
+    "link": "https:/%zz",
+    "xrayCode": "malformed"
+  },
+  {
+    "name": "malformed-https-with-nested-scheme",
+    "link": "https:/path?value=http://vpn.example.org#%zz",
+    "xrayCode": "malformed"
   }
 ]

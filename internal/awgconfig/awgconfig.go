@@ -194,6 +194,23 @@ func AWG3Value(key, val string) (string, error) {
 	return val, CheckRange(val)
 }
 
+func iniSection(line string) (string, bool) {
+	if !strings.HasPrefix(line, "[") || !strings.HasSuffix(line, "]") {
+		return "", false
+	}
+	return strings.ToLower(strings.Trim(line, "[] \t")), true
+}
+
+// HasInterfaceSection distinguishes an INI section from a marker inside a share link.
+func HasInterfaceSection(ini string) bool {
+	for line := range strings.SplitSeq(ini, "\n") {
+		if section, _ := iniSection(strings.TrimSpace(line)); section == "interface" {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseINI returns the [Interface] keys (lowercased) and one map per [Peer],
 // in order. A repeated key in a section keeps its last value.
 func ParseINI(ini string) (iface map[string]string, peers []map[string]string) {
@@ -204,8 +221,8 @@ func ParseINI(ini string) (iface map[string]string, peers []map[string]string) {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			switch strings.ToLower(strings.Trim(line, "[] \t")) {
+		if section, ok := iniSection(line); ok {
+			switch section {
 			case "interface":
 				current = iface
 			case "peer":
