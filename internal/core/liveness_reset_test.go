@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -249,6 +250,130 @@ func TestLiveness_RequestedResetReplacesInFlightProbe(t *testing.T) {
 		x.stopLiveness()
 		if got := link.inFlight.Load(); got != 0 {
 			t.Fatalf("%d probes in flight after stop", got)
+		}
+	})
+}
+
+// Data that arrives on the forced probe after a reset reads the link up for
+// that probe. When the probe then fails, the reset already scheduled stays.
+func TestLiveness_DataOnTheForcedProbeKeepsTheResetSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var x CoreController
+		link := &fakeTunnel{}
+		link.cut.Store(true)
+		timings := defaultLivenessTimings()
+		timings.probeTimeout = 50 * time.Millisecond
+		timings.stall = 50 * time.Millisecond
+		timings.quick = 50 * time.Millisecond
+		timings.silence = 50 * time.Millisecond
+		timings.idle = time.Hour
+		var resetsMu sync.Mutex
+		var resetTimes []time.Time
+		waitForResets := func() []time.Time {
+			synctest.Wait()
+			resetsMu.Lock()
+			defer resetsMu.Unlock()
+			return slices.Clone(resetTimes)
+		}
+		var late sync.Once
+		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+			late.Do(func() { link.rx.Add(1) })
+			resetsMu.Lock()
+			resetTimes = append(resetTimes, time.Now())
+			resetsMu.Unlock()
+		}})
+		defer x.stopLiveness()
+
+		time.Sleep(timings.stall + timings.probeTimeout)
+		resets := waitForResets()
+		if len(resets) != 1 {
+			t.Fatalf("first reset: %v", resets)
+		}
+		first := resets[0]
+		time.Sleep(time.Until(first.Add(10*time.Second)) - time.Millisecond)
+		if resets = waitForResets(); len(resets) != 1 {
+			t.Fatalf("reset before the scheduled 10s wait: %v", resets)
+		}
+		time.Sleep(time.Millisecond)
+		resets = waitForResets()
+		if len(resets) != 2 || !resets[1].Equal(first.Add(10*time.Second)) {
+			t.Fatalf("scheduled reset did not fire after data on the forced probe: %v", resets)
+		}
+	})
+}
+
+// A reset requested while that forced probe is in flight leaves the link up.
+// Staying up for the hold still clears the schedule.
+func TestLiveness_ResetDuringRecoveryStillClearsTheSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var x CoreController
+		link := &fakeTunnel{}
+		link.cut.Store(true)
+		timings := defaultLivenessTimings()
+		timings.probeTimeout = 50 * time.Millisecond
+		timings.stall = 50 * time.Millisecond
+		timings.quick = 50 * time.Millisecond
+		timings.silence = 50 * time.Millisecond
+		timings.idle = time.Hour
+		var resetsMu sync.Mutex
+		var resetTimes []time.Time
+		waitForResets := func() []time.Time {
+			synctest.Wait()
+			resetsMu.Lock()
+			defer resetsMu.Unlock()
+			return slices.Clone(resetTimes)
+		}
+		var armed atomic.Bool
+		forceStarted := make(chan struct{})
+		var signal sync.Once
+		x.startLiveness(livenessParams{
+			timings: timings,
+			probe: func(ctx context.Context) (time.Duration, error) {
+				if armed.Load() {
+					signal.Do(func() { close(forceStarted) })
+				}
+				return link.probe(ctx)
+			},
+			traffic: link.traffic,
+			reset: func() {
+				resetsMu.Lock()
+				resetTimes = append(resetTimes, time.Now())
+				resetsMu.Unlock()
+				if armed.CompareAndSwap(false, true) {
+					link.rx.Add(1)
+				}
+			},
+		})
+		defer x.stopLiveness()
+
+		<-forceStarted
+		link.cut.Store(false)
+		x.requestServerConnectionReset()
+		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		resets := waitForResets()
+		if len(resets) != 2 {
+			t.Fatalf("resets after the requested reset: %v", resets)
+		}
+		time.Sleep(downResetHold)
+		if resets = waitForResets(); len(resets) != 2 {
+			t.Fatalf("resets while the link stayed up: %v", resets)
+		}
+
+		link.cut.Store(true)
+		link.tx.Add(1)
+		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		resets = waitForResets()
+		if len(resets) != 3 {
+			t.Fatalf("staying up did not clear the schedule: %v", resets)
+		}
+		time.Sleep(time.Until(resets[2].Add(10*time.Second)) - time.Millisecond)
+		if resets = waitForResets(); len(resets) != 3 {
+			t.Fatalf("new schedule reset before 10s: %v", resets)
+		}
+		time.Sleep(time.Millisecond)
+		resets = waitForResets()
+		if len(resets) != 4 || resets[3].Sub(resets[2]) != 10*time.Second {
+			t.Fatalf("new schedule did not reset at 10s: %v", resets)
 		}
 	})
 }

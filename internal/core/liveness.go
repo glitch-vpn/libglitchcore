@@ -366,12 +366,61 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			upSince = time.Time{}
 			resetCount = 0
 		}
+		// The schedule follows the state now, not an edge from earlier in the
+		// tick: data can read the link up and the probe put it back down.
+		// True means this tick already started a reset.
+		var settled liveness.State
+		settleResetSchedule := func() bool {
+			s := tr.State()
+			if s != liveness.StateUnknown {
+				x.linkState.Store(int32(s))
+			}
+			if s == liveness.StateUp && settled != liveness.StateUp {
+				// The exit IP may (re)appear or change when the link comes up;
+				// the round reads the link state stored above.
+				x.triggerIPResolve("link-up")
+			}
+			settled = s
+			if p.reset == nil {
+				return false
+			}
+			switch s {
+			case liveness.StateDown:
+				upSince = time.Time{}
+				if resetAt != nil {
+					return false
+				}
+				if !resetDeadline.IsZero() && time.Now().Before(resetDeadline) {
+					// Keep the deadline already set; armRetry would start the wait over.
+					remain := time.Until(resetDeadline)
+					retry.Reset(remain)
+					resetAt = retry.C
+					return false
+				}
+				resetNow(true)
+				return true
+			case liveness.StateUp:
+				if resetAt != nil {
+					// The deadline stays. While the link is up the wait does not fire.
+					retry.Stop()
+					resetAt = nil
+				}
+				if upSince.IsZero() {
+					upSince = time.Now()
+				}
+				if !time.Now().Before(upSince.Add(downResetHold)) {
+					clearResetSchedule()
+				}
+			}
+			return false
+		}
 		for {
 			select {
 			case <-quit:
 				return
 			case <-requests:
 				resetNow(false)
+				settleResetSchedule()
 				continue
 			case <-timer.C:
 			}
@@ -400,7 +449,6 @@ func (x *CoreController) startLiveness(p livenessParams) {
 				probeNow, askedBySilence = false, false
 			}
 
-			linkRecovered := false
 			if received {
 				if sentSinceProof {
 					// What came back answers what was sent since the last proof.
@@ -409,7 +457,6 @@ func (x *CoreController) startLiveness(p livenessParams) {
 				lastProof, sentSinceProof = now, false
 				if _, changed := tr.ObserveSuccess(); changed {
 					log.Printf("[liveness] %s: internet through tunnel is up (data arriving)", p.engine)
-					linkRecovered = true
 				}
 			}
 			if probeNow {
@@ -426,7 +473,6 @@ func (x *CoreController) startLiveness(p livenessParams) {
 							log.Printf("[liveness] %s: internet through tunnel is up (data arriving)", p.engine)
 						}
 						silenceGap = p.timings.silence
-						linkRecovered = true
 					} else if askedBySilence && elapsed >= 0 {
 						// The tunnel sent and heard nothing back, and the probe
 						// found the link alive: ask again later each time.
@@ -444,6 +490,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 						proven(elapsed)
 					case errResetRequested, errResetDue:
 						resetNow(err == errResetDue)
+						settleResetSchedule()
 						continue
 					default:
 						return
@@ -456,6 +503,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 					switch {
 					case err == errResetRequested:
 						resetNow(false)
+						settleResetSchedule()
 						continue
 					case probes.Err() != nil:
 						return
@@ -488,36 +536,8 @@ func (x *CoreController) startLiveness(p livenessParams) {
 				}
 				lastProbeEnd = time.Now()
 			}
-			if s := tr.State(); s != liveness.StateUnknown {
-				x.linkState.Store(int32(s))
-				if s == liveness.StateDown && p.reset != nil {
-					upSince = time.Time{}
-					if resetAt == nil {
-						if !resetDeadline.IsZero() && time.Now().Before(resetDeadline) {
-							// Keep the deadline already set; armRetry would start the wait over.
-							remain := time.Until(resetDeadline)
-							retry.Reset(remain)
-							resetAt = retry.C
-						} else {
-							resetNow(true)
-							continue
-						}
-					}
-				}
-			}
-			if linkRecovered {
-				// The exit IP may (re)appear or change on recovery; the round
-				// reads the link state stored above.
-				x.triggerIPResolve("link-up")
-				if resetAt != nil {
-					// The deadline stays. While the link is up the wait does not fire.
-					upSince = time.Now()
-					retry.Stop()
-					resetAt = nil
-				}
-			}
-			if !upSince.IsZero() && !time.Now().Before(upSince.Add(downResetHold)) {
-				clearResetSchedule()
+			if settleResetSchedule() {
+				continue
 			}
 			next := p.timings.silence
 			switch {
