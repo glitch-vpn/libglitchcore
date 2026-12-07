@@ -23,7 +23,9 @@ Both engine keys are always present:
 
 `carried` means that the engine accepted the link's single-outbound build.
 `laterHop` also requires a protocol the engine can place after the first hop
-in a chain. A refusal sets both to `false` and gives a code:
+in a chain. Named hops use the fingerprint on the link, regardless of the
+request's `fingerprint` override. A refusal sets both to `false` and gives a
+code:
 
 | Code | Meaning |
 |---|---|
@@ -42,6 +44,7 @@ returned string with `FreeStatusMessage()`.
 The check runs in the calling process, even on Windows, and requires no
 controller initialization. It does not dial, resolve names, open a listener,
 or start an engine. It does not check reachability, authentication by the remote
-server, chain-wide settings, or other start options. Xray checks a hostname as
-given: a start that pre-resolves a public name to a private address can accept
-an unencrypted VLESS link that the check refuses.
+server, chain-wide settings, or other start options. The engine builders may
+emit diagnostics through their existing log handlers. Xray checks a hostname
+as given: a start that pre-resolves a public name to a private address can
+accept an unencrypted VLESS link that the check refuses.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 	xrayLog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/transport/internet"
@@ -53,7 +54,7 @@ func TestCheckLink(t *testing.T) {
 		{name: "unsupported cipher", link: "ss://" + secret + ":example@127.0.0.1:1", code: linkverdict.Unsupported},
 		{name: "SOCKS credential length", link: "socks5://" + strings.Repeat("a", 256) + ":pass@127.0.0.1:1", code: linkverdict.Invalid},
 		{name: "unknown fingerprint", link: testVLESSLink + "security=tls&fp=" + secret, code: linkverdict.Invalid},
-		{name: "fingerprint override", link: testVLESSLink + "security=tls&fp=" + secret, fingerprint: " chrome ", laterHop: true},
+		{name: "fingerprint override in pool only", link: testVLESSLink + "security=tls&fp=" + secret, fingerprint: " chrome "},
 		{name: "unknown override ignored", link: testVLESSLink + "security=tls&fp=firefox", fingerprint: secret, laterHop: true},
 		{name: "plain TLS intentional", link: testVLESSLink + "security=tls&fp=unsafe", laterHop: true},
 		{name: "plain TLS on REALITY", link: reality, fingerprint: "unsafe", code: linkverdict.Invalid},
@@ -73,6 +74,51 @@ func TestCheckLink(t *testing.T) {
 			}
 			if strings.Contains(got.Detail, secret) {
 				t.Errorf("verdict detail carries raw link input: %q", got.Detail)
+			}
+		})
+	}
+}
+
+func TestCheckLinkLaterHopMatchesChainBuild(t *testing.T) {
+	const realityKey = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+	const download = `{"downloadSettings":{"address":"down.example","port":443,"method":"splithttp","security":"tls"}}`
+	for _, tt := range []struct {
+		name, link string
+		browser    bool
+		later      bool
+	}{
+		{"VLESS", testVLESSLink + "security=tls", false, true},
+		{"SOCKS", "socks5://192.0.2.13:1080", false, false},
+		{"fingerprint override", testVLESSLink + "security=tls&fp=unknown", false, false},
+		{"ECH lookup", "vmess://" + testVMessUUID + "@192.0.2.13:443?security=tls&ech=https://unreachable.invalid/dns-query", false, false},
+		{"split XHTTP", xhttpLink(download), false, true},
+		{"browser WebSocket", testVLESSLink + "security=tls&type=ws", true, false},
+		{"browser XHTTP", xhttpLink(download), true, false},
+		{"browser XHTTP with REALITY", testVLESSLink + "security=reality&type=xhttp&fp=chrome&pbk=" + realityKey, true, true},
+		{"browser XHTTP download only", testVLESSLink + "security=reality&type=xhttp&fp=chrome&pbk=" + realityKey +
+			"&extra=" + url.QueryEscape(download), true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XRAY_BROWSER_DIALER", "")
+			t.Setenv("xray.browser.dialer", "")
+			if tt.browser {
+				t.Setenv("XRAY_BROWSER_DIALER", "127.0.0.1:1")
+			}
+			resolveAs(t, map[string]string{"one.example": "192.0.2.11"})
+			const fingerprint = "chrome"
+			laterHop, err := CheckLink(tt.link, fingerprint)
+			if err != nil || laterHop != tt.later {
+				t.Fatalf("check = %t, %v; want laterHop=%t", laterHop, err, tt.later)
+			}
+			prof := namedProfile(routing.Route{To: "c1", Match: []string{"full:chain.example"}})
+			prof.Targets.Chains[0].Hops = []string{"s1", "s2"}
+			prof.Targets.Servers[1].Link = tt.link
+			res, err := BuildConfig([]string{poolLink}, BalancerOptions{}, prof, "none")
+			if err == nil {
+				_, err = BuildCoreConfig(res.Config, res.OutboundTags, fingerprint)
+			}
+			if (err == nil) != laterHop {
+				t.Fatalf("chain build error = %v; check laterHop=%t", err, laterHop)
 			}
 		})
 	}

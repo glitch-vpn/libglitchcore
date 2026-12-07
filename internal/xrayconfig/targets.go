@@ -190,6 +190,20 @@ func chainStream(stream *xrayConf.StreamConfig, via string) error {
 	if hasTransportMask(stream.FinalMask) {
 		return linkverdict.New(linkverdict.Unsupported, "a hop after the first cannot use a transport mask")
 	}
+	network := stream.Network
+	if stream.Method != nil {
+		network = stream.Method
+	}
+	if network != nil && browserDialerEnabled() {
+		switch strings.ToLower(string(*network)) {
+		case "ws", "websocket":
+			return errBrowserDialerHop
+		case "xhttp", "splithttp":
+			if !strings.EqualFold(stream.Security, "reality") {
+				return errBrowserDialerHop
+			}
+		}
+	}
 	if stream.SocketSettings == nil {
 		stream.SocketSettings = &xrayConf.SocketConfig{}
 	}
@@ -215,3 +229,5 @@ func chainStream(stream *xrayConf.StreamConfig, via string) error {
 	}
 	return nil
 }
+
+var errBrowserDialerHop = linkverdict.New(linkverdict.Unsafe, "a hop after the first cannot use the browser dialer, which bypasses the previous hop")

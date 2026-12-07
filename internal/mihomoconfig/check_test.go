@@ -16,23 +16,23 @@ func TestCheckLinkFingerprint(t *testing.T) {
 	const reality = testVLESSLink + "security=reality&pbk=" + trojanRealityPublicKey
 	for _, tt := range []struct {
 		name, link, override string
-		carried              bool
+		carried, laterHop    bool
 	}{
-		{"unknown effective fingerprint", testVLESSLink + "security=tls&fp=unknown", "", false},
-		{"valid override wins", testVLESSLink + "security=tls&fp=unknown", " chrome ", true},
-		{"unrecognized override leaves the link setting", testVLESSLink + "security=tls&fp=chrome", "unsafe", true},
-		{"unrecognized override does not hide a bad link setting", testVLESSLink + "security=tls&fp=unknown", "unsafe", false},
-		{"explicit standard TLS", testVLESSLink + "security=tls&fp=none", "", true},
-		{"legacy fingerprint", testVLESSLink + "security=tls&fp=chrome_pq", "", true},
-		{"no TLS", testVLESSLink + "fp=unknown", "", true},
-		{"HTTP/3 does not use uTLS", xhttpTestLink + "type=xhttp&security=tls&alpn=h3&fp=unknown", "", true},
-		{"REALITY requires uTLS", reality, "", false},
-		{"REALITY refuses standard TLS", reality + "&fp=none", "", false},
-		{"REALITY accepts the override", reality, "firefox", true},
+		{"unknown effective fingerprint", testVLESSLink + "security=tls&fp=unknown", "", false, false},
+		{"valid override wins in the pool", testVLESSLink + "security=tls&fp=unknown", " chrome ", true, false},
+		{"unrecognized override leaves the link setting", testVLESSLink + "security=tls&fp=chrome", "unsafe", true, true},
+		{"unrecognized override does not hide a bad link setting", testVLESSLink + "security=tls&fp=unknown", "unsafe", false, false},
+		{"explicit standard TLS", testVLESSLink + "security=tls&fp=none", "", true, true},
+		{"legacy fingerprint", testVLESSLink + "security=tls&fp=chrome_pq", "", true, true},
+		{"no TLS", testVLESSLink + "fp=unknown", "", true, true},
+		{"HTTP/3 does not use uTLS", xhttpTestLink + "type=xhttp&security=tls&alpn=h3&fp=unknown", "", true, true},
+		{"REALITY requires uTLS", reality, "", false, false},
+		{"REALITY refuses standard TLS", reality + "&fp=none", "", false, false},
+		{"REALITY accepts the override in the pool", reality, "firefox", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			laterHop, err := CheckLink(tt.link, tt.override)
-			if got := linkverdict.From(laterHop, err); got.Carried != tt.carried || got.LaterHop != tt.carried ||
+			if got := linkverdict.From(laterHop, err); got.Carried != tt.carried || got.LaterHop != tt.laterHop ||
 				!tt.carried && got.Code != linkverdict.Invalid {
 				t.Fatalf("CheckLink = %+v, want carried=%v", got, tt.carried)
 			}
@@ -44,6 +44,22 @@ func TestCheckLinkFingerprint(t *testing.T) {
 				_ = cfg.Proxies[Target([]string{tt.link})].Close()
 			}
 		})
+	}
+}
+
+func TestFingerprintOverrideDoesNotMakeMihomoHopUsable(t *testing.T) {
+	const link = "vless://" + testUUID + "@192.0.2.13:443?security=tls&fp=unknown"
+	prof := namedProfile(routing.Route{To: "c1", Match: []string{"full:chain.example"}})
+	prof.Targets.Chains[0].Hops = []string{"s1", "s2"}
+	prof.Targets.Servers[1].Link = link
+	const fingerprint = "chrome"
+	laterHop, err := CheckLink(link, fingerprint)
+	if err != nil || laterHop {
+		t.Fatalf("check = %t, %v; want usable in the pool only", laterHop, err)
+	}
+	_, err = BuildConfig([]string{namedPoolLink}, Inbound{MixedPort: 17890}, Options{Fingerprint: fingerprint}, prof)
+	if got := linkverdict.From(false, err); got.Code != linkverdict.Invalid {
+		t.Fatalf("chain build = %+v, want invalid fingerprint", got)
 	}
 }
 

@@ -37,10 +37,8 @@ func validateProxyTLS(p map[string]any) error {
 // The upstream lookup logs unknown inputs and initializes the random fingerprint.
 func validLinkFingerprint(fp string) bool {
 	switch fp {
-	case "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random",
-		"chrome120", "firefox120", "safari16", "chrome_psk", "chrome_psk_shuffle",
-		"chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk", "randomized":
+	case "chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk":
 		return true
 	}
-	return false
+	return ValidFingerprint(fp)
 }

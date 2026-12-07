@@ -20,6 +20,8 @@ func CheckLink(link, fingerprint string) (laterHop bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	// Named hops retain the link fingerprint even when the main pool overrides it.
+	laterHop = chainableOnXray(link) && checkFingerprint(ob.StreamSetting) == nil
 	cfg := &xrayConf.Config{OutboundConfigs: []xrayConf.OutboundDetourConfig{*ob}}
 	built, err := BuildCoreConfig(cfg, []string{OutboundTag}, fingerprint)
 	if err != nil {
@@ -28,7 +30,7 @@ func CheckLink(link, fingerprint string) (laterHop bool, err error) {
 	if err := instance.CheckOutbound(built.Outbound[0]); err != nil {
 		return false, err
 	}
-	return chainableOnXray(link) && setDialerProxy(&cfg.OutboundConfigs[0], "previous") == nil, nil
+	return laterHop && setDialerProxy(&cfg.OutboundConfigs[0], "previous") == nil, nil
 }
 
 // BuildCoreConfig applies the session fingerprint before xray validates the config.

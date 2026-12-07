@@ -137,6 +137,10 @@ func markManagedXHTTPExtra(extra json.RawMessage, downloadMarker string) (json.R
 	return json.Marshal(doc)
 }
 
+func browserDialerEnabled() bool {
+	return browser_dialer.HasBrowserDialer() || os.Getenv("xray.browser.dialer") != "" || os.Getenv("XRAY_BROWSER_DIALER") != ""
+}
+
 func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMarker string) error {
 	if ob.StreamSetting == nil {
 		ob.StreamSetting = &xrayConf.StreamConfig{}
@@ -148,18 +152,15 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMa
 	if stream.TLSSettings != nil && echQueries(stream.TLSSettings.ECHConfigList) {
 		return owntraffic.Unsupported
 	}
-	browser := func() bool {
-		return browser_dialer.HasBrowserDialer() || os.Getenv("xray.browser.dialer") != "" || os.Getenv("XRAY_BROWSER_DIALER") != ""
-	}
 	if stream.Network != nil {
 		switch string(*stream.Network) {
 		case "tcp", "raw", "grpc", "httpupgrade":
 		case "websocket":
-			if browser() {
+			if browserDialerEnabled() {
 				return owntraffic.Unsupported
 			}
 		case "xhttp":
-			if browser() || stream.XHTTPSettings == nil {
+			if browserDialerEnabled() || stream.XHTTPSettings == nil {
 				return owntraffic.Unsupported
 			}
 			if len(stream.XHTTPSettings.Extra) != 0 {
