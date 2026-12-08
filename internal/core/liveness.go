@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -363,8 +364,11 @@ func (x *CoreController) startLiveness(p livenessParams) {
 					wait = downResetDelays[resetCount]
 					resetCount++
 				}
+				log.Printf("[liveness] reset server connections: the link read down, next in %s", resetWaitText(wait))
 				armRetry(wait)
+				return
 			}
+			log.Printf("[liveness] reset server connections: the network beneath changed")
 		}
 		clearResetSchedule := func() {
 			retry.Stop()
@@ -561,6 +565,14 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			timer.Reset(next)
 		}
 	}()
+}
+
+func resetWaitText(wait time.Duration) string {
+	secs := int(wait / time.Second)
+	if secs < 0 {
+		secs = 0
+	}
+	return fmt.Sprintf("%ds", secs)
 }
 
 func (x *CoreController) requestServerConnectionReset() {
