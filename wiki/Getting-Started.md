@@ -55,10 +55,11 @@ the link remains down, the core repeats the reset after waits of 10, 30 and
 schedule is cleared once the link has stayed up for 60 seconds; a fall back
 to down before then continues it.
 
-On Android, the network-change callback can request the same connection reset
-and immediate probe through `GlitchVpnService.nativeEngineResetConnections()`.
-The JNI method takes no arguments and returns `void`. The engine keeps its
-TUN and session while its transports reconnect.
+On Android, the network-change callback names the transport beneath the
+tunnel (Wi-Fi, mobile data, Ethernet, none) and can request the same
+connection reset and immediate probe through
+`GlitchVpnService.nativeEngineUnderlyingNetwork`. Each reset logs its reason.
+The engine keeps its TUN and session while its transports reconnect.
 
 ## The start request
 

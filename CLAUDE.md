@@ -201,7 +201,7 @@ Reading down resets the server connections at once and then after waits of
 10 s, 30 s and 60 s, followed by the idle interval. The schedule is cleared
 once the link has stayed up for 60 s; a fall back to down before then
 continues it. Each reset wakes a fresh probe, including a reset requested by
-Android's `GlitchVpnService.nativeEngineResetConnections()`. Xray closes
+Android's `GlitchVpnService.nativeEngineUnderlyingNetwork`. Xray closes
 the session's tracked TCP and UDP sockets. Mihomo parses its session config
 again, closes the old outbounds and the tracked flows that end at a server
 outbound, and applies the new outbounds with `force=false` and the already

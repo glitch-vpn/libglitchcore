@@ -25,7 +25,7 @@ func glitchEngineTraffic() *C.char {
 	return C.CString(out)
 }
 
-//export glitchEngineResetConnections
-func glitchEngineResetConnections() {
-	core.EngineResetConnections()
+//export glitchEngineUnderlyingNetwork
+func glitchEngineUnderlyingNetwork(transport C.int, networkID C.longlong, notice C.int, reset C.int) {
+	core.NoteUnderlyingNetwork(int(transport), int64(networkID), int(notice), reset != 0)
 }
