@@ -62,10 +62,14 @@ tree uses channels, or a goroutine with no done-wait are findings.
 
 One sanctioned exception: the external-IP fetch worker (`ipresolve.go`) is a
 single-flight busy/again worker with a generation counter instead of
-quit/done, because a stop must not block on an in-flight HTTP fetch. Its rule
-is that nothing it produces may escape a superseded session — the generation
-is re-checked under `ipFetchMu` before the state is stored. Copy that shape
-only with the same guarantee.
+quit/done. A stop cancels the round and waits, outside `ipFetchMu`, for the
+fetch goroutine. That goroutine returns at once on the cancel and never waits
+for an engine's dial. The loop counter still lets the next session's round
+start on its own goroutine, and a stop waits for every fetch goroutine started
+before it. Nothing the worker produces may escape a superseded session — the
+round reads its config under `ipFetchMu` together with the loop check, and the
+generation is re-checked under that lock before the state is stored. Copy that
+shape only with the same guarantee.
 
 The deferred event queue (`deferredStatus`, `status_sink.go`) is the second:
 a process-lifetime drain started on demand, with no quit/done, because

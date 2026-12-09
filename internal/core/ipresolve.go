@@ -118,15 +118,33 @@ func (x *CoreController) stopIPResolve() {
 		x.ipResolveCancel()
 		x.ipResolveCancel = nil
 	}
-	// The round in flight ends on its own; the next session's first round does
-	// not queue behind it.
+	// The cancelled round is waited out below, outside this lock, which its
+	// goroutine takes to leave. The loop bump lets the next session's round
+	// start on its own goroutine instead of queueing behind this one.
 	x.ipFetchLoop++
 	x.ipFetchBusy, x.ipFetchAgain = false, false
 	x.ipResolve.Store(ipResolveConfig{})
 	x.ipStateJSON.Store("")
 	x.exitPerConnection.Store(false)
 	x.storeExitIPv6Locked(exitIPv6Unknown)
+	wg := x.ipFetchWG
+	prev := x.ipFetchStopped
+	var stopped chan struct{}
+	if wg != nil {
+		x.ipFetchWG = nil
+		stopped = make(chan struct{})
+		x.ipFetchStopped = stopped
+	}
 	x.ipFetchMu.Unlock()
+	// prev is closed once the previous stop has seen its goroutines exit, so
+	// this stop waits for those too.
+	if prev != nil {
+		<-prev
+	}
+	if wg != nil {
+		wg.Wait()
+		close(stopped)
+	}
 }
 
 func (x *CoreController) currentIPv6Verdict() string {
@@ -174,15 +192,16 @@ func (x *CoreController) setExternalIPState(gen int64, st externalIPState) {
 	x.emitStatus(IPEvent, msg)
 }
 
-// A trigger during an in-flight fetch queues exactly one follow-up;
-// config/generation are re-read per round, so a queued round after an engine
-// restart uses the new session's settings.
+// A trigger during an in-flight fetch queues exactly one follow-up.
+// Each round reads the config and the generation under ipFetchMu together
+// with the loop check, so a stop that already landed is not fetched.
 func (x *CoreController) triggerIPResolve(reason string) {
+	x.ipFetchMu.Lock()
 	cfg, _ := x.ipResolve.Load().(ipResolveConfig)
 	if !cfg.enabled {
+		x.ipFetchMu.Unlock()
 		return
 	}
-	x.ipFetchMu.Lock()
 	if x.ipFetchBusy {
 		x.ipFetchAgain = true
 		x.ipFetchMu.Unlock()
@@ -191,17 +210,36 @@ func (x *CoreController) triggerIPResolve(reason string) {
 	x.ipFetchBusy = true
 	x.ipFetchLoop++
 	loop := x.ipFetchLoop
+	if x.ipFetchWG == nil {
+		x.ipFetchWG = &sync.WaitGroup{}
+	}
+	wg := x.ipFetchWG
+	wg.Add(1)
 	x.ipFetchMu.Unlock()
 	log.Printf("[ipresolve] external IP fetch scheduled (%s)", reason)
 
 	go func() {
+		defer wg.Done()
 		for {
+			x.ipFetchMu.Lock()
 			cfg, _ := x.ipResolve.Load().(ipResolveConfig)
 			gen := x.ipGen.Load()
-			if cfg.enabled {
-				x.echoRoundStarting(gen)
-				x.setExternalIPState(gen, fetchExternalIPs(cfg, x.knownIPv6State(), func(outcome echoV6Outcome) { x.echoFinishedV6(gen, outcome) }))
+			switch {
+			case x.ipFetchLoop != loop:
+				x.ipFetchMu.Unlock()
+				return
+			case !cfg.enabled && !x.ipFetchAgain:
+				x.ipFetchBusy = false
+				x.ipFetchMu.Unlock()
+				return
+			case !cfg.enabled:
+				x.ipFetchAgain = false
+				x.ipFetchMu.Unlock()
+				continue
 			}
+			x.ipFetchMu.Unlock()
+			x.echoRoundStarting(gen)
+			x.setExternalIPState(gen, fetchExternalIPs(cfg, x.knownIPv6State(), func(outcome echoV6Outcome) { x.echoFinishedV6(gen, outcome) }))
 			x.ipFetchMu.Lock()
 			if x.ipFetchLoop != loop {
 				x.ipFetchMu.Unlock()
@@ -391,8 +429,31 @@ func fetchIPEchoHost(ctx context.Context, echoURL string, dial tunnelDialFunc, w
 // address of the wrong family. The answer is a trace (key=value lines) or a
 // bare address; the country is the trace's, and empty from a bare address.
 func fetchIPEcho(ctx context.Context, echoURL string, dial tunnelDialFunc, wantV6 bool) (string, string, error) {
-	tr := &http.Transport{DialContext: dial, DisableKeepAlives: true}
-	defer tr.CloseIdleConnections()
+	// RoundTrip returns on cancel without waiting for DialContext, and the
+	// Transport dials on a context detached from the request. Pass the request
+	// context so a dial that watches it ends with the round. Do not join it:
+	// a stop waits for this function, and an engine dial can take seconds to
+	// notice the cancel.
+	var mu sync.Mutex
+	closed := false
+	tr := &http.Transport{
+		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+			mu.Lock()
+			if closed {
+				mu.Unlock()
+				return nil, context.Canceled
+			}
+			mu.Unlock()
+			return dial(ctx, network, addr)
+		},
+		DisableKeepAlives: true,
+	}
+	defer func() {
+		mu.Lock()
+		closed = true
+		mu.Unlock()
+		tr.CloseIdleConnections()
+	}()
 	client := &http.Client{Transport: tr}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, echoURL, nil)

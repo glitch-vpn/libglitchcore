@@ -125,10 +125,14 @@ type CoreController struct {
 	ipFetchBusy  bool
 	ipFetchAgain bool
 	// ipFetchLoop names the goroutine that runs the echo rounds; a stop makes the
-	// one in flight stale. ipResolveCancel ends the session's context. Both are
-	// guarded by ipFetchMu.
+	// one in flight stale. ipResolveCancel ends the session's context. ipFetchWG
+	// counts the goroutines started since the previous stop. ipFetchStopped is
+	// closed once that stop has seen them exit, and the next stop waits on it,
+	// so a stop waits for every fetch started before it. All guarded by ipFetchMu.
 	ipFetchLoop     int64
 	ipResolveCancel context.CancelFunc
+	ipFetchWG       *sync.WaitGroup
+	ipFetchStopped  chan struct{}
 	selWatchQuit    chan struct{}
 	selWatchDone    chan struct{}
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,7 +166,7 @@ type exitSession struct {
 	// v4Err, when set, is what the IPv4 echo's dial fails with.
 	v4Err error
 	// beforeV6Fails, when set, holds the nth IPv6 echo dial before it fails.
-	beforeV6Fails func(call int32)
+	beforeV6Fails func(ctx context.Context, call int32)
 	// v6Err, when set, is what every IPv6 echo dial fails with; v6ErrFirst, what
 	// the first one does.
 	v6Err, v6ErrFirst error
@@ -186,7 +187,7 @@ func newExitSession(t *testing.T, v4Delay time.Duration, selection *serverinfo.S
 			if addr == "api6.example:443" {
 				call := s.v6Dials.Add(1)
 				if s.beforeV6Fails != nil {
-					s.beforeV6Fails(call)
+					s.beforeV6Fails(ctx, call)
 				}
 				if s.v6Err != nil {
 					return nil, s.v6Err
@@ -197,7 +198,15 @@ func newExitSession(t *testing.T, v4Delay time.Duration, selection *serverinfo.S
 				return nil, errors.New("dial tcp [2607:f8b0::1]:443: connect: network is unreachable")
 			}
 			s.v4Dials.Add(1)
-			time.Sleep(s.v4Delay)
+			if s.v4Delay > 0 {
+				timer := time.NewTimer(s.v4Delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
+				}
+			}
 			if s.v4Err != nil {
 				return nil, s.v4Err
 			}
@@ -206,6 +215,15 @@ func newExitSession(t *testing.T, v4Delay time.Duration, selection *serverinfo.S
 	})
 	t.Cleanup(s.x.stopIPResolve)
 	return s
+}
+
+// holdUntil waits until the test releases ch, or the session context ends, so a
+// stop is not stuck behind a dial the test is holding.
+func holdUntil(ctx context.Context, ch <-chan struct{}) {
+	select {
+	case <-ch:
+	case <-ctx.Done():
+	}
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {
@@ -271,7 +289,7 @@ func TestSetServerSelection_ADifferentServerMidRoundAsksIPv6Again(t *testing.T) 
 func TestSetServerSelection_AnIPv6EchoOfTheOldServerDoesNotJudgeTheNewOne(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("url-test", 2, 0))
 	release := [3]chan struct{}{nil, make(chan struct{}), make(chan struct{})}
-	s.beforeV6Fails = func(call int32) { <-release[call] }
+	s.beforeV6Fails = func(ctx context.Context, call int32) { holdUntil(ctx, release[call]) }
 	s.x.triggerIPResolve("link-up")
 	waitFor(t, "the old exit's IPv6 echo", func() bool { return s.v6Dials.Load() == 1 })
 
@@ -301,9 +319,9 @@ func TestSetServerSelection_TheFirstServerAGroupNamesAsksIPv6Again(t *testing.T)
 	var once sync.Once
 	releaseEcho := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(releaseEcho)
-	s.beforeV6Fails = func(call int32) {
+	s.beforeV6Fails = func(ctx context.Context, call int32) {
 		if call >= 2 {
-			<-release
+			holdUntil(ctx, release)
 		}
 	}
 	s.x.setServerSelection(selectionOn("url-test", 2, 0))
@@ -504,7 +522,7 @@ func TestEchoRound_AHostThatDoesNotResolveIsAskedAgainAndHeldPending(t *testing.
 			if v6Dials.Add(1) < 3 {
 				return nil, &net.DNSError{Err: "no such host", Name: "api6.example", IsNotFound: true}
 			}
-			<-release
+			holdUntil(ctx, release)
 			return directTestDial(ctx, network, srv6.Listener.Addr().String())
 		},
 	})
@@ -693,16 +711,16 @@ func TestExitIPv6_TheLinkUpRoundQueuedBehindAnEarlyOneHoldsIPv6Pending(t *testin
 		dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr == "api6.example:443" {
 				if v6Calls.Add(1) == 1 {
-					<-release
+					holdUntil(ctx, release)
 					return nil, errors.New("dial tcp: i/o timeout")
 				}
 				return nil, errors.New("dial tcp [2607:f8b0::1]:443: connect: network is unreachable")
 			}
 			if v4Calls.Add(1) == 1 {
-				<-release
+				holdUntil(ctx, release)
 				return nil, errors.New("dial tcp: i/o timeout")
 			}
-			<-release2
+			holdUntil(ctx, release2)
 			return directTestDial(ctx, network, addr)
 		},
 	})
@@ -730,7 +748,7 @@ func TestExitIPv6_TheLinkUpRoundQueuedBehindAnEarlyOneHoldsIPv6Pending(t *testin
 func TestExitIPv6_ARoundAfterAWaitThatRanOutHoldsIPv6PendingAgain(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
 	release := make(chan struct{})
-	s.beforeV6Fails = func(int32) { <-release }
+	s.beforeV6Fails = func(ctx context.Context, _ int32) { holdUntil(ctx, release) }
 	t.Cleanup(func() { close(release) })
 	s.x.storeExitIPv6Locked(exitIPv6Unknown)
 	s.x.triggerIPResolve("link-up")
@@ -749,7 +767,7 @@ func TestExitIPv6_ARunningRoundBoundsTheWaitFromItsStart(t *testing.T) {
 
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
 	release := make(chan struct{})
-	s.beforeV6Fails = func(int32) { <-release }
+	s.beforeV6Fails = func(ctx context.Context, _ int32) { holdUntil(ctx, release) }
 	t.Cleanup(func() { close(release) })
 	s.x.triggerIPResolve("link-up")
 	waitFor(t, "the IPv6 echo", func() bool { return s.v6Dials.Load() == 1 })
@@ -779,7 +797,8 @@ func TestStartLiveness_TheLinkIsUpWhenTheLinkUpRoundIsStarted(t *testing.T) {
 		}
 	}))
 	t.Cleanup(func() { log.SetOutput(prev) })
-	x.ipResolve.Store(ipResolveConfig{enabled: true, skipV6: true, urlV4: echoServer(t, "203.0.113.7").URL, dial: directTestDial})
+	x.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: echoServer(t, "203.0.113.7").URL, dial: directTestDial})
+	t.Cleanup(x.stopIPResolve)
 	x.startLiveness(livenessParams{
 		engine: "test", timings: livenessTimingsQuickAt(time.Hour),
 		probe: func(context.Context) (time.Duration, error) { return time.Millisecond, nil },
@@ -802,11 +821,13 @@ func TestStopIPResolve_TheNextSessionsFirstRoundDoesNotQueueBehindTheOldOne(t *t
 	x.linkState.Store(int32(liveness.StateUp))
 	block := make(chan struct{})
 	t.Cleanup(func() { close(block) })
+	left := make(chan struct{})
 	var oldDials, newDials atomic.Int32
 	x.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: "http://old.example",
-		dial: func(context.Context, string, string) (net.Conn, error) {
+		dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			oldDials.Add(1)
-			<-block
+			holdUntil(ctx, block)
+			close(left)
 			return nil, errors.New("old session")
 		}})
 	x.triggerIPResolve("link-up")
@@ -821,6 +842,108 @@ func TestStopIPResolve_TheNextSessionsFirstRoundDoesNotQueueBehindTheOldOne(t *t
 	t.Cleanup(x.stopIPResolve)
 	x.triggerIPResolve("link-up")
 	waitFor(t, "the new session's round", func() bool { return newDials.Load() == 1 })
+	select {
+	case <-left:
+	case <-time.After(time.Second):
+		t.Fatal("the cancelled dial did not return")
+	}
+}
+
+// fetchIPEchoHost reads the retry delay. When stop returns, that read has
+// finished, so the next test can move the variable.
+func TestStopIPResolve_TheFetchIsGoneBeforeTheRetryDelayMoves(t *testing.T) {
+	prev := echoResolveRetryDelay
+	t.Cleanup(func() { echoResolveRetryDelay = prev })
+	x := &CoreController{}
+	t.Cleanup(x.stopIPResolve)
+	x.linkState.Store(int32(liveness.StateUp))
+	inDial := make(chan struct{})
+	left := make(chan struct{})
+	x.configureIPResolve(ipResolveConfig{
+		enabled: true, skipV6: true, urlV4: "http://delay.example",
+		dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			close(inDial)
+			<-ctx.Done()
+			close(left)
+			return nil, ctx.Err()
+		},
+	})
+	x.triggerIPResolve("link-up")
+	select {
+	case <-inDial:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the echo dial did not start")
+	}
+	x.stopIPResolve()
+	echoResolveRetryDelay = time.Hour
+	select {
+	case <-left:
+	case <-time.After(time.Second):
+		t.Fatal("the cancelled dial did not return")
+	}
+}
+
+// A dial that ignores its context must not hold the stop. The fetch goroutine
+// returns on the cancel, and none of it runs after the stop has returned.
+func TestStopIPResolve_ADialThatIgnoresItsContextDoesNotHoldTheStop(t *testing.T) {
+	prev := echoResolveRetryDelay
+	t.Cleanup(func() { echoResolveRetryDelay = prev })
+	x := &CoreController{}
+	t.Cleanup(x.stopIPResolve)
+	x.linkState.Store(int32(liveness.StateUp))
+	inDial := make(chan struct{})
+	left := make(chan struct{})
+	var once sync.Once
+	x.configureIPResolve(ipResolveConfig{
+		enabled: true, skipV6: true, urlV4: "http://slow.example",
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			once.Do(func() { close(inDial) })
+			time.Sleep(5 * time.Second)
+			close(left)
+			return nil, errors.New("slow")
+		},
+	})
+	x.triggerIPResolve("link-up")
+	select {
+	case <-inDial:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the echo dial did not start")
+	}
+	start := time.Now()
+	x.stopIPResolve()
+	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+		t.Fatalf("stop took %s, want well under 100ms", elapsed)
+	}
+	select {
+	case <-left:
+		t.Fatal("stop waited for the dial")
+	default:
+	}
+	echoResolveRetryDelay = time.Hour
+	if n := fetchGoroutinesLeft(); n != 0 {
+		t.Fatalf("%d fetch frames still running after stop", n)
+	}
+	select {
+	case <-left:
+	case <-time.After(6 * time.Second):
+		t.Fatal("the dial did not finish")
+	}
+	if n := fetchGoroutinesLeft(); n != 0 {
+		t.Fatalf("%d fetch frames running after the dial returned", n)
+	}
+}
+
+// fetchGoroutinesLeft counts fetch frames still on a stack. The dial wrapper
+// blocked inside an engine dial is fetchIPEcho.func1 and is not one of them.
+func fetchGoroutinesLeft() int {
+	buf := make([]byte, 4<<20)
+	n := runtime.Stack(buf, true)
+	s := string(buf[:n])
+	return strings.Count(s, "triggerIPResolve.func1") +
+		strings.Count(s, "fetchIPEchoHost(") +
+		strings.Count(s, "fetchIPEchoRetrying(") +
+		strings.Count(s, "fetchExternalIPs(") +
+		strings.Count(s, "fetchIPEcho(")
 }
 
 // An echo that is asking its lookup again ends when the session does.
