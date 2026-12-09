@@ -192,8 +192,13 @@ It is a setting of the PC, applied at once in both directions, not an
 `EngineStart` option: disconnect, quit, an engine or service failure, an
 update and a reboot leave it on. It answers 0, 1 (the change could not be
 applied; event 601 carries `error`), 2 (a request that does not parse), 3
-(unsupported) or 4 (no service). The service binary run elevated as `repair`
-deletes the filters with no service and no network. Off Windows it answers 3.
+(unsupported), 4 (no service) or 5 (the service needs a restart: its token
+has no per-service SID and nothing new was installed). Event 601 carries
+that error, with `on` false when no filter set is installed and true when
+one already is. The installer sets the service SID type, auto-start and
+the BFE dependency; the core does not change them. The service binary run
+elevated as `repair` deletes the filters with no service and no network.
+Off Windows it answers 3.
 A server given by name does not resolve while the block is on until the
 service resolves the first hop itself.
 

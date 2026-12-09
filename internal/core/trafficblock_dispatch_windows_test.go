@@ -66,4 +66,17 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 	if data["result"] != ResultError {
 		t.Fatalf("result = %v", failed.Data)
 	}
+
+	commitTrafficBlock = func(bool, bool) error { return errTrafficBlockNeedsRestart }
+	restart := dispatchCommand(pipeCommand{
+		Action:  "set_traffic_block",
+		Payload: json.RawMessage(`{"request":"{\"on\":true}"}`),
+	})
+	if !restart.OK {
+		t.Fatalf("a restart refusal was a transport error: %s", restart.Error)
+	}
+	restarted, _ := restart.Data.(map[string]int32)
+	if restarted["result"] != trafficBlockNeedsRestart {
+		t.Fatalf("result = %v", restart.Data)
+	}
 }

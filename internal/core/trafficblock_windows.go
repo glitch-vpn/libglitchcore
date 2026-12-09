@@ -64,6 +64,18 @@ var commitTrafficBlock = commitTrafficBlockWFP
 func commitTrafficBlockWFP(on, local bool) error {
 	trafficBlock.mu.Lock()
 	defer trafficBlock.mu.Unlock()
+	// The SID is in the token only after a restart. Refuse before opening
+	// the engine for a turn-on: a report of off must match filters that
+	// are not there, and a set already committed stays.
+	if on {
+		if _, err := currentServiceSID(); errors.Is(err, errTrafficBlockNeedsRestart) {
+			publishMissingServiceSID(local)
+			return err
+		} else if err != nil {
+			publishTrafficBlock(heldOn(), heldLocal(), err)
+			return err
+		}
+	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		err := errors.New("the traffic block needs an elevated service")
 		publishTrafficBlock(heldOn(), heldLocal(), err)
@@ -82,11 +94,57 @@ func commitTrafficBlockWFP(on, local bool) error {
 		return nil
 	}
 	if err := applyTrafficBlockLocked(local); err != nil {
+		if errors.Is(err, errTrafficBlockNeedsRestart) {
+			publishMissingServiceSID(local)
+			return err
+		}
 		publishTrafficBlock(heldOn(), heldLocal(), err)
 		return err
 	}
 	publishTrafficBlock(true, local, nil)
 	return nil
+}
+
+// trafficBlockInstalled reads whether a previous process left the block.
+// A test replaces it and must not open the filtering engine.
+var trafficBlockInstalled = readInstalledTrafficBlock
+
+func readInstalledTrafficBlock() (bool, bool, error) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return false, false, errors.New("the traffic block needs an elevated service")
+	}
+	engine, err := openStaticWFP()
+	if err != nil {
+		return false, false, err
+	}
+	defer procFwpmEngineClose.Call(uintptr(engine))
+	return readTrafficBlock(engine)
+}
+
+// publishMissingServiceSID is a turn-on that cannot install. The event says
+// on only when a filter set is already committed, and the hold matches it,
+// so a later replay does not call the block off while it still drops traffic.
+func publishMissingServiceSID(requestedLocal bool) {
+	installed, local, err := trafficBlockInstalled()
+	if err != nil || !installed {
+		if err != nil && heldOn() {
+			publishTrafficBlock(true, heldLocal(), errTrafficBlockNeedsRestart)
+			return
+		}
+		trafficBlock.on = false
+		trafficBlock.local = false
+		trafficBlock.spec = outsideTunnelSpec{}
+		trafficBlock.known = true
+		publishTrafficBlock(false, requestedLocal, errTrafficBlockNeedsRestart)
+		return
+	}
+	spec := trafficBlock.spec
+	spec.LocalNetworks = local
+	trafficBlock.spec = spec
+	trafficBlock.on = true
+	trafficBlock.local = local
+	trafficBlock.known = true
+	publishTrafficBlock(true, local, errTrafficBlockNeedsRestart)
 }
 
 func heldOn() bool {
@@ -107,9 +165,6 @@ func heldLocal() bool {
 // trafficBlock.mu. A failure leaves whatever the last committed transaction
 // installed.
 func applyTrafficBlockLocked(local bool) error {
-	if err := ensureTrafficBlockService(); err != nil {
-		return err
-	}
 	sid, err := currentServiceSID()
 	if err != nil {
 		return err
@@ -275,9 +330,12 @@ func trafficBlockGone() (bool, error) {
 	return !on, nil
 }
 
-// currentServiceSID is the per-service SID in this process's token, the
-// S-1-5-80 group wireguard-windows' firewall/helpers.go selects. An elevated
-// interactive process has none, and is not permitted.
+// currentServiceSID is the S-1-5-80 group in this process's token, the one
+// wireguard-windows' firewall/helpers.go selects. It is present only after
+// a start with the unrestricted SID the installer sets; this process does
+// not change the service's configuration to obtain it. A missing group is
+// errTrafficBlockNeedsRestart. An interactive process has none and is not
+// permitted.
 func currentServiceSID() (string, error) {
 	token := windows.GetCurrentProcessToken()
 	groups, err := token.GetTokenGroups()
@@ -294,7 +352,7 @@ func currentServiceSID() (string, error) {
 		}
 		return sid.String(), nil
 	}
-	return "", errors.New("the service has no per-service SID")
+	return "", errTrafficBlockNeedsRestart
 }
 
 func desktopTunLUID() (uint64, error) {

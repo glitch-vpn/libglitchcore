@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestSetTrafficBlockRefusesWithoutTheService(t *testing.T) {
 	if !trafficBlockSupported {
@@ -44,5 +47,17 @@ func TestTrafficBlockReplaySurvivesASessionClear(t *testing.T) {
 	x.replaySession()
 	if got != payload {
 		t.Fatalf("replay = %q", got)
+	}
+}
+
+func TestTrafficBlockResultNamesARestart(t *testing.T) {
+	if got := trafficBlockResult(nil); got != ResultSuccess {
+		t.Fatalf("success = %d", got)
+	}
+	if got := trafficBlockResult(errTrafficBlockNeedsRestart); got != trafficBlockNeedsRestart {
+		t.Fatalf("restart = %d", got)
+	}
+	if got := trafficBlockResult(errors.New("bfe down")); got != ResultError {
+		t.Fatalf("other = %d", got)
 	}
 }

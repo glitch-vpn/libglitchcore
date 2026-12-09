@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
@@ -14,8 +15,9 @@ type trafficBlockRequest struct {
 
 // trafficBlockEvent is the payload of TrafficBlockEvent. error is set when a
 // change, or the service's reading of a block it found at start, did not
-// succeed. on is the block actually in effect, except a successful turn-off
-// echoes the localNetworks the caller sent.
+// succeed. on is the block actually in effect. A turn-on whose process has
+// no per-service SID reports on false: nothing was installed. A successful
+// turn-off echoes the localNetworks the caller sent.
 type trafficBlockEvent struct {
 	On            bool   `json:"on"`
 	LocalNetworks bool   `json:"localNetworks"`
@@ -23,12 +25,20 @@ type trafficBlockEvent struct {
 }
 
 // Results of SetTrafficBlock. 0 is success and 1 is a change the service
-// could not apply; the event carries the error.
+// could not apply; the event carries the error. 5 is a service token with
+// no per-service SID: the service needs a restart, nothing new is installed,
+// and event 601 is on false unless a filter set is already committed.
 const (
-	trafficBlockBadRequest  = 2
-	trafficBlockUnsupported = 3
-	trafficBlockNoService   = 4
+	trafficBlockBadRequest   = 2
+	trafficBlockUnsupported  = 3
+	trafficBlockNoService    = 4
+	trafficBlockNeedsRestart = 5
 )
+
+// errTrafficBlockNeedsRestart is the per-service SID missing from this
+// process. The installer sets the SID type; it is in the token only after
+// the service starts again.
+var errTrafficBlockNeedsRestart = errors.New("the service needs a restart")
 
 // SetTrafficBlock is the PC-wide kill switch. The JSON is trafficBlockRequest.
 // It is refused off Windows and, on Windows, without the service: the block
@@ -60,10 +70,18 @@ func SetTrafficBlock(requestJSON string) int32 {
 }
 
 func (x *CoreController) applyTrafficBlock(request trafficBlockRequest) int32 {
-	if err := commitTrafficBlock(request.On, request.LocalNetworks); err != nil {
+	return trafficBlockResult(commitTrafficBlock(request.On, request.LocalNetworks))
+}
+
+func trafficBlockResult(err error) int32 {
+	switch {
+	case err == nil:
+		return ResultSuccess
+	case errors.Is(err, errTrafficBlockNeedsRestart):
+		return trafficBlockNeedsRestart
+	default:
 		return ResultError
 	}
-	return ResultSuccess
 }
 
 func publishTrafficBlock(on, local bool, problem error) {
