@@ -40,6 +40,7 @@ func TestWFPValueTypesMatchTheHeaders(t *testing.T) {
 func TestWFPStructSizesMatchTheHeaders(t *testing.T) {
 	for name, got := range map[string][2]uintptr{
 		"FWPM_SESSION0":                   {unsafe.Sizeof(fwpmSession{}), 72},
+		"FWPM_PROVIDER0":                  {unsafe.Sizeof(fwpmProvider{}), 64},
 		"FWPM_SUBLAYER0":                  {unsafe.Sizeof(fwpmSubLayer{}), 72},
 		"FWPM_FILTER_CONDITION0":          {unsafe.Sizeof(fwpmFilterCondition{}), 40},
 		"FWPM_FILTER_CONDITION0 (uint32)": {unsafe.Sizeof(fwpmFilterConditionUint32{}), 40},
