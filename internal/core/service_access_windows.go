@@ -62,6 +62,7 @@ type pipeAccess struct {
 	// only LocalSystem and elevated administrators may show the traffic.
 	trafficHidden bool
 	sessionStart  atomic.Pointer[engineSessionStart] // nil when no session runs
+	appPipes      appEventPipes                      // the served user's event subscriptions
 }
 
 // engineSessionStart is the session a successful engine_start began, and the

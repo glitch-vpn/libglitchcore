@@ -450,6 +450,9 @@ func followServedUser(ctx context.Context, pipe servicePipe, access *pipeAccess)
 type pipeConnection struct {
 	conn   net.Conn
 	caller atomic.Pointer[pipeCaller] // nil until the caller is read
+	// retired is set when the service itself closes the connection, because
+	// the caller is no longer admitted. The app did not go away.
+	retired atomic.Bool
 }
 
 // pipeConnections holds one pipe's open connections, at most maxTotal of them
@@ -508,6 +511,8 @@ func (c *pipeConnections) closeNotAdmitted(admits func(pipeCaller) bool) {
 	defer c.mu.Unlock()
 	for connection := range c.open {
 		if caller := connection.caller.Load(); caller == nil || !admits(*caller) {
+			// Before Close, so the handler still sees it when Read returns.
+			connection.retired.Store(true)
 			connection.conn.Close()
 		}
 	}
@@ -580,6 +585,10 @@ func handleEventConnection(ctx context.Context, conn net.Conn, hub *serviceEvent
 	if !access.runAdmitted(caller, func() { hub.Subscribe(sessionCtx, conn, subscription[0] == ownTrafficEventSubscription) }) {
 		logfmt.Warnf("[service] refused an event subscriber %s", caller.user)
 		return
+	}
+	// After admission, so a refused caller is not the app's subscription.
+	if access.noteAppEventPipe(caller) {
+		defer func() { access.finishAppEventPipe(caller, connection.retired.Load()) }()
 	}
 	buf := make([]byte, 1)
 	for {
