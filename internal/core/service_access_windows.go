@@ -84,9 +84,15 @@ func (a *pipeAccess) noteSession(cmd pipeCommand, caller pipeCaller) {
 	switch strings.ToLower(strings.TrimSpace(cmd.Action)) {
 	case "engine_start":
 		a.sessionStart.Store(&engineSessionStart{engineID: payload.EngineID, starter: caller.user})
+		// The caller holds pipeAccess.mu. No counted subscription means the
+		// app died during the start, or its event loop has not subscribed yet;
+		// a subscribe disarms this, and one that never comes stops the session.
+		if sameSID(caller.user, a.servedUser) {
+			a.armAppPipeGraceIfStarterUnsubscribed()
+		}
 	case "engine_stop":
-		if start := a.sessionStart.Load(); start != nil && start.engineID == payload.EngineID {
-			a.sessionStart.CompareAndSwap(start, nil)
+		if start := a.sessionStart.Load(); start != nil && start.engineID == payload.EngineID && a.sessionStart.CompareAndSwap(start, nil) {
+			a.disarmAppPipeGrace()
 		}
 	}
 }

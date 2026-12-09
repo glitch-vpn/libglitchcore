@@ -284,7 +284,7 @@ func TestServiceOwnTrafficInvalidationDisconnectsABackloggedSubscriber(t *testin
 	hub := newServiceEventHub()
 	server, client := net.Pipe()
 	defer client.Close()
-	hub.Subscribe(t.Context(), server, true)
+	hub.Subscribe(t.Context(), server, true, nil)
 	for range 128 {
 		hub.Publish("event")
 	}
@@ -630,6 +630,7 @@ func TestSameUserComingBackKeepsTheSession(t *testing.T) {
 	first := madeUpUserSID(t, "1001")
 	stopped := recordEngineStops(t)
 	service := servedService(t, first)
+	silenceAppPipeGrace(t, service.access)
 	startSession(service.access, first)
 
 	service.access.changeServedUser(nil, service.onServedUserChange)
@@ -637,6 +638,9 @@ func TestSameUserComingBackKeepsTheSession(t *testing.T) {
 
 	if len(*stopped) != 0 {
 		t.Fatalf("stopped %v, want the session kept", *stopped)
+	}
+	if !appPipeGracePending(service.access) {
+		t.Fatal("coming back with no subscription left no grace")
 	}
 }
 
@@ -782,6 +786,9 @@ func TestSessionStopsAfterTheAppEventPipeStaysClosed(t *testing.T) {
 	}
 	if start := access.sessionStart.Load(); start != nil {
 		t.Fatalf("the session stayed recorded: %+v", start)
+	}
+	if appPipeGracePending(access) {
+		t.Fatal("the timer stayed recorded after it fired")
 	}
 }
 
@@ -939,4 +946,244 @@ func TestServedUserChangeClosesTheEventPipeWithoutTheGraceStop(t *testing.T) {
 	if start := service.access.sessionStart.Load(); start == nil || start.engineID != "xray" {
 		t.Fatalf("the session is %+v, want it kept while nobody is served", start)
 	}
+}
+
+func TestGraceDoesNotStopASessionStartedDuringIt(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, access)
+	startSession(access, servedUser)
+	client := startEventPipe(t, newServiceEventHub(), access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, client, access, 1)
+	dropEventPipe(t, client)
+	if !appPipeGracePending(access) {
+		t.Fatal("the grace did not start")
+	}
+
+	admin := pipeCaller{user: madeUpUserSID(t, "500"), administrator: true}
+	if !access.runAdmitted(admin, func() {
+		access.noteSession(pipeCommand{Action: "engine_start", Payload: json.RawMessage(`{"engineId":"mihomo"}`)}, admin)
+	}) {
+		t.Fatal("the start was not admitted")
+	}
+	expectNoEngineStop(t, stopped, grace+400*time.Millisecond)
+	if start := access.sessionStart.Load(); start == nil || start.engineID != "mihomo" {
+		t.Fatalf("the session is %+v, want the mihomo session started during the grace", start)
+	}
+}
+
+func TestGraceStopHoldsOffAStart(t *testing.T) {
+	const grace = 50 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	silenceAppPipeGrace(t, access)
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	entered := make(chan struct{})
+	previous := stopRunningEngine
+	stopRunningEngine = func(string) {
+		close(entered)
+		<-release
+	}
+	t.Cleanup(func() { stopRunningEngine = previous })
+	startSession(access, servedUser)
+	client := startEventPipe(t, newServiceEventHub(), access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, client, access, 1)
+	dropEventPipe(t, client)
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the grace did not stop the session")
+	}
+	admitted := make(chan struct{})
+	go func() {
+		access.runAdmitted(pipeCaller{user: servedUser}, func() { close(admitted) })
+	}()
+	select {
+	case <-admitted:
+		t.Fatal("a start ran while the grace stop held the session")
+	case <-time.After(200 * time.Millisecond):
+	}
+	free()
+	select {
+	case <-admitted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the start did not run after the grace stop")
+	}
+}
+
+func TestServedUserChangeDisarmsTheGrace(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	service := servedService(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, service.access)
+	startSession(service.access, servedUser)
+	client := startEventPipe(t, newServiceEventHub(), service.access, service.eventConnections, injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, client, service.access, 1)
+	dropEventPipe(t, client)
+	if !appPipeGracePending(service.access) {
+		t.Fatal("the grace did not start")
+	}
+
+	service.access.changeServedUser(nil, service.onServedUserChange)
+	if appPipeGracePending(service.access) {
+		t.Fatal("the change of served user left the grace armed")
+	}
+	expectNoEngineStop(t, stopped, grace+400*time.Millisecond)
+	if start := service.access.sessionStart.Load(); start == nil || start.engineID != "xray" {
+		t.Fatalf("the session is %+v, want it kept while nobody is served", start)
+	}
+}
+
+func TestSessionStopsWhenTheStarterIsServedAgain(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	service := servedService(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, service.access)
+	startSession(service.access, servedUser)
+	client := startEventPipe(t, newServiceEventHub(), service.access, service.eventConnections, injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, client, service.access, 1)
+
+	service.access.changeServedUser(nil, service.onServedUserChange)
+	client.waitClosed(t)
+	service.access.changeServedUser(servedUser, service.onServedUserChange)
+	select {
+	case id := <-stopped:
+		if id != "xray" {
+			t.Fatalf("stopped %s, want the xray session", id)
+		}
+	case <-time.After(grace + 700*time.Millisecond):
+		t.Fatal("the session stayed up after the starter was served again with no subscription")
+	}
+	if start := service.access.sessionStart.Load(); start != nil {
+		t.Fatalf("the session stayed recorded: %+v", start)
+	}
+}
+
+func TestSessionRecordedWithoutASubscriptionStartsTheGrace(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, access)
+	client := startEventPipe(t, newServiceEventHub(), access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, client, access, 1)
+	dropEventPipe(t, client)
+	if appPipeGracePending(access) {
+		t.Fatal("the grace started before a session was recorded")
+	}
+
+	if !access.runAdmitted(pipeCaller{user: servedUser}, func() {
+		startSession(access, servedUser)
+	}) {
+		t.Fatal("the start was not admitted")
+	}
+	if !appPipeGracePending(access) {
+		t.Fatal("recording the session did not start the grace")
+	}
+	if id := waitEngineStop(t, stopped); id != "xray" {
+		t.Fatalf("stopped %s, want the xray session", id)
+	}
+}
+
+func TestRetiredPipeLeavesTheGraceArmed(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	silenceAppPipeGrace(t, access)
+	startSession(access, servedUser)
+	caller := pipeCaller{user: servedUser}
+	if !access.noteAppEventPipe(caller) {
+		t.Fatal("the subscription was not counted")
+	}
+	access.finishAppEventPipe(caller, false, false)
+	if !appPipeGracePending(access) {
+		t.Fatal("the last pipe did not start the grace")
+	}
+
+	if !access.noteAppEventPipe(caller) {
+		t.Fatal("the returning pipe was not counted")
+	}
+	if appPipeGracePending(access) {
+		t.Fatal("the returning pipe left the grace armed")
+	}
+	access.finishAppEventPipe(caller, true, false)
+	if !appPipeGracePending(access) {
+		t.Fatal("a pipe the service retired left the grace disarmed")
+	}
+}
+
+func TestStalledEventReaderDoesNotStopTheSession(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, access)
+	startSession(access, servedUser)
+	hub := newServiceEventHub()
+	client := startEventPipe(t, hub, access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+	client.conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.conn.Write([]byte{ownTrafficEventSubscription}); err != nil {
+		t.Fatal(err)
+	}
+	waitForAppPipes(t, access, 1)
+	for range 80 {
+		hub.Publish(`{"type":"status","code":300}`)
+	}
+	hub.publish(ownTrafficInvalidationFrame, true)
+	client.waitClosed(t)
+	if appPipeGracePending(access) {
+		t.Fatal("the hub closing a stalled reader started the grace")
+	}
+	expectNoEngineStop(t, stopped, grace+400*time.Millisecond)
+	if start := access.sessionStart.Load(); start == nil || start.engineID != "xray" {
+		t.Fatalf("the session is %+v, want it kept", start)
+	}
+}
+
+func TestShutdownDisarmsTheGraceAndDoesNotArmAgain(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	service := servedService(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, service.access)
+	startSession(service.access, servedUser)
+	client := startEventPipe(t, newServiceEventHub(), service.access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, client, service.access, 1)
+	dropEventPipe(t, client)
+	if !appPipeGracePending(service.access) {
+		t.Fatal("the grace did not start")
+	}
+
+	service.beginShutdown()
+	if appPipeGracePending(service.access) {
+		t.Fatal("shutdown left the grace armed")
+	}
+	expectNoEngineStop(t, stopped, grace+400*time.Millisecond)
+	if start := service.access.sessionStart.Load(); start == nil || start.engineID != "xray" {
+		t.Fatalf("the session is %+v, want the shutdown's own stop to be what ends it", start)
+	}
+
+	again := startEventPipe(t, newServiceEventHub(), service.access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, again, service.access, 1)
+	dropEventPipe(t, again)
+	if appPipeGracePending(service.access) {
+		t.Fatal("a pipe closing during shutdown started the grace")
+	}
+	expectNoEngineStop(t, stopped, grace+400*time.Millisecond)
 }

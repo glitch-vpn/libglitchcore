@@ -54,6 +54,7 @@ type serviceEventSubscriber struct {
 	messages   chan string
 	cancel     context.CancelFunc
 	ownTraffic bool
+	hubClosed  *atomic.Bool // set when the hub drops this reader for stalling
 }
 
 const ownTrafficInvalidationFrame = `{"type":"` + ownTrafficInvalidationType + `"}`
@@ -72,7 +73,7 @@ func newServiceEventHub() *serviceEventHub {
 	}
 }
 
-func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bool) (int, chan string) {
+func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bool, hubClosed *atomic.Bool) (int, chan string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	id := h.nextID
@@ -81,7 +82,7 @@ func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bo
 	if ownTraffic {
 		messages <- ownTrafficInvalidationFrame
 	}
-	h.subscribers[id] = serviceEventSubscriber{messages: messages, cancel: cancel, ownTraffic: ownTraffic}
+	h.subscribers[id] = serviceEventSubscriber{messages: messages, cancel: cancel, ownTraffic: ownTraffic, hubClosed: hubClosed}
 	return id, messages
 }
 
@@ -112,7 +113,11 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) {
 		case subscriber.messages <- msg:
 		default:
 			// Losing an invalidation must tear down the stream, which retires client leases.
+			// The flag is set before the close, so the handler still sees it.
 			if ownTraffic {
+				if subscriber.hubClosed != nil {
+					subscriber.hubClosed.Store(true)
+				}
 				subscriber.cancel()
 			}
 		}
@@ -121,9 +126,9 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) {
 
 // Subscribe ends with the connection: closing it is how a subscriber is
 // dropped, with whatever was queued for it.
-func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn, ownTraffic bool) {
+func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn, ownTraffic bool, hubClosed *atomic.Bool) {
 	ctx, cancel := context.WithCancel(ctx)
-	id, messages := h.addSubscriber(cancel, ownTraffic)
+	id, messages := h.addSubscriber(cancel, ownTraffic, hubClosed)
 	go func() {
 		<-ctx.Done()
 		conn.Close()
@@ -260,6 +265,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 	// A service whose names nobody can find serves nobody.
 	if err := publishServicePipes(servicePipesLocation, servicePipeNames{command: commandPipe.name, event: eventPipe.name}); err != nil {
 		logfmt.Errorf("[service] cannot publish the pipe names: %v", err)
+		s.beginShutdown()
 		cancel()
 		closePipes()
 		return true, 1
@@ -290,6 +296,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 	// The names are withdrawn while the pipes are still held, so no name stays
 	// published that nobody holds.
 	defer func() {
+		s.beginShutdown()
 		if err := withdrawServicePipes(servicePipesLocation); err != nil {
 			logfmt.Errorf("[service] cannot withdraw the pipe names: %v", err)
 		}
@@ -310,6 +317,9 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			switch c.Cmd {
 			case svc.Stop, svc.Shutdown:
 				changes <- svc.Status{State: svc.StopPending}
+				// Before cancel, so a pipe closing on the way down does not arm a grace
+				// that races the shutdown's own stop.
+				s.beginShutdown()
 				cancel()
 				return
 			case svc.Interrogate:
@@ -325,11 +335,20 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 // onServedUserChange runs under the write lock of the change, so none of it
 // races a command: what shows the traffic goes, a session another user
 // started stops, and so do the connections of a caller no longer admitted.
+// A grace armed for the previous user does not carry across the change.
 func (s *glitchService) onServedUserChange() {
 	s.hideTraffic()
+	s.access.disarmAppPipeGrace()
 	s.stopSessionOfAnotherUser()
+	s.access.armAppPipeGraceIfStarterUnsubscribed()
 	s.commandConnections.closeNotAdmitted(s.access.admitsLocked)
 	s.eventConnections.closeNotAdmitted(s.access.admitsLocked)
+}
+
+// beginShutdown disarms the app-pipe grace before the pipes close. The
+// shutdown stops the engine on its own.
+func (s *glitchService) beginShutdown() {
+	s.access.stopAppPipeWatch()
 }
 
 // stopSessionOfAnotherUser stops the session another account started once a
@@ -582,13 +601,22 @@ func handleEventConnection(ctx context.Context, conn net.Conn, hub *serviceEvent
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
 	defer sessionCancel()
 	// Legacy clients send a newline and interpret every frame as a status.
-	if !access.runAdmitted(caller, func() { hub.Subscribe(sessionCtx, conn, subscription[0] == ownTrafficEventSubscription) }) {
+	// The count is taken before admission returns, so a pipe already retired
+	// cannot disarm a grace and then leave without one.
+	var hubClosed atomic.Bool
+	counted := false
+	if !access.runAdmitted(caller, func() {
+		if connection.retired.Load() {
+			return
+		}
+		hub.Subscribe(sessionCtx, conn, subscription[0] == ownTrafficEventSubscription, &hubClosed)
+		counted = access.noteAppEventPipe(caller)
+	}) {
 		logfmt.Warnf("[service] refused an event subscriber %s", caller.user)
 		return
 	}
-	// After admission, so a refused caller is not the app's subscription.
-	if access.noteAppEventPipe(caller) {
-		defer func() { access.finishAppEventPipe(caller, connection.retired.Load()) }()
+	if counted {
+		defer func() { access.finishAppEventPipe(caller, connection.retired.Load(), hubClosed.Load()) }()
 	}
 	buf := make([]byte, 1)
 	for {
