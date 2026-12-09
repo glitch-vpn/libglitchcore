@@ -54,7 +54,6 @@ type serviceEventSubscriber struct {
 	messages   chan string
 	cancel     context.CancelFunc
 	ownTraffic bool
-	hubClosed  *atomic.Bool // set when the hub drops this reader for stalling
 }
 
 const ownTrafficInvalidationFrame = `{"type":"` + ownTrafficInvalidationType + `"}`
@@ -73,7 +72,7 @@ func newServiceEventHub() *serviceEventHub {
 	}
 }
 
-func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bool, hubClosed *atomic.Bool) (int, chan string) {
+func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bool) (int, chan string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	id := h.nextID
@@ -82,7 +81,7 @@ func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bo
 	if ownTraffic {
 		messages <- ownTrafficInvalidationFrame
 	}
-	h.subscribers[id] = serviceEventSubscriber{messages: messages, cancel: cancel, ownTraffic: ownTraffic, hubClosed: hubClosed}
+	h.subscribers[id] = serviceEventSubscriber{messages: messages, cancel: cancel, ownTraffic: ownTraffic}
 	return id, messages
 }
 
@@ -113,11 +112,7 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) {
 		case subscriber.messages <- msg:
 		default:
 			// Losing an invalidation must tear down the stream, which retires client leases.
-			// The flag is set before the close, so the handler still sees it.
 			if ownTraffic {
-				if subscriber.hubClosed != nil {
-					subscriber.hubClosed.Store(true)
-				}
 				subscriber.cancel()
 			}
 		}
@@ -126,9 +121,9 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) {
 
 // Subscribe ends with the connection: closing it is how a subscriber is
 // dropped, with whatever was queued for it.
-func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn, ownTraffic bool, hubClosed *atomic.Bool) {
+func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn, ownTraffic bool) {
 	ctx, cancel := context.WithCancel(ctx)
-	id, messages := h.addSubscriber(cancel, ownTraffic, hubClosed)
+	id, messages := h.addSubscriber(cancel, ownTraffic)
 	go func() {
 		<-ctx.Done()
 		conn.Close()
@@ -603,20 +598,19 @@ func handleEventConnection(ctx context.Context, conn net.Conn, hub *serviceEvent
 	// Legacy clients send a newline and interpret every frame as a status.
 	// The count is taken before admission returns, so a pipe already retired
 	// cannot disarm a grace and then leave without one.
-	var hubClosed atomic.Bool
 	counted := false
 	if !access.runAdmitted(caller, func() {
 		if connection.retired.Load() {
 			return
 		}
-		hub.Subscribe(sessionCtx, conn, subscription[0] == ownTrafficEventSubscription, &hubClosed)
+		hub.Subscribe(sessionCtx, conn, subscription[0] == ownTrafficEventSubscription)
 		counted = access.noteAppEventPipe(caller)
 	}) {
 		logfmt.Warnf("[service] refused an event subscriber %s", caller.user)
 		return
 	}
 	if counted {
-		defer func() { access.finishAppEventPipe(caller, connection.retired.Load(), hubClosed.Load()) }()
+		defer access.finishAppEventPipe(caller)
 	}
 	buf := make([]byte, 1)
 	for {

@@ -284,7 +284,7 @@ func TestServiceOwnTrafficInvalidationDisconnectsABackloggedSubscriber(t *testin
 	hub := newServiceEventHub()
 	server, client := net.Pipe()
 	defer client.Close()
-	hub.Subscribe(t.Context(), server, true, nil)
+	hub.Subscribe(t.Context(), server, true)
 	for range 128 {
 		hub.Publish("event")
 	}
@@ -1109,7 +1109,7 @@ func TestRetiredPipeLeavesTheGraceArmed(t *testing.T) {
 	if !access.noteAppEventPipe(caller) {
 		t.Fatal("the subscription was not counted")
 	}
-	access.finishAppEventPipe(caller, false, false)
+	access.finishAppEventPipe(caller)
 	if !appPipeGracePending(access) {
 		t.Fatal("the last pipe did not start the grace")
 	}
@@ -1120,22 +1120,18 @@ func TestRetiredPipeLeavesTheGraceArmed(t *testing.T) {
 	if appPipeGracePending(access) {
 		t.Fatal("the returning pipe left the grace armed")
 	}
-	access.finishAppEventPipe(caller, true, false)
+	access.finishAppEventPipe(caller)
 	if !appPipeGracePending(access) {
 		t.Fatal("a pipe the service retired left the grace disarmed")
 	}
 }
 
-func TestStalledEventReaderDoesNotStopTheSession(t *testing.T) {
-	const grace = 300 * time.Millisecond
-	shortenAppPipeCloseGrace(t, grace)
-	servedUser := madeUpUserSID(t, "1001")
-	access := servedAccess(t, servedUser)
-	stopped := watchEngineStops(t)
-	silenceAppPipeGrace(t, access)
-	startSession(access, servedUser)
-	hub := newServiceEventHub()
-	client := startEventPipe(t, hub, access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+// stallOwnTrafficReader subscribes for own-traffic frames and stops reading
+// until the hub drops the pipe. The queue holds 64, and the subscription
+// already took one slot.
+func stallOwnTrafficReader(t *testing.T, hub *serviceEventHub, access *pipeAccess, connections *pipeConnections, identities *fakeIdentities, caller pipeCaller) {
+	t.Helper()
+	client := startEventPipe(t, hub, access, connections, identities, caller)
 	client.conn.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := client.conn.Write([]byte{ownTrafficEventSubscription}); err != nil {
 		t.Fatal(err)
@@ -1146,12 +1142,66 @@ func TestStalledEventReaderDoesNotStopTheSession(t *testing.T) {
 	}
 	hub.publish(ownTrafficInvalidationFrame, true)
 	client.waitClosed(t)
+}
+
+func TestStalledEventReaderKeepsTheSessionWhenTheAppRedials(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, access)
+	startSession(access, servedUser)
+	hub := newServiceEventHub()
+	connections := newEventPipeConnections()
+	identities := injectIdentities(t)
+	caller := pipeCaller{user: servedUser}
+
+	stallOwnTrafficReader(t, hub, access, connections, identities, caller)
+	if !appPipeGracePending(access) {
+		t.Fatal("the hub closing a stalled reader left no grace")
+	}
+	again := startEventPipe(t, hub, access, connections, identities, caller)
+	subscribeCounted(t, again, access, 1)
 	if appPipeGracePending(access) {
-		t.Fatal("the hub closing a stalled reader started the grace")
+		t.Fatal("the grace stayed armed after the app redialed")
 	}
 	expectNoEngineStop(t, stopped, grace+400*time.Millisecond)
 	if start := access.sessionStart.Load(); start == nil || start.engineID != "xray" {
-		t.Fatalf("the session is %+v, want it kept", start)
+		t.Fatalf("the session is %+v, want it kept after the redial", start)
+	}
+}
+
+func TestStalledEventReaderStopsTheSessionWhenTheAppDoesNotRedial(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	shortenAppPipeCloseGrace(t, grace)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	stopped := watchEngineStops(t)
+	silenceAppPipeGrace(t, access)
+	startSession(access, servedUser)
+	hub := newServiceEventHub()
+	connections := newEventPipeConnections()
+	identities := injectIdentities(t)
+	caller := pipeCaller{user: servedUser}
+
+	stallOwnTrafficReader(t, hub, access, connections, identities, caller)
+	if !appPipeGracePending(access) {
+		t.Fatal("the hub closing a stalled reader left no grace")
+	}
+	select {
+	case id := <-stopped:
+		t.Fatalf("stopped %s as the hub closed the pipe", id)
+	default:
+	}
+	if id := waitEngineStop(t, stopped); id != "xray" {
+		t.Fatalf("stopped %s, want the xray session", id)
+	}
+	if start := access.sessionStart.Load(); start != nil {
+		t.Fatalf("the session stayed recorded: %+v", start)
+	}
+	if appPipeGracePending(access) {
+		t.Fatal("the timer stayed recorded after it fired")
 	}
 }
 

@@ -50,11 +50,10 @@ func (a *pipeAccess) noteAppEventPipe(caller pipeCaller) bool {
 }
 
 // finishAppEventPipe drops the count noteAppEventPipe took. The last
-// subscription starts the grace. retired is the service closing the pipe
-// because the caller is no longer admitted; that note disarmed the grace, so
-// this still starts it when the starter is served again. hubClosed is the hub
-// dropping a reader that stalled, which is not the app leaving.
-func (a *pipeAccess) finishAppEventPipe(caller pipeCaller, retired, hubClosed bool) {
+// subscription starts the grace, including one the hub closed because its
+// reader stalled. The client redials inside the wait; an app that does not
+// is gone.
+func (a *pipeAccess) finishAppEventPipe(caller pipeCaller) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	a.appPipes.mu.Lock()
@@ -62,7 +61,7 @@ func (a *pipeAccess) finishAppEventPipe(caller pipeCaller, retired, hubClosed bo
 	if !a.appPipes.dropLocked(caller) {
 		return
 	}
-	if a.appPipes.stopping || (hubClosed && !retired) {
+	if a.appPipes.stopping {
 		return
 	}
 	if a.sessionStart.Load() == nil || !sameSID(a.appPipes.user, a.servedUser) {
