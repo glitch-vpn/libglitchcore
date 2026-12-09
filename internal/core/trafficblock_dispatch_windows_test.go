@@ -1,0 +1,69 @@
+//go:build service && windows
+
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestServiceDispatchSetTrafficBlock(t *testing.T) {
+	Initialize()
+	var got trafficBlockRequest
+	previous := commitTrafficBlock
+	commitTrafficBlock = func(on, local bool) error {
+		got = trafficBlockRequest{On: on, LocalNetworks: local}
+		publishTrafficBlock(on, local, nil)
+		return nil
+	}
+	t.Cleanup(func() { commitTrafficBlock = previous })
+
+	events := make(chan string, 1)
+	setStatusSink(func(code int32, message string) {
+		if code == TrafficBlockEvent {
+			select {
+			case events <- message:
+			default:
+			}
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+
+	resp := dispatchCommand(pipeCommand{
+		Action:  "set_traffic_block",
+		Payload: json.RawMessage(`{"request":"{\"on\":true,\"localNetworks\":true}"}`),
+	})
+	if !resp.OK {
+		t.Fatalf("set_traffic_block: %s", resp.Error)
+	}
+	if !got.On || !got.LocalNetworks {
+		t.Fatalf("applied %+v", got)
+	}
+	select {
+	case msg := <-events:
+		var event trafficBlockEvent
+		if err := json.Unmarshal([]byte(msg), &event); err != nil {
+			t.Fatal(err)
+		}
+		if !event.On || !event.LocalNetworks || event.Error != "" {
+			t.Fatalf("event = %+v", event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no traffic block event")
+	}
+
+	commitTrafficBlock = func(bool, bool) error { return errors.New("bfe down") }
+	failed := dispatchCommand(pipeCommand{
+		Action:  "set_traffic_block",
+		Payload: json.RawMessage(`{"request":"{\"on\":false}"}`),
+	})
+	if !failed.OK {
+		t.Fatalf("a failed change was a transport error: %s", failed.Error)
+	}
+	data, _ := failed.Data.(map[string]int32)
+	if data["result"] != ResultError {
+		t.Fatalf("result = %v", failed.Data)
+	}
+}

@@ -384,3 +384,13 @@ func serviceSetHotspotSharing(request string) (int32, error) {
 	result, _, err := serviceHotspotResult("set_hotspot_sharing", map[string]any{"request": request})
 	return result, err
 }
+
+func serviceSetTrafficBlock(request string) (int32, error) {
+	result, _, err := serviceHotspotResult("set_traffic_block", map[string]any{"request": request})
+	return result, err
+}
+
+func serviceReplayTrafficBlock() error {
+	_, err := callService("replay_traffic_block", nil)
+	return err
+}

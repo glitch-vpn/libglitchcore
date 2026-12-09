@@ -73,6 +73,10 @@ const (
 	// JSON hotspotSharingEvent: what the shared connection of a Windows
 	// hotspot is, and whether its clients are blocked.
 	HotspotSharingEvent = 600
+
+	// JSON trafficBlockEvent: the PC-wide block. Replayed on attach. error
+	// is set when a change or the service's start could not apply it.
+	TrafficBlockEvent = 601
 )
 
 // CoreController: one engine at a time. Engine-typed fields live in embedded
@@ -110,6 +114,8 @@ type CoreController struct {
 	// (atomic.Value of string; "" = none).
 	serverSelJSON atomic.Value
 	ipStateJSON   atomic.Value
+	// Last TrafficBlockEvent. Not session state: a disconnect does not clear it.
+	trafficBlockJSON atomic.Value
 	// exitIPv6 is what the session's echo found out about the exit's IPv6.
 	exitIPv6 atomic.Int32
 	// exitIPv6Deadline ends a pending exitIPv6; guarded by ipFetchMu.

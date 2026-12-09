@@ -75,15 +75,22 @@ func SetStatusSink(fn func(code int32, message string)) {
 		return
 	}
 	go func() {
-		if x.replaySession() {
+		local := x.replaySession()
+		if !useServiceIPC {
 			return
 		}
-		if useServiceIPC {
-			// The session and its cached state live in the service process;
-			// the replay arrives through the event pipe.
-			if err := serviceReplaySession(); err != nil {
-				logfmt.Warnf("[IPC] replay session failed: %v", err)
+		// The block is the service's even when a proxy session is local, so a
+		// local replay does not stand in for it.
+		if local {
+			if err := serviceReplayTrafficBlock(); err != nil {
+				logfmt.Warnf("[IPC] replay traffic block failed: %v", err)
 			}
+			return
+		}
+		// The session and its cached state live in the service process;
+		// the replay arrives through the event pipe.
+		if err := serviceReplaySession(); err != nil {
+			logfmt.Warnf("[IPC] replay session failed: %v", err)
 		}
 	}()
 }

@@ -384,6 +384,7 @@ func (h *hotspotSharing) reconcile() (appliedOn bool, generation uint64) {
 		event.Error = errors.Join(problems...).Error()
 	}
 	h.publish(event, publishNext)
+	refreshTrafficBlockHotspot(request.On)
 	return request.On, generation
 }
 

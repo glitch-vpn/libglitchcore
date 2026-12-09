@@ -398,6 +398,9 @@ func coreCapabilities() string {
 	if hotspotSupported {
 		features = append(features, "hotspotSharing")
 	}
+	if trafficBlockSupported {
+		features = append(features, "trafficBlock")
+	}
 	payload := struct {
 		Engines  []string          `json:"engines"`
 		Versions map[string]string `json:"versions"`

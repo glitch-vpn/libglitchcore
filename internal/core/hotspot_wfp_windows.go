@@ -123,12 +123,15 @@ func (b *clientBlocker) add(hotspot uint32, mac net.HardwareAddr) (uint64, error
 	}
 	match := new([6]byte)
 	copy(match[:], mac)
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	pin.Pin(match)
 	conditions := &macFrameConditions{
 		mac: fwpmFilterCondition{
 			FieldKey:  conditionMACRemoteAddress,
 			MatchType: fwpMatchEqual,
 			ValueType: fwpByteArray6Type,
-			Value:     unsafe.Pointer(match),
+			Value:     uintptr(unsafe.Pointer(match)),
 		},
 		hotspotIf: fwpmFilterConditionUint32{
 			FieldKey:  conditionInterfaceIndex,
@@ -154,6 +157,7 @@ func (b *clientBlocker) add(hotspot uint32, mac net.HardwareAddr) (uint64, error
 	var id uint64
 	result, _, _ := procFwpmFilterAdd.Call(uintptr(b.engine), uintptr(unsafe.Pointer(filter)), 0, uintptr(unsafe.Pointer(&id)))
 	runtime.KeepAlive(conditions)
+	runtime.KeepAlive(match)
 	if err := fwpmError("FwpmFilterAdd0", result); err != nil {
 		return 0, err
 	}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,6 +186,15 @@ func newGlitchService() *glitchService {
 }
 
 func runServiceMain() {
+	// repair deletes the traffic block and exits. It is the escape that needs
+	// neither the service nor the network, run elevated from a shortcut.
+	if len(os.Args) > 1 && os.Args[1] == "repair" {
+		if err := deleteTrafficBlock(); err != nil {
+			log.Printf("repair: %v", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	svc := newGlitchService()
 	if err := svc.Run(); err != nil {
 		log.Fatalf("glitch service run failed: %v", err)
@@ -193,6 +203,28 @@ func runServiceMain() {
 
 func (s *glitchService) Run() error {
 	return svc.Run(serviceName, s)
+}
+
+// maintainTrafficBlock reads a block left from the last boot and reports it.
+// A transient failure to open the engine is retried until the service stops;
+// it does not mark the block as something a later change cannot remove.
+func maintainTrafficBlock(ctx context.Context) {
+	delay := time.Second
+	for {
+		if err := syncTrafficBlock(); err == nil {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if delay < 30*time.Second {
+			delay *= 2
+		}
+	}
 }
 
 func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (svcSpecificEC bool, exitCode uint32) {
@@ -207,6 +239,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 	KeepDesktopAdapter()
 	defer func() {
 		// The adapter goes after the session on it, not from under it.
+		// The traffic block stays: a service stop is not the switch.
 		if engineID := ActiveEngineID(); engineID != "" {
 			stopRunningEngine(engineID)
 		}
@@ -226,6 +259,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			s.hub.Publish(string(b))
 		}
 	})
+	go maintainTrafficBlock(ctx)
 
 	// A service without a folder of its own answers every start with a
 	// refusal, and still serves the rest.
@@ -853,6 +887,22 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 	case "replay_session":
 		ctl.replaySession()
 		return pipeResponse{OK: true}
+	case "replay_traffic_block":
+		ctl.replayTrafficBlock()
+		return pipeResponse{OK: true}
+	case "set_traffic_block":
+		var payload struct {
+			Request string `json:"request"`
+		}
+		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid payload: %v", err)}
+		}
+		var request trafficBlockRequest
+		if err := json.Unmarshal([]byte(payload.Request), &request); err != nil {
+			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid request: %v", err)}
+		}
+		result := runFFICall(func() int32 { return ctl.applyTrafficBlock(request) })
+		return pipeResponse{OK: true, Data: map[string]int32{"result": result}}
 	case "prepare_hotspot":
 		var payload struct {
 			Token string `json:"token"`

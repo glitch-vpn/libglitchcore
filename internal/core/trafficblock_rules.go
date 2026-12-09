@@ -1,0 +1,301 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * Copyright (C) 2019-2026 WireGuard LLC. All Rights Reserved.
+ *
+ * The condition sets for the tunnel interface, loopback, DHCP, NDP and the
+ * port-53 block are ported from wireguard-windows tunnel/firewall/rules.go.
+ * The weights, the service permit and the hotspot's DHCP and DNS are this
+ * core's traffic block.
+ */
+
+package core
+
+// Traffic-block filter weights. A higher weight is decided first inside the
+// sublayer, so the service permit beats the port-53 block, and that block
+// beats a LAN permit: DNS to a private resolver stays off the tunnel.
+const (
+	outsideTunnelWeightService  = 15
+	outsideTunnelWeightTun      = 14
+	outsideTunnelWeightLoopback = 13
+	outsideTunnelWeightDNS      = 12
+	outsideTunnelWeightDHCP     = 11
+	outsideTunnelWeightLAN      = 10
+	outsideTunnelWeightBlock    = 0
+)
+
+// ALE layers the block is installed on, IPv4 and IPv6, connect and recv-accept.
+const (
+	outsideTunnelConnect4 = "connect4"
+	outsideTunnelAccept4  = "accept4"
+	outsideTunnelConnect6 = "connect6"
+	outsideTunnelAccept6  = "accept6"
+)
+
+// outsideTunnelSpec is everything the filter list is built from. The server's
+// address is not a permit: the service is, so a server's address is not opened
+// to every application. ServiceSID is the service's own SID (S-1-5-80-…),
+// never the token user and never an application id.
+type outsideTunnelSpec struct {
+	ServiceSID    string
+	TunLUID       uint64
+	LocalNetworks bool
+	HotspotLUID   uint64
+}
+
+// outsideTunnelCondition is one match. The same Field repeated on one filter
+// is a logical OR; different fields are a logical AND.
+type outsideTunnelCondition struct {
+	Field string
+	Text  string
+	Raw   []byte
+	LUID  uint64
+}
+
+// outsideTunnelFilter is one filter. Hard is FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT.
+type outsideTunnelFilter struct {
+	Name       string
+	Layer      string
+	Weight     uint8
+	Permit     bool
+	Hard       bool
+	Conditions []outsideTunnelCondition
+}
+
+// outsideTunnelFilterCap is how many filter keys one set (persistent, or
+// boot-time) uses. The list has to stay under it.
+const outsideTunnelFilterCap = 96
+
+var outsideTunnelLayers = []string{
+	outsideTunnelConnect4,
+	outsideTunnelAccept4,
+	outsideTunnelConnect6,
+	outsideTunnelAccept6,
+}
+
+// Private ranges the LAN permit covers. 100.64/10 is not one of them.
+var outsideTunnelLAN4 = []string{
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"169.254.0.0/16",
+	"224.0.0.0/4",
+	"255.255.255.255/32",
+}
+
+var outsideTunnelLAN6 = []string{
+	"fe80::/10",
+	"fc00::/7",
+	"ff00::/8",
+}
+
+// outsideTunnelFilters is the persistent set: the service at 15, the tunnel
+// at 14, loopback at 13, remote port 53 blocked at 12, DHCP and NDP at 11,
+// LAN and the hotspot's DHCP and DNS to the PC at 10 when asked, and a block
+// of everything else at 0.
+func outsideTunnelFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
+	var filters []outsideTunnelFilter
+	if spec.ServiceSID != "" {
+		filters = append(filters, onAllLayers("permit service", outsideTunnelWeightService, true, true, []outsideTunnelCondition{
+			{Field: "user", Text: spec.ServiceSID},
+		})...)
+	}
+	if spec.TunLUID != 0 {
+		filters = append(filters, onAllLayers("permit tunnel", outsideTunnelWeightTun, true, false, []outsideTunnelCondition{
+			{Field: "interface", LUID: spec.TunLUID},
+		})...)
+	}
+	filters = append(filters, outsideTunnelBaseFilters(spec)...)
+	if spec.HotspotLUID != 0 {
+		filters = append(filters, hotspotToPCFilters(spec.HotspotLUID)...)
+	}
+	return filters
+}
+
+// outsideTunnelBootFilters is the set tcpip.sys enforces from boot until BFE
+// starts. It is the persistent set without the service, the tunnel or the
+// hotspot, none of which exist yet. The port-53 block stays, so allowing LAN
+// does not open a resolver during that window.
+func outsideTunnelBootFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
+	return outsideTunnelBaseFilters(spec)
+}
+
+func outsideTunnelBaseFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
+	var filters []outsideTunnelFilter
+	filters = append(filters, onAllLayers("permit loopback", outsideTunnelWeightLoopback, true, false, []outsideTunnelCondition{
+		{Field: "loopback", Text: "1"},
+	})...)
+	filters = append(filters, onAllLayers("block dns", outsideTunnelWeightDNS, false, false, []outsideTunnelCondition{
+		{Field: "remotePort", Text: "53"},
+		{Field: "protocol", Text: "udp"},
+		{Field: "protocol", Text: "tcp"},
+	})...)
+	filters = append(filters, dhcpFilters()...)
+	filters = append(filters, ndpFilters()...)
+	if spec.LocalNetworks {
+		filters = append(filters, lanFilters()...)
+	}
+	filters = append(filters, onAllLayers("block all", outsideTunnelWeightBlock, false, false, nil)...)
+	return filters
+}
+
+// hotspotToPCFilters permits DHCP and DNS that the PC serves to hotspot
+// guests, on that adapter, and nothing else the guests or the PC send on it.
+// Hotspot clients are IPv4 only.
+func hotspotToPCFilters(luid uint64) []outsideTunnelFilter {
+	var filters []outsideTunnelFilter
+	for _, layer := range []string{outsideTunnelConnect4, outsideTunnelAccept4} {
+		filters = append(filters, outsideTunnelFilter{
+			Name:   "permit hotspot dhcp",
+			Layer:  layer,
+			Weight: outsideTunnelWeightLAN,
+			Permit: true,
+			Conditions: []outsideTunnelCondition{
+				{Field: "interface", LUID: luid},
+				{Field: "protocol", Text: "udp"},
+				{Field: "localPort", Text: "67"},
+				{Field: "remotePort", Text: "68"},
+			},
+		})
+		filters = append(filters, outsideTunnelFilter{
+			Name:   "permit hotspot dns",
+			Layer:  layer,
+			Weight: outsideTunnelWeightLAN,
+			Permit: true,
+			Conditions: []outsideTunnelCondition{
+				{Field: "interface", LUID: luid},
+				{Field: "protocol", Text: "udp"},
+				{Field: "protocol", Text: "tcp"},
+				{Field: "localPort", Text: "53"},
+			},
+		})
+	}
+	return filters
+}
+
+func onAllLayers(name string, weight uint8, permit, hard bool, conditions []outsideTunnelCondition) []outsideTunnelFilter {
+	filters := make([]outsideTunnelFilter, 0, len(outsideTunnelLayers))
+	for _, layer := range outsideTunnelLayers {
+		filters = append(filters, outsideTunnelFilter{
+			Name:       name,
+			Layer:      layer,
+			Weight:     weight,
+			Permit:     permit,
+			Hard:       hard,
+			Conditions: conditions,
+		})
+	}
+	return filters
+}
+
+func onLayers(name string, weight uint8, layers []string, conditions []outsideTunnelCondition) []outsideTunnelFilter {
+	filters := make([]outsideTunnelFilter, 0, len(layers))
+	for _, layer := range layers {
+		filters = append(filters, outsideTunnelFilter{
+			Name:       name,
+			Layer:      layer,
+			Weight:     weight,
+			Permit:     true,
+			Conditions: conditions,
+		})
+	}
+	return filters
+}
+
+func dhcpFilters() []outsideTunnelFilter {
+	var filters []outsideTunnelFilter
+	filters = append(filters, outsideTunnelFilter{
+		Name:   "permit dhcpv4 request",
+		Layer:  outsideTunnelConnect4,
+		Weight: outsideTunnelWeightDHCP,
+		Permit: true,
+		Conditions: []outsideTunnelCondition{
+			{Field: "protocol", Text: "udp"},
+			{Field: "localPort", Text: "68"},
+			{Field: "remotePort", Text: "67"},
+			{Field: "remoteAddr", Text: "255.255.255.255/32"},
+		},
+	})
+	filters = append(filters, outsideTunnelFilter{
+		Name:   "permit dhcpv4 response",
+		Layer:  outsideTunnelAccept4,
+		Weight: outsideTunnelWeightDHCP,
+		Permit: true,
+		Conditions: []outsideTunnelCondition{
+			{Field: "protocol", Text: "udp"},
+			{Field: "localPort", Text: "68"},
+			{Field: "remotePort", Text: "67"},
+		},
+	})
+	filters = append(filters, outsideTunnelFilter{
+		Name:   "permit dhcpv6 request",
+		Layer:  outsideTunnelConnect6,
+		Weight: outsideTunnelWeightDHCP,
+		Permit: true,
+		Conditions: []outsideTunnelCondition{
+			{Field: "protocol", Text: "udp"},
+			{Field: "remoteAddr", Text: "ff02::1:2/128"},
+			{Field: "remoteAddr", Text: "ff05::1:3/128"},
+			{Field: "remotePort", Text: "547"},
+			{Field: "localAddr", Text: "fe80::/10"},
+			{Field: "localPort", Text: "546"},
+		},
+	})
+	filters = append(filters, outsideTunnelFilter{
+		Name:   "permit dhcpv6 response",
+		Layer:  outsideTunnelAccept6,
+		Weight: outsideTunnelWeightDHCP,
+		Permit: true,
+		Conditions: []outsideTunnelCondition{
+			{Field: "protocol", Text: "udp"},
+			{Field: "remoteAddr", Text: "fe80::/10"},
+			{Field: "remotePort", Text: "547"},
+			{Field: "localAddr", Text: "fe80::/10"},
+			{Field: "localPort", Text: "546"},
+		},
+	})
+	return filters
+}
+
+func ndpFilters() []outsideTunnelFilter {
+	icmp := func(name, layer, kind string, remote string) outsideTunnelFilter {
+		conditions := []outsideTunnelCondition{
+			{Field: "protocol", Text: "icmpv6"},
+			{Field: "icmpType", Text: kind},
+			{Field: "icmpCode", Text: "0"},
+		}
+		if remote != "" {
+			conditions = append(conditions, outsideTunnelCondition{Field: "remoteAddr", Text: remote})
+		}
+		return outsideTunnelFilter{
+			Name:       name,
+			Layer:      layer,
+			Weight:     outsideTunnelWeightDHCP,
+			Permit:     true,
+			Conditions: conditions,
+		}
+	}
+	return []outsideTunnelFilter{
+		icmp("permit ndp 133", outsideTunnelConnect6, "133", "ff02::2/128"),
+		icmp("permit ndp 134", outsideTunnelAccept6, "134", "fe80::/10"),
+		icmp("permit ndp 135", outsideTunnelConnect6, "135", ""),
+		icmp("permit ndp 135", outsideTunnelAccept6, "135", ""),
+		icmp("permit ndp 136", outsideTunnelConnect6, "136", ""),
+		icmp("permit ndp 136", outsideTunnelAccept6, "136", ""),
+		icmp("permit ndp 137", outsideTunnelAccept6, "137", "fe80::/10"),
+	}
+}
+
+func lanFilters() []outsideTunnelFilter {
+	var filters []outsideTunnelFilter
+	for _, prefix := range outsideTunnelLAN4 {
+		filters = append(filters, onLayers("permit lan", outsideTunnelWeightLAN, []string{outsideTunnelConnect4, outsideTunnelAccept4}, []outsideTunnelCondition{
+			{Field: "remoteAddr", Text: prefix},
+		})...)
+	}
+	for _, prefix := range outsideTunnelLAN6 {
+		filters = append(filters, onLayers("permit lan", outsideTunnelWeightLAN, []string{outsideTunnelConnect6, outsideTunnelAccept6}, []outsideTunnelCondition{
+			{Field: "remoteAddr", Text: prefix},
+		})...)
+	}
+	return filters
+}

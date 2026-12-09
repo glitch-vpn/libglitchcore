@@ -265,6 +265,11 @@ func SetHotspotSharing(cRequestJSON *C.char) C.int {
 	return C.int(core.SetHotspotSharing(C.GoString(cRequestJSON)))
 }
 
+//export SetTrafficBlock
+func SetTrafficBlock(cRequestJSON *C.char) C.int {
+	return C.int(core.SetTrafficBlock(C.GoString(cRequestJSON)))
+}
+
 //export ListenStats
 func ListenStats(delayMs C.int) C.int {
 	return C.int(core.StartStats(time.Duration(delayMs) * time.Millisecond))

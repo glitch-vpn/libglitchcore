@@ -266,6 +266,17 @@ func (x *CoreController) HandleMihomoStart(req EngineStartRequest) int32 {
 		return glitchCoreResultError
 	}
 	if x.mihomoSession.runsSession(x.sessionGen.Load()) {
+		o, err := optsFromRequest(req, "mihomo")
+		if err != nil {
+			x.emitStatus(EngineError, fmt.Sprintf("[mihomo] invalid opts: %v", err))
+			return glitchCoreResultError
+		}
+		if o.proxyPort <= 0 {
+			if err := noteTrafficBlockTunnel(); err != nil {
+				x.emitStatus(EngineError, fmt.Sprintf("[mihomo] traffic block: %v", err))
+				return glitchCoreResultError
+			}
+		}
 		return x.replyAlreadyRunning("mihomo")
 	}
 
@@ -450,6 +461,13 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		}
 	} else if proxyPort > 0 {
 		log.Printf("[mihomo] Proxy mode: mixed SOCKS/HTTP at 127.0.0.1:%d (no TUN)", proxyPort)
+	}
+	if proxyPort <= 0 {
+		if err := noteTrafficBlockTunnel(); err != nil {
+			mihomoTeardown()
+			x.releaseDesktopAdapter()
+			return fmt.Errorf("[mihomo] traffic block: %w", err)
+		}
 	}
 
 	x.mihomoSession.up(mark)

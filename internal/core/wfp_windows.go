@@ -4,32 +4,31 @@ package core
 
 import (
 	"fmt"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 // Windows Filtering Platform declarations shared by the hotspot's per-client
-// block and the outside-tunnel block. The layouts are those of fwpmtypes.h and
+// block and the traffic block. The layouts are those of fwpmtypes.h and
 // fwptypes.h on a 64-bit Windows; the sizes are asserted in the tests.
 
 var (
-	fwpuclnt                     = windows.NewLazySystemDLL("fwpuclnt.dll")
-	procFwpmEngineOpen           = fwpuclnt.NewProc("FwpmEngineOpen0")
-	procFwpmEngineClose          = fwpuclnt.NewProc("FwpmEngineClose0")
-	procFwpmTransactionBegin     = fwpuclnt.NewProc("FwpmTransactionBegin0")
-	procFwpmTransactionCommit    = fwpuclnt.NewProc("FwpmTransactionCommit0")
-	procFwpmTransactionAbort     = fwpuclnt.NewProc("FwpmTransactionAbort0")
-	procFwpmProviderAdd          = fwpuclnt.NewProc("FwpmProviderAdd0")
-	procFwpmProviderGetByKey     = fwpuclnt.NewProc("FwpmProviderGetByKey0")
-	procFwpmProviderDeleteByKey  = fwpuclnt.NewProc("FwpmProviderDeleteByKey0")
-	procFwpmSubLayerAdd          = fwpuclnt.NewProc("FwpmSubLayerAdd0")
-	procFwpmSubLayerDeleteByKey  = fwpuclnt.NewProc("FwpmSubLayerDeleteByKey0")
-	procFwpmFilterAdd            = fwpuclnt.NewProc("FwpmFilterAdd0")
-	procFwpmFilterDeleteBy       = fwpuclnt.NewProc("FwpmFilterDeleteById0")
-	procFwpmFilterDeleteByKey    = fwpuclnt.NewProc("FwpmFilterDeleteByKey0")
-	procFwpmGetAppIdFromFileName = fwpuclnt.NewProc("FwpmGetAppIdFromFileName0")
-	procFwpmFreeMemory           = fwpuclnt.NewProc("FwpmFreeMemory0")
+	fwpuclnt                    = windows.NewLazySystemDLL("fwpuclnt.dll")
+	procFwpmEngineOpen          = fwpuclnt.NewProc("FwpmEngineOpen0")
+	procFwpmEngineClose         = fwpuclnt.NewProc("FwpmEngineClose0")
+	procFwpmTransactionBegin    = fwpuclnt.NewProc("FwpmTransactionBegin0")
+	procFwpmTransactionCommit   = fwpuclnt.NewProc("FwpmTransactionCommit0")
+	procFwpmTransactionAbort    = fwpuclnt.NewProc("FwpmTransactionAbort0")
+	procFwpmProviderAdd         = fwpuclnt.NewProc("FwpmProviderAdd0")
+	procFwpmProviderGetByKey    = fwpuclnt.NewProc("FwpmProviderGetByKey0")
+	procFwpmProviderDeleteByKey = fwpuclnt.NewProc("FwpmProviderDeleteByKey0")
+	procFwpmSubLayerAdd         = fwpuclnt.NewProc("FwpmSubLayerAdd0")
+	procFwpmSubLayerDeleteByKey = fwpuclnt.NewProc("FwpmSubLayerDeleteByKey0")
+	procFwpmFilterAdd           = fwpuclnt.NewProc("FwpmFilterAdd0")
+	procFwpmFilterDeleteBy      = fwpuclnt.NewProc("FwpmFilterDeleteById0")
+	procFwpmFilterDeleteByKey   = fwpuclnt.NewProc("FwpmFilterDeleteByKey0")
+	procFwpmFreeMemory          = fwpuclnt.NewProc("FwpmFreeMemory0")
+	procRtlMoveMemory           = windows.NewLazySystemDLL("kernel32.dll").NewProc("RtlMoveMemory")
 
 	layerInboundMACFrameEthernet = windows.GUID{Data1: 0xeffb7edb, Data2: 0x0055, Data3: 0x4f9a, Data4: [8]byte{0xa2, 0x31, 0x4f, 0xf8, 0x13, 0x1a, 0xd1, 0x91}}
 	conditionInterfaceIndex      = windows.GUID{Data1: 0x667fd755, Data2: 0xd695, Data3: 0x434a, Data4: [8]byte{0x8a, 0xf5, 0xd3, 0x83, 0x5a, 0x12, 0x59, 0xbc}}
@@ -52,6 +51,10 @@ var (
 
 const (
 	fwpmSessionFlagDynamic                = 0x1
+	fwpmProviderFlagPersistent            = 0x1
+	fwpmSublayerFlagPersistent            = 0x1
+	fwpmFilterFlagPersistent              = 0x1
+	fwpmFilterFlagBoottime                = 0x2
 	fwpmFilterFlagClearActionRight        = 0x8
 	rpcAuthnWinNT                         = 10
 	fwpMatchEqual                         = 0
@@ -120,17 +123,17 @@ type fwpmSubLayer struct {
 	_                [6]byte
 }
 
-// fwpmFilterCondition is a condition whose value the union holds by reference;
-// the pointer keeps what it points at alive and in place. An inline integer
-// is the same bits in Value: FWP_UINT8, FWP_UINT16 and FWP_UINT32 occupy the
-// low bytes of the union.
+// fwpmFilterCondition is one FWPM_FILTER_CONDITION0. Value is the union: an
+// integer the union holds inline (FWP_UINT8, FWP_UINT16, FWP_UINT32 in the low
+// bytes), or the address of a value that stays pinned until FwpmFilterAdd0
+// returns. An integer is never stored as an unsafe.Pointer.
 type fwpmFilterCondition struct {
 	FieldKey  windows.GUID
 	MatchType uint32
 	_         uint32
 	ValueType uint32
 	_         uint32
-	Value     unsafe.Pointer
+	Value     uintptr
 }
 
 // fwpmFilterConditionUint32 is the same layout with a value the union holds

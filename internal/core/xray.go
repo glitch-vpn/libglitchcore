@@ -62,6 +62,17 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 		return glitchCoreResultError
 	}
 	if x.xraySession.runsSession(x.sessionGen.Load()) {
+		o, err := optsFromRequest(req, "xray")
+		if err != nil {
+			x.emitStatus(EngineError, fmt.Sprintf("[Xray] invalid opts: %v", err))
+			return glitchCoreResultError
+		}
+		if o.proxyPort <= 0 {
+			if err := noteTrafficBlockTunnel(); err != nil {
+				x.emitStatus(EngineError, fmt.Sprintf("[Xray] traffic block: %v", err))
+				return glitchCoreResultError
+			}
+		}
 		return x.replyAlreadyRunning("Xray")
 	}
 
@@ -325,6 +336,13 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		x.stopXrayTunLayer()
 		x.xrayRollback()
 		return fmt.Errorf("[Xray] %w", err)
+	}
+	if o.proxyPort <= 0 {
+		if err := noteTrafficBlockTunnel(); err != nil {
+			x.stopXrayTunLayer()
+			x.xrayRollback()
+			return fmt.Errorf("[Xray] traffic block: %w", err)
+		}
 	}
 
 	if err := stats.Start(); err != nil {

@@ -29,3 +29,7 @@ func serviceReplaySession() error { return nil }
 func servicePrepareHotspot() (int32, error) { return 0, nil }
 
 func serviceSetHotspotSharing(request string) (int32, error) { return 0, nil }
+
+func serviceSetTrafficBlock(request string) (int32, error) { return 0, nil }
+
+func serviceReplayTrafficBlock() error { return nil }

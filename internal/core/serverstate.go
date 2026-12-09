@@ -40,6 +40,7 @@ func (x *CoreController) setServerSelection(sel *serverinfo.Selection) {
 // flight on the other engine does not hide it.
 func (x *CoreController) replaySession() bool {
 	x.replayHotspot()
+	x.replayTrafficBlock()
 	id := x.upEngineID()
 	if id == "" {
 		x.replayOwnTraffic()
