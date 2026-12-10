@@ -239,25 +239,28 @@ func trafficBlockMarkRewrite() (filters, provider bool) {
 // confirm the new process's first trial.
 var trafficBlockTrialNonce = newTrafficBlockTrialNonce()
 
+const maxTrafficBlockTrial = 1<<53 - 1
+
 func newTrafficBlockTrialNonce() uint64 {
+	const fallback = 0x6c1c7b01794a6e91 & maxTrafficBlockTrial
 	var buf [8]byte
 	if _, err := rand.Read(buf[:]); err != nil {
-		return 0x6c1c7b01794a6e91
+		return fallback
 	}
-	n := binary.LittleEndian.Uint64(buf[:])
-	if n == 0 || n == ^uint64(0) {
-		return 0x6c1c7b01794a6e91
+	n := binary.LittleEndian.Uint64(buf[:]) & maxTrafficBlockTrial
+	if n == 0 || n == maxTrafficBlockTrial {
+		return fallback
 	}
 	return n
 }
 
 func nextTrafficBlockTrial(view trafficBlockView) (trial, next uint64) {
 	base := view.NextTrial
-	if base == 0 {
+	if base == 0 || base > maxTrafficBlockTrial {
 		base = trafficBlockTrialNonce
 	}
 	trial = base + 1
-	if trial == 0 {
+	if trial > maxTrafficBlockTrial {
 		trial = 1
 	}
 	return trial, trial
@@ -282,7 +285,7 @@ func changeTrafficBlock(view trafficBlockView, req trafficBlockRequest, now time
 		if !view.Record.Awaiting || !view.Deadline.After(now) {
 			return trafficBlockChange{}, errTrafficBlockNoKeep
 		}
-		if req.Trial == 0 || req.Trial != view.Trial {
+		if req.Trial == 0 || req.Trial > maxTrafficBlockTrial || req.Trial != view.Trial {
 			return trafficBlockChange{}, errTrafficBlockTrial
 		}
 		next := view

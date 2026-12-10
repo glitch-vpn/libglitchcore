@@ -19,6 +19,29 @@ func TestTrafficBlockTrialDoesNotRestartAtOne(t *testing.T) {
 	}
 }
 
+func TestTrafficBlockTrialFitsJSONNumbers(t *testing.T) {
+	trial, next := nextTrafficBlockTrial(trafficBlockView{NextTrial: maxTrafficBlockTrial - 1})
+	if trial != maxTrafficBlockTrial || next != trial {
+		t.Fatalf("at the limit: trial %d, next %d", trial, next)
+	}
+	payload, err := json.Marshal(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var number float64
+	if err := json.Unmarshal(payload, &number); err != nil || uint64(number) != trial {
+		t.Fatalf("JSON round trip: %v, %v, want %d", number, err, trial)
+	}
+	if wrapped, _ := nextTrafficBlockTrial(trafficBlockView{NextTrial: next}); wrapped != 1 {
+		t.Fatalf("after the limit: trial %d, want 1", wrapped)
+	}
+	fresh, _ := nextTrafficBlockTrial(trafficBlockView{})
+	legacy, _ := nextTrafficBlockTrial(trafficBlockView{NextTrial: 1 << 63})
+	if legacy != fresh {
+		t.Fatalf("after an old trial: %d, want %d", legacy, fresh)
+	}
+}
+
 func TestTrafficBlockMarkClearLeavesTheFilters(t *testing.T) {
 	filters, provider := trafficBlockMarkRewrite()
 	if filters || !provider {
