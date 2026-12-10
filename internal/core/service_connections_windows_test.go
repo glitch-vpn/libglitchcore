@@ -304,6 +304,84 @@ func (c *blockFirstWrite) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+func TestReplacingATrafficBlockKeepsNotKept(t *testing.T) {
+	sub := &serviceEventSubscriber{wake: make(chan struct{}, 1)}
+	const older = `{"type":"status","code":601,"message":"{\"on\":false,\"localNetworks\":false,\"notKept\":true}","ts":"t1"}`
+	const newer = `{"type":"status","code":601,"message":"{\"on\":true,\"localNetworks\":true}","ts":"t2"}`
+	if !sub.push(older, false) || !sub.push(newer, false) {
+		t.Fatal("the traffic block was not queued")
+	}
+	if len(sub.queue) != 1 {
+		t.Fatalf("queue = %q", sub.queue)
+	}
+	var evt serviceStatusEvent
+	if err := json.Unmarshal([]byte(sub.queue[0]), &evt); err != nil {
+		t.Fatal(err)
+	}
+	var inner trafficBlockEvent
+	if err := json.Unmarshal([]byte(evt.Message), &inner); err != nil {
+		t.Fatal(err)
+	}
+	if !inner.On || !inner.LocalNetworks || !inner.NotKept {
+		t.Fatalf("replaced = %+v", inner)
+	}
+}
+
+func TestNotKeptIsAckedAfterTheWrite(t *testing.T) {
+	acked := make(chan struct{}, 1)
+	previous := ackStoredTrafficBlockNotKept
+	ackStoredTrafficBlockNotKept = func() {
+		select {
+		case acked <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { ackStoredTrafficBlockNotKept = previous })
+
+	hub := newServiceEventHub()
+	client, server := net.Pipe()
+	t.Cleanup(func() {
+		client.Close()
+		server.Close()
+	})
+	release := make(chan struct{})
+	started := make(chan struct{})
+	hub.Subscribe(context.Background(), &blockFirstWrite{Conn: server, started: started, release: release}, false)
+
+	const hold = `{"type":"status","code":300,"message":"hold"}`
+	const notice = `{"type":"status","code":601,"message":"{\"on\":false,\"localNetworks\":false,\"notKept\":true}"}`
+	if hub.Publish(hold) != 1 {
+		t.Fatal("the hold was not queued")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the writer did not block on the first frame")
+	}
+	if hub.Publish(notice) != 1 {
+		t.Fatal("notKept was not queued")
+	}
+	select {
+	case <-acked:
+		t.Fatal("notKept was cleared before the client was written")
+	case <-time.After(50 * time.Millisecond):
+	}
+	go func() {
+		reader := bufio.NewReader(client)
+		for range 2 {
+			if _, err := reader.ReadString('\n'); err != nil {
+				return
+			}
+		}
+	}()
+	close(release)
+	select {
+	case <-acked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("notKept was not cleared after the write")
+	}
+}
+
 func TestDroppedEventSubscriberThatNeverReadsLosesItsConnection(t *testing.T) {
 	first := madeUpUserSID(t, "1001")
 	service := servedService(t, first)

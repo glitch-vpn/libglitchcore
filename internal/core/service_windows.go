@@ -128,8 +128,9 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) int {
 	return n
 }
 
-// push queues msg. A traffic-block event replaces an older one still queued,
-// and a full queue gives up some other frame before it gives up a 601, so a
+// push queues msg. A traffic-block event replaces an older one still queued
+// and keeps notKept from the one it replaces, so that notice is still sent.
+// A full queue gives up some other frame before it gives up a 601, so a
 // slow client reads the block as it is. An own-traffic invalidation that does
 // not fit cancels the subscriber: losing it must tear the stream down.
 func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
@@ -141,7 +142,7 @@ func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
 	if serviceEventIsTrafficBlock(msg) {
 		for i, queued := range s.queue {
 			if serviceEventIsTrafficBlock(queued) {
-				s.queue[i] = msg
+				s.queue[i] = serviceEventKeepingNotKept(queued, msg)
 				s.notify()
 				return true
 			}
@@ -199,14 +200,53 @@ func (s *serviceEventSubscriber) next(ctx context.Context) (string, bool) {
 	}
 }
 
+// ackStoredTrafficBlockNotKept runs after a client has been written a 601
+// that says notKept. A test replaces it and must not open the engine.
+var ackStoredTrafficBlockNotKept = acknowledgeStoredTrafficBlockNotKept
+
 func serviceEventIsTrafficBlock(msg string) bool {
-	var evt struct {
-		Code int32 `json:"code"`
-	}
+	code, _, ok := serviceEventParts(msg)
+	return ok && code == TrafficBlockEvent
+}
+
+func serviceEventNotKept(msg string) bool {
+	code, message, ok := serviceEventParts(msg)
+	return ok && code == TrafficBlockEvent && trafficBlockNoticeHasNotKept(message)
+}
+
+func serviceEventParts(msg string) (int32, string, bool) {
+	var evt serviceStatusEvent
 	if err := json.Unmarshal([]byte(msg), &evt); err != nil {
-		return false
+		return 0, "", false
 	}
-	return evt.Code == TrafficBlockEvent
+	return evt.Code, evt.Message, true
+}
+
+// serviceEventKeepingNotKept copies notKept onto msg when queued carried it.
+// A later 601 must not replace the one-time notice before a client reads it.
+func serviceEventKeepingNotKept(queued, msg string) string {
+	if !serviceEventNotKept(queued) || serviceEventNotKept(msg) {
+		return msg
+	}
+	var evt serviceStatusEvent
+	if err := json.Unmarshal([]byte(msg), &evt); err != nil || evt.Code != TrafficBlockEvent {
+		return msg
+	}
+	var inner trafficBlockEvent
+	if err := json.Unmarshal([]byte(evt.Message), &inner); err != nil {
+		return msg
+	}
+	inner.NotKept = true
+	raw, err := json.Marshal(inner)
+	if err != nil {
+		return msg
+	}
+	evt.Message = string(raw)
+	out, err := json.Marshal(evt)
+	if err != nil {
+		return msg
+	}
+	return string(out)
 }
 
 // Subscribe ends with the connection: closing it is how a subscriber is
@@ -231,6 +271,11 @@ func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn, ownTraff
 			}
 			if _, err := io.WriteString(conn, msg+"\n"); err != nil {
 				return
+			}
+			// The mark stays until a client has the notice. A write that
+			// fails, or a 601 still only queued, leaves it for the next one.
+			if serviceEventNotKept(msg) {
+				go ackStoredTrafficBlockNotKept()
 			}
 		}
 	}()
@@ -343,9 +388,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		}
 		if b, err := json.Marshal(evt); err == nil {
-			if s.hub.Publish(string(b)) > 0 && code == TrafficBlockEvent && trafficBlockNoticeHasNotKept(message) {
-				go acknowledgeStoredTrafficBlockNotKept()
-			}
+			s.hub.Publish(string(b))
 		}
 	})
 	go maintainTrafficBlock(ctx)
