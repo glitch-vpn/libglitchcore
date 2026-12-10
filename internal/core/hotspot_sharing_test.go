@@ -317,6 +317,54 @@ func TestHotspotSharingStartedWithTunnelDown(t *testing.T) {
 	})
 }
 
+func TestHotspotGuestForwardFollowsTheSwitch(t *testing.T) {
+	if direct, tunnel := hotspotGuestForward(true, wishHold); direct || tunnel {
+		t.Fatal("a hold permitted guests out")
+	}
+	if direct, tunnel := hotspotGuestForward(true, wishWiFi); !direct || tunnel {
+		t.Fatal("guests were not let out directly")
+	}
+	if direct, tunnel := hotspotGuestForward(true, wishTunnel); direct || !tunnel {
+		t.Fatal("a tunneled hotspot let guests out directly")
+	}
+	if direct, tunnel := hotspotGuestForward(false, wishWiFi); direct || tunnel {
+		t.Fatal("sharing that is off permitted guests")
+	}
+
+	var mu sync.Mutex
+	var gotDirect, gotTunnel bool
+	prev := refreshTrafficBlockHotspot
+	refreshTrafficBlockHotspot = func(direct, tunnel bool) {
+		mu.Lock()
+		gotDirect, gotTunnel = direct, tunnel
+		mu.Unlock()
+	}
+	t.Cleanup(func() { refreshTrafficBlockHotspot = prev })
+	read := func() (bool, bool) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		return gotDirect, gotTunnel
+	}
+
+	f := newHotspotFixture(t)
+	f.allow()
+	f.set(true, true)
+	if direct, tunnel := read(); direct || tunnel {
+		t.Fatalf("reconcile permitted guests while the switch holds: direct=%t tunnel=%t", direct, tunnel)
+	}
+	f.allow(testWiFi)
+	f.set(true, false)
+	if direct, tunnel := read(); !direct || tunnel {
+		t.Fatalf("reconcile with the switch open: direct=%t tunnel=%t", direct, tunnel)
+	}
+	f.allow(testTunnel)
+	f.engineEvent(EngineConnected)
+	if direct, tunnel := read(); direct || !tunnel {
+		t.Fatalf("reconcile with the tunnel up: direct=%t tunnel=%t", direct, tunnel)
+	}
+}
+
 func TestHotspotSharingFollowsTheTunnel(t *testing.T) {
 	for _, block := range []bool{true, false} {
 		t.Run(fmt.Sprintf("block=%t", block), func(t *testing.T) {

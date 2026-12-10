@@ -278,6 +278,11 @@ func TestForwardedFlows(t *testing.T) {
 	full := outsideTunnelSpec{ServiceSID: "S-1-5-80-1", TunLUID: tun, LocalNetworks: true, HotspotLUID: hot}
 	lanOff := full
 	lanOff.LocalNetworks = false
+	direct := lanOff
+	direct.HotspotDirect = true
+	held := lanOff
+	viaTunnel := full
+	viaTunnel.HotspotTunnel = true
 	noHot := lanOff
 	noHot.HotspotLUID = 0
 	filters := outsideTunnelFilters(full)
@@ -313,8 +318,12 @@ func TestForwardedFlows(t *testing.T) {
 		{lanOff, blockFlow{name: "reply from the tunnel to wsl, local networks off", layer: outsideTunnelForward4, iface: tun, egress: wsl, remote: "172.28.0.2", want: false}},
 		{lanOff, blockFlow{name: "reply from the physical nic to wsl", layer: outsideTunnelForward4, iface: phys, egress: wsl, remote: "172.28.0.2", want: false}},
 		{full, blockFlow{name: "tunnel arrival forwarded out the physical nic", layer: outsideTunnelForward4, iface: tun, egress: phys, remote: "1.1.1.1", want: false}},
-		{lanOff, blockFlow{name: "hotspot guest to the internet", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: true}},
-		{lanOff, blockFlow{name: "reply out the hotspot", layer: outsideTunnelForward4, iface: phys, egress: hot, remote: "192.168.137.20", want: true}},
+		{direct, blockFlow{name: "hotspot guest to the internet", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: true}},
+		{direct, blockFlow{name: "reply out the hotspot", layer: outsideTunnelForward4, iface: phys, egress: hot, remote: "192.168.137.20", want: true}},
+		{held, blockFlow{name: "hotspot guest while the switch holds", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: false}},
+		{viaTunnel, blockFlow{name: "hotspot guest out a physical nic while tunneled", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: false}},
+		{viaTunnel, blockFlow{name: "hotspot guest out the tunnel", layer: outsideTunnelForward4, iface: hot, egress: tun, remote: "8.8.8.8", want: true}},
+		{viaTunnel, blockFlow{name: "reply from the tunnel to the hotspot", layer: outsideTunnelForward4, iface: tun, egress: hot, remote: "8.8.8.8", want: true}},
 		{noHot, blockFlow{name: "hotspot guest with sharing off", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: false}},
 		{lanOff, blockFlow{name: "hotspot guest ipv6", layer: outsideTunnelForward6, iface: hot, egress: phys, remote: "2001:db8::1", want: false}},
 		{full, blockFlow{name: "forwarded ipv6 to the lan", layer: outsideTunnelForward6, iface: wsl, egress: phys, remote: "fe80::1", want: true}},

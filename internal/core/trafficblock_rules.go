@@ -43,6 +43,12 @@ type outsideTunnelSpec struct {
 	TunLUID       uint64
 	LocalNetworks bool
 	HotspotLUID   uint64
+	// HotspotDirect permits guests to leave by whatever egress ICS chose.
+	// HotspotTunnel permits only a reply that arrived on the tunnel and
+	// leaves by the hotspot. Neither is set while the hotspot's own switch
+	// is holding guests, so a share ICS left behind is not a permit.
+	HotspotDirect bool
+	HotspotTunnel bool
 }
 
 // outsideTunnelCondition is one match. The same Field repeated on one filter
@@ -356,12 +362,13 @@ func lanFilters() []outsideTunnelFilter {
 }
 
 // outsideTunnelForwardFilters blocks packets Windows forwards, except those
-// sent out the tunnel, those to the LAN when that is on, and those the
-// hotspot adapter is forwarding while sharing is on. The hotspot's own
-// switch stays the guests' only control. boot drops the tunnel and the
-// hotspot, which do not exist yet. IP_LOCAL_INTERFACE is the arrival
-// interface and IP_FORWARD_INTERFACE the egress. The layer has no port
-// field, so the port-53 block is not repeated here.
+// sent out the tunnel, those to the LAN when that is on, and hotspot guests
+// only while they may leave directly. A tunneled hotspot permits the reply
+// from the tunnel back out the hotspot, not a guest leaving by any egress.
+// boot drops the tunnel and the hotspot, which do not exist yet.
+// IP_LOCAL_INTERFACE is the arrival interface and IP_FORWARD_INTERFACE the
+// egress. The layer has no port field, so the port-53 block is not repeated
+// here.
 func outsideTunnelForwardFilters(spec outsideTunnelSpec, boot bool) []outsideTunnelFilter {
 	var filters []outsideTunnelFilter
 	if !boot && spec.TunLUID != 0 {
@@ -372,8 +379,10 @@ func outsideTunnelForwardFilters(spec outsideTunnelSpec, boot bool) []outsideTun
 	if spec.LocalNetworks {
 		filters = append(filters, forwardLANFilters()...)
 	}
-	if !boot && spec.HotspotLUID != 0 {
-		// Hotspot clients are IPv4 only, as on the ALE layers.
+	if !boot && spec.HotspotDirect && spec.HotspotLUID != 0 {
+		// Hotspot clients are IPv4 only, as on the ALE layers. Arrival on the
+		// hotspot with any egress is the physical share. The reverse is a
+		// reply leaving by the hotspot.
 		filters = append(filters, outsideTunnelFilter{
 			Name:   "permit forward hotspot",
 			Layer:  outsideTunnelForward4,
@@ -388,6 +397,18 @@ func outsideTunnelForwardFilters(spec outsideTunnelSpec, boot bool) []outsideTun
 			Weight: outsideTunnelWeightLAN,
 			Permit: true,
 			Conditions: []outsideTunnelCondition{
+				{Field: "forwardInterface", LUID: spec.HotspotLUID},
+			},
+		})
+	}
+	if !boot && spec.HotspotTunnel && spec.HotspotLUID != 0 && spec.TunLUID != 0 {
+		filters = append(filters, outsideTunnelFilter{
+			Name:   "permit forward hotspot",
+			Layer:  outsideTunnelForward4,
+			Weight: outsideTunnelWeightLAN,
+			Permit: true,
+			Conditions: []outsideTunnelCondition{
+				{Field: "interface", LUID: spec.TunLUID},
 				{Field: "forwardInterface", LUID: spec.HotspotLUID},
 			},
 		})

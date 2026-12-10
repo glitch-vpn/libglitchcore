@@ -11,8 +11,6 @@ const trafficBlockSupported = false
 
 func noteTrafficBlockTunnel() error { return nil }
 
-func refreshTrafficBlockHotspot(bool) {}
-
 func commitTrafficBlock(trafficBlockRequest) error {
 	return errors.New("the traffic block is a Windows facility")
 }

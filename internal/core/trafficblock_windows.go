@@ -190,6 +190,9 @@ func trafficBlockSpec(sid string, local bool) outsideTunnelSpec {
 		if luid, ok := oneUpHotspotLUID(); ok {
 			spec.HotspotLUID = luid
 		}
+		direct, tunnel := currentHotspotGuestForward()
+		spec.HotspotDirect = direct && spec.HotspotLUID != 0
+		spec.HotspotTunnel = tunnel && spec.HotspotLUID != 0 && spec.TunLUID != 0
 	}
 	return spec
 }
@@ -217,25 +220,35 @@ func noteTrafficBlockTunnel() error {
 // refreshTrafficBlockHotspot rewrites the hotspot's DHCP and DNS permit when
 // reconcile has looked at the adapter. Sharing that is on before the adapter
 // exists asks again with the LUID once the adapter is up.
-func refreshTrafficBlockHotspot(sharingOn bool) {
+func init() {
+	refreshTrafficBlockHotspot = refreshInstalledHotspotPermit
+}
+
+func refreshInstalledHotspotPermit(direct, tunnel bool) {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
 	if !trafficBlock.on {
 		return
 	}
-	var luid uint64
-	if sharingOn {
+	sharing := hotspotSharingOn()
+	luid := uint64(0)
+	if sharing {
 		found, ok := oneUpHotspotLUID()
-		if !ok {
+		if ok {
+			luid = found
+		} else if direct || tunnel {
 			return
+		} else {
+			luid = trafficBlock.spec.HotspotLUID
 		}
-		luid = found
-	}
-	if trafficBlock.spec.HotspotLUID == luid {
-		return
 	}
 	next := trafficBlock.spec
 	next.HotspotLUID = luid
+	next.HotspotDirect = direct && luid != 0
+	next.HotspotTunnel = tunnel && luid != 0 && next.TunLUID != 0
+	if next == trafficBlock.spec {
+		return
+	}
 	if err := commitTrafficBlockRefresh(next, false, true, nil); err != nil {
 		logfmt.Errorf("[traffic] %v", err)
 	}
@@ -573,6 +586,23 @@ func desktopTunLUID() (uint64, error) {
 		return 0, errors.New("the tunnel adapter has no interface id")
 	}
 	return uint64(luid), nil
+}
+
+func currentHotspotGuestForward() (bool, bool) {
+	ctl := globalController.Load()
+	if ctl == nil {
+		return false, false
+	}
+	sharing := ctl.hotspot.Load()
+	if sharing == nil {
+		return false, false
+	}
+	sharing.mu.Lock()
+	request := sharing.request
+	phase := sharing.phase
+	sharing.mu.Unlock()
+	_, present := sharing.os.TunnelIndex()
+	return hotspotGuestForward(request.On, sharing.wishFor(request, phase, present))
 }
 
 func hotspotSharingOn() bool {
