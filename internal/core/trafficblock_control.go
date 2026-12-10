@@ -181,6 +181,12 @@ func publishTrafficBlockLocked(on, local bool, problem error, force bool) {
 // returning. The caller holds trafficBlockMu. once emits event with notKept
 // and caches it without, so the next replay does not say it again.
 func publishTrafficBlockNoticeLocked(event trafficBlockEvent, problem error, force, once bool) {
+	if adapterErr := blockAdapter.reconcile(event.On, time.Now()); adapterErr != nil {
+		problem = errors.Join(problem, adapterErr)
+	}
+	if event.AwaitingKeep > 0 && blockAdapter.os != nil {
+		event.AwaitingKeep, event.Trial = trafficBlockAwaiting(time.Now())
+	}
 	if problem != nil {
 		event.Error = logfmt.Scrub(problem.Error())
 	}
