@@ -77,11 +77,16 @@ func TestTrafficBlockFiltersPermitTheServiceAndNotTheServer(t *testing.T) {
 			t.Errorf("layer %s is missing a service permit or the block", layer)
 		}
 	}
-	for _, name := range []string{"permit dhcpv4 request", "permit dhcpv4 response"} {
-		filter := findNamed(t, filters, name)
-		if !conditionText(filter, "remoteAddr", "255.255.255.255/32") || !conditionText(filter, "remoteAddr", "10.0.0.0/8") || !conditionText(filter, "remoteAddr", "192.168.0.0/16") || !conditionText(filter, "localPort", "68") || !conditionText(filter, "remotePort", "67") {
-			t.Fatalf("%s is not limited to the broadcast and the LAN", name)
-		}
+	request := findNamed(t, filters, "permit dhcpv4 request")
+	if !conditionText(request, "remoteAddr", "255.255.255.255/32") || !conditionText(request, "remoteAddr", "10.0.0.0/8") || !conditionText(request, "remoteAddr", "192.168.0.0/16") || !conditionText(request, "localPort", "68") || !conditionText(request, "remotePort", "67") {
+		t.Fatal("dhcp request is not limited to the broadcast and the LAN")
+	}
+	response := findNamed(t, filters, "permit dhcpv4 response")
+	if conditionText(response, "remoteAddr", "255.255.255.255/32") || conditionText(response, "remoteAddr", "10.0.0.0/8") || conditionText(response, "remoteAddr", "192.168.0.0/16") || conditionText(response, "remoteAddr", "100.64.0.0/10") {
+		t.Fatal("dhcp response is limited to an address")
+	}
+	if !conditionText(response, "localPort", "68") || !conditionText(response, "remotePort", "67") || !conditionText(response, "protocol", "udp") {
+		t.Fatal("dhcp response is not the reply to the client's UDP 68")
 	}
 	if !conditionText(findNamed(t, filters, "permit lan"), "remoteAddr", "10.0.0.0/8") {
 		t.Fatal("lan permit does not name 10/8")
@@ -162,8 +167,13 @@ func TestTrafficBlockBootSetHasNoServiceTunnelOrHotspot(t *testing.T) {
 		}
 		public := renewal
 		public.layer = outsideTunnelAccept4
-		if permit, by := blockDecide(filters, public); permit {
-			t.Fatalf("dhcp answer from a public server permitted by %s", by)
+		if permit, by := blockDecide(filters, public); !permit {
+			t.Fatalf("dhcp answer from a public server blocked by %s", by)
+		}
+		cgnat := public
+		cgnat.remote = "100.64.1.1"
+		if permit, by := blockDecide(filters, cgnat); !permit {
+			t.Fatalf("dhcp answer from CGNAT blocked by %s", by)
 		}
 	}
 }
@@ -192,7 +202,8 @@ func TestTrafficBlockDecidesTheFlowsThePlanNames(t *testing.T) {
 		{lanOff, blockFlow{name: "dhcp renewal on the lan", layer: outsideTunnelConnect4, iface: phys, remote: "192.168.1.1", proto: "udp", lport: 68, rport: 67, want: true}},
 		{lanOff, blockFlow{name: "dhcp renewal", layer: outsideTunnelConnect4, iface: phys, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67, want: false}},
 		{lanOff, blockFlow{name: "dhcp answer on the lan", layer: outsideTunnelAccept4, iface: phys, remote: "192.168.1.1", proto: "udp", lport: 68, rport: 67, want: true}},
-		{lanOff, blockFlow{name: "dhcp answer", layer: outsideTunnelAccept4, iface: phys, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67, want: false}},
+		{lanOff, blockFlow{name: "dhcp answer", layer: outsideTunnelAccept4, iface: phys, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67, want: true}},
+		{lanOff, blockFlow{name: "dhcp answer from cgnat", layer: outsideTunnelAccept4, iface: phys, remote: "100.64.1.1", proto: "udp", lport: 68, rport: 67, want: true}},
 		{lanOff, blockFlow{name: "lan with local networks off", layer: outsideTunnelConnect4, iface: phys, remote: "192.168.1.10", proto: "tcp", rport: 445, want: false}},
 		{outsideTunnelSpec{}, blockFlow{name: "no service sid", layer: outsideTunnelConnect4, service: true, iface: phys, remote: "1.1.1.1", proto: "tcp", rport: 443, want: false}},
 	}

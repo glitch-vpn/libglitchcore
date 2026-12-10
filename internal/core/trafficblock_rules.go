@@ -259,7 +259,7 @@ func onLayers(name string, weight uint8, layers []string, conditions []outsideTu
 	return filters
 }
 
-func dhcpv4Conditions() []outsideTunnelCondition {
+func dhcpv4RequestConditions() []outsideTunnelCondition {
 	conditions := []outsideTunnelCondition{
 		{Field: "protocol", Text: "udp"},
 		{Field: "localPort", Text: "68"},
@@ -271,6 +271,16 @@ func dhcpv4Conditions() []outsideTunnelCondition {
 	return conditions
 }
 
+// A reply to the client's UDP 68 from UDP 67 is allowed from any address.
+// A modem in bridge mode answers from a public or CGNAT address.
+func dhcpv4ResponseConditions() []outsideTunnelCondition {
+	return []outsideTunnelCondition{
+		{Field: "protocol", Text: "udp"},
+		{Field: "localPort", Text: "68"},
+		{Field: "remotePort", Text: "67"},
+	}
+}
+
 func dhcpFilters() []outsideTunnelFilter {
 	var filters []outsideTunnelFilter
 	filters = append(filters, outsideTunnelFilter{
@@ -278,14 +288,14 @@ func dhcpFilters() []outsideTunnelFilter {
 		Layer:      outsideTunnelConnect4,
 		Weight:     outsideTunnelWeightDHCP,
 		Permit:     true,
-		Conditions: dhcpv4Conditions(),
+		Conditions: dhcpv4RequestConditions(),
 	})
 	filters = append(filters, outsideTunnelFilter{
 		Name:       "permit dhcpv4 response",
 		Layer:      outsideTunnelAccept4,
 		Weight:     outsideTunnelWeightDHCP,
 		Permit:     true,
-		Conditions: dhcpv4Conditions(),
+		Conditions: dhcpv4ResponseConditions(),
 	})
 	filters = append(filters, outsideTunnelFilter{
 		Name:   "permit dhcpv6 request",
