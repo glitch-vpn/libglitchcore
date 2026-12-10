@@ -231,9 +231,19 @@ func writeTrafficBlockMark(rec trafficBlockRecord) error {
 		return err
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
+	filters, provider := trafficBlockMarkRewrite()
 	return wfpTxn(engine, func() error {
-		if err := deleteOutsideTunnelObjects(engine); err != nil {
-			return err
+		if filters {
+			if err := deleteOutsideTunnelObjects(engine); err != nil {
+				return err
+			}
+		} else if provider {
+			if err := deleteTrafficBlockProvider(engine); err != nil {
+				return err
+			}
+		}
+		if !provider {
+			return nil
 		}
 		return addTrafficBlockProvider(engine, rec)
 	})

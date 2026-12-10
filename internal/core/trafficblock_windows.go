@@ -824,8 +824,8 @@ func addTrafficBlockSublayer(engine windows.Handle) error {
 		SubLayerKey: outsideTunnelSublayer,
 		DisplayData: fwpmDisplayData{Name: name},
 		Flags:       fwpmSublayerFlagPersistent,
-		ProviderKey: &outsideTunnelProvider,
-		Weight:      wfpBlockSubLayerWeight,
+		// The provider is replaced to clear the mark, so the sublayer does not name it.
+		Weight: wfpBlockSubLayerWeight,
 	}
 	result, _, _ := procFwpmSubLayerAdd.Call(uintptr(engine), uintptr(unsafe.Pointer(subLayer)), 0)
 	runtime.KeepAlive(subLayer)
@@ -861,8 +861,12 @@ func deleteOutsideTunnelObjects(engine windows.Handle) error {
 	default:
 		return fwpmError("FwpmSubLayerDeleteByKey0", result)
 	}
+	return deleteTrafficBlockProvider(engine)
+}
+
+func deleteTrafficBlockProvider(engine windows.Handle) error {
 	provider := outsideTunnelProvider
-	result, _, _ = procFwpmProviderDeleteByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&provider)))
+	result, _, _ := procFwpmProviderDeleteByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&provider)))
 	switch fwpmStatus(result) {
 	case 0, fwpEProviderNotFound, fwpENotFound:
 		return nil
@@ -1153,7 +1157,7 @@ func addTrafficBlockFilter(engine windows.Handle, key windows.GUID, filter outsi
 		FilterKey:   key,
 		DisplayData: fwpmDisplayData{Name: name},
 		Flags:       flags,
-		ProviderKey: &outsideTunnelProvider,
+		// The provider is replaced to clear the mark, so a filter does not name it.
 		LayerKey:    layer,
 		SubLayerKey: outsideTunnelSublayer,
 		WeightType:  fwpUint8Type,

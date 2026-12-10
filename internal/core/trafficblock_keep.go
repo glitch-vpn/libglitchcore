@@ -169,6 +169,12 @@ func (c trafficBlockChange) at(committed time.Time) trafficBlockChange {
 	return c
 }
 
+// trafficBlockMarkRewrite is what clearing the one-time mark writes.
+// The filters, including the boot-time set, stay.
+func trafficBlockMarkRewrite() (filters, provider bool) {
+	return false, true
+}
+
 // trafficBlockTrialNonce is the base of the first trial id this process
 // hands out. A counter from 1 would let a keep sent before a restart
 // confirm the new process's first trial.

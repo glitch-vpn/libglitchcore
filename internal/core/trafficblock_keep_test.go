@@ -19,6 +19,13 @@ func TestTrafficBlockTrialDoesNotRestartAtOne(t *testing.T) {
 	}
 }
 
+func TestTrafficBlockMarkClearLeavesTheFilters(t *testing.T) {
+	filters, provider := trafficBlockMarkRewrite()
+	if filters || !provider {
+		t.Fatalf("clearing the mark rewrites filters=%t provider=%t", filters, provider)
+	}
+}
+
 func TestTrafficBlockKeepWindow(t *testing.T) {
 	var request trafficBlockRequest
 	if err := json.Unmarshal([]byte(`{"on":true,"keepWithinSeconds":15}`), &request); err != nil || !request.On || request.KeepWithinSeconds != 15 || request.Keep {
