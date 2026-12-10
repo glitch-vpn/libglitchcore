@@ -348,6 +348,25 @@ func deliverTrafficBlockNotKept(view trafficBlockView) (trafficBlockChange, bool
 	}, true
 }
 
+// planTrafficBlockRefresh decides a permit refresh from one read of the
+// provider. An absent provider is forgotten and not written, so a repair
+// that removed it is not undone. A present block that already has the
+// permit is left. A present block whose permit changed is written in that
+// same read. ready is false when the new permit cannot be named; a present
+// block then fails and nothing is written.
+func planTrafficBlockRefresh(present, unchanged, ready bool) (write, forget, failed bool) {
+	if !present {
+		return false, true, false
+	}
+	if !ready {
+		return false, false, true
+	}
+	if unchanged {
+		return false, false, false
+	}
+	return true, false, false
+}
+
 // acknowledgeTrafficBlockNotKept drops the one-time mark after the event
 // was sent. It does not publish: the client already has the event.
 func acknowledgeTrafficBlockNotKept(view trafficBlockView) (trafficBlockChange, bool) {

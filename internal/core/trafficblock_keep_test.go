@@ -42,6 +42,24 @@ func TestTrafficBlockKeepWindow(t *testing.T) {
 	}
 }
 
+func TestTrafficBlockRefreshIsOneDecision(t *testing.T) {
+	if write, forget, failed := planTrafficBlockRefresh(false, false, true); write || !forget || failed {
+		t.Fatal("an absent block was written")
+	}
+	if write, forget, failed := planTrafficBlockRefresh(true, true, true); write || forget || failed {
+		t.Fatal("an unchanged block was written")
+	}
+	if write, forget, failed := planTrafficBlockRefresh(true, false, true); !write || forget || failed {
+		t.Fatal("a changed block was not written in the same step")
+	}
+	if write, forget, failed := planTrafficBlockRefresh(true, false, false); write || forget || !failed {
+		t.Fatal("a permit that cannot be named was written")
+	}
+	if write, forget, failed := planTrafficBlockRefresh(false, false, false); write || !forget || failed {
+		t.Fatal("an absent block failed instead of being forgotten")
+	}
+}
+
 func TestTrafficBlockKeepIsKept(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	armed, err := changeTrafficBlock(trafficBlockView{}, trafficBlockRequest{On: true, LocalNetworks: true, KeepWithinSeconds: 15}, now)

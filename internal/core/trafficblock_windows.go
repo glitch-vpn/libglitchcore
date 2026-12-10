@@ -203,38 +203,15 @@ func noteTrafficBlockTunnel() error {
 	if !trafficBlock.on {
 		return nil
 	}
-	gone, err := trafficBlockGone()
-	if err != nil {
-		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
-		return err
-	}
-	if gone {
-		forgetTrafficBlockWaitLocked()
-		trafficBlock.on = false
-		trafficBlock.local = false
-		trafficBlock.spec = outsideTunnelSpec{}
-		publishTrafficBlockLocked(false, false, nil, false)
-		return nil
-	}
 	luid, err := desktopTunLUID()
-	if err != nil || luid == 0 {
-		err = errors.New("the tunnel adapter has no interface id")
-		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
-		return err
+	ready := err == nil && luid != 0
+	next := trafficBlock.spec
+	unchanged := false
+	if ready {
+		next.TunLUID = luid
+		unchanged = trafficBlock.spec.TunLUID == luid
 	}
-	if trafficBlock.spec.TunLUID == luid {
-		return nil
-	}
-	spec := trafficBlock.spec
-	spec.TunLUID = luid
-	rec := preservedTrafficBlockRecord(spec.LocalNetworks)
-	if err := installTrafficBlock(spec, rec); err != nil {
-		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
-		return err
-	}
-	trafficBlock.spec = spec
-	trafficBlock.record = rec
-	return nil
+	return commitTrafficBlockRefresh(next, unchanged, ready, errors.New("the tunnel adapter has no interface id"))
 }
 
 // refreshTrafficBlockHotspot rewrites the hotspot's DHCP and DNS permit when
@@ -257,30 +234,80 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 	if trafficBlock.spec.HotspotLUID == luid {
 		return
 	}
-	gone, err := trafficBlockGone()
-	if err != nil {
+	next := trafficBlock.spec
+	next.HotspotLUID = luid
+	if err := commitTrafficBlockRefresh(next, false, true, nil); err != nil {
 		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
-		return
 	}
-	if gone {
+}
+
+// commitTrafficBlockRefresh reads the provider and, when the permit changed,
+// writes it in that same transaction. A repair cannot land between the two
+// and still leave the block it removed.
+func commitTrafficBlockRefresh(next outsideTunnelSpec, unchanged, ready bool, notReady error) error {
+	engine, err := openStaticWFP()
+	if err != nil {
+		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
+		return err
+	}
+	defer procFwpmEngineClose.Call(uintptr(engine))
+
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	users := map[string]*userSD{}
+	var readOK bool
+	var write, forget, failed bool
+	written := next
+	txErr := wfpTxn(engine, func() error {
+		rec, err := readTrafficBlockProvider(engine)
+		if err != nil {
+			return err
+		}
+		readOK = true
+		write, forget, failed = planTrafficBlockRefresh(rec.Present, unchanged, ready)
+		if !write {
+			return nil
+		}
+		sid, err := currentServiceSID()
+		if err != nil || sid == "" {
+			if err == nil {
+				err = errTrafficBlockNeedsRestart
+			}
+			return err
+		}
+		written = liveServiceSpec(next, sid)
+		return writeTrafficBlock(engine, written, preservedTrafficBlockRecord(written.LocalNetworks), users, &pin)
+	})
+	runtime.KeepAlive(users)
+	if !readOK {
+		if txErr == nil {
+			txErr = errors.New("the traffic block was not read")
+		}
+		publishTrafficBlockLocked(true, trafficBlock.local, txErr, false)
+		return txErr
+	}
+	if forget {
 		forgetTrafficBlockWaitLocked()
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
 		publishTrafficBlockLocked(false, false, nil, false)
-		return
+		return nil
 	}
-	spec := trafficBlock.spec
-	spec.HotspotLUID = luid
-	rec := preservedTrafficBlockRecord(spec.LocalNetworks)
-	if err := installTrafficBlock(spec, rec); err != nil {
-		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
-		return
+	if failed {
+		publishTrafficBlockLocked(true, trafficBlock.local, notReady, false)
+		return notReady
 	}
-	trafficBlock.spec = spec
-	trafficBlock.record = rec
+	if !write {
+		return nil
+	}
+	if txErr != nil {
+		publishTrafficBlockLocked(true, trafficBlock.local, txErr, false)
+		return txErr
+	}
+	trafficBlock.spec = written
+	trafficBlock.record = preservedTrafficBlockRecord(written.LocalNetworks)
+	return nil
 }
 
 // performTrafficBlockSync is what the service runs at start and when repair
@@ -452,19 +479,6 @@ func syncTrafficBlock() error {
 		return nil
 	}
 	return txErr
-}
-
-func trafficBlockGone() (bool, error) {
-	engine, err := openStaticWFP()
-	if err != nil {
-		return false, err
-	}
-	defer procFwpmEngineClose.Call(uintptr(engine))
-	rec, err := readTrafficBlockProvider(engine)
-	if err != nil {
-		return false, err
-	}
-	return !rec.Present, nil
 }
 
 // currentServiceSID is the S-1-5-80 group in this process's token, the one
