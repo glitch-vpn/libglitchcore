@@ -15,7 +15,7 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 	previous := commitTrafficBlock
 	commitTrafficBlock = func(on, local bool) error {
 		got = trafficBlockRequest{On: on, LocalNetworks: local}
-		publishTrafficBlock(on, local, nil)
+		publishTrafficBlock(on, local, nil, true)
 		return nil
 	}
 	t.Cleanup(func() { commitTrafficBlock = previous })
@@ -88,7 +88,7 @@ func TestSyncTrafficBlockClearsWhatRepairLeftCached(t *testing.T) {
 	t.Cleanup(func() { ctl.trafficBlockJSON.Store(prev) })
 	previous := performTrafficBlockSync
 	performTrafficBlockSync = func() error {
-		publishTrafficBlock(false, false, nil)
+		publishTrafficBlock(false, false, nil, true)
 		return nil
 	}
 	t.Cleanup(func() { performTrafficBlockSync = previous })
@@ -101,7 +101,7 @@ func TestSyncTrafficBlockClearsWhatRepairLeftCached(t *testing.T) {
 	})
 	t.Cleanup(func() { setStatusSink(nil) })
 
-	publishTrafficBlock(true, true, nil)
+	publishTrafficBlock(true, true, nil, true)
 	resp := dispatchCommand(pipeCommand{Action: "sync_traffic_block"})
 	if !resp.OK {
 		t.Fatalf("sync: %s", resp.Error)

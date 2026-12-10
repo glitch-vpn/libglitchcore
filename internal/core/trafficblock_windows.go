@@ -72,25 +72,25 @@ func commitTrafficBlockWFP(on, local bool) error {
 			publishMissingServiceSID(local)
 			return err
 		} else if err != nil {
-			publishTrafficBlock(heldOn(), heldLocal(), err)
+			publishTrafficBlock(heldOn(), heldLocal(), err, true)
 			return err
 		}
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		err := errors.New("the traffic block needs an elevated service")
-		publishTrafficBlock(heldOn(), heldLocal(), err)
+		publishTrafficBlock(heldOn(), heldLocal(), err, true)
 		return err
 	}
 	if !on {
 		if err := deleteTrafficBlock(); err != nil {
-			publishTrafficBlock(heldOn(), heldLocal(), err)
+			publishTrafficBlock(heldOn(), heldLocal(), err, true)
 			return err
 		}
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
 		trafficBlock.known = true
-		publishTrafficBlock(false, local, nil)
+		publishTrafficBlock(false, local, nil, true)
 		return nil
 	}
 	if err := applyTrafficBlockLocked(local); err != nil {
@@ -98,10 +98,10 @@ func commitTrafficBlockWFP(on, local bool) error {
 			publishMissingServiceSID(local)
 			return err
 		}
-		publishTrafficBlock(heldOn(), heldLocal(), err)
+		publishTrafficBlock(heldOn(), heldLocal(), err, true)
 		return err
 	}
-	publishTrafficBlock(true, local, nil)
+	publishTrafficBlock(true, local, nil, true)
 	return nil
 }
 
@@ -128,21 +128,21 @@ func publishMissingServiceSID(requestedLocal bool) {
 	installed, local, err := trafficBlockInstalled()
 	if err != nil || !installed {
 		if err != nil && heldOn() {
-			publishTrafficBlock(true, heldLocal(), errTrafficBlockNeedsRestart)
+			publishTrafficBlock(true, heldLocal(), errTrafficBlockNeedsRestart, true)
 			return
 		}
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
 		trafficBlock.known = true
-		publishTrafficBlock(false, requestedLocal, errTrafficBlockNeedsRestart)
+		publishTrafficBlock(false, requestedLocal, errTrafficBlockNeedsRestart, true)
 		return
 	}
 	trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, local)
 	trafficBlock.on = true
 	trafficBlock.local = local
 	trafficBlock.known = true
-	publishTrafficBlock(true, local, errTrafficBlockNeedsRestart)
+	publishTrafficBlock(true, local, errTrafficBlockNeedsRestart, true)
 }
 
 func heldOn() bool {
@@ -202,20 +202,20 @@ func noteTrafficBlockTunnel() error {
 	}
 	gone, err := trafficBlockGone()
 	if err != nil {
-		publishTrafficBlock(true, trafficBlock.local, err)
+		publishTrafficBlock(true, trafficBlock.local, err, false)
 		return err
 	}
 	if gone {
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
-		publishTrafficBlock(false, false, nil)
+		publishTrafficBlock(false, false, nil, false)
 		return nil
 	}
 	luid, err := desktopTunLUID()
 	if err != nil || luid == 0 {
 		err = errors.New("the tunnel adapter has no interface id")
-		publishTrafficBlock(true, trafficBlock.local, err)
+		publishTrafficBlock(true, trafficBlock.local, err, false)
 		return err
 	}
 	if trafficBlock.spec.TunLUID == luid {
@@ -224,7 +224,7 @@ func noteTrafficBlockTunnel() error {
 	spec := trafficBlock.spec
 	spec.TunLUID = luid
 	if err := installTrafficBlock(spec); err != nil {
-		publishTrafficBlock(true, trafficBlock.local, err)
+		publishTrafficBlock(true, trafficBlock.local, err, false)
 		return err
 	}
 	trafficBlock.spec = spec
@@ -254,21 +254,21 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 	gone, err := trafficBlockGone()
 	if err != nil {
 		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlock(true, trafficBlock.local, err)
+		publishTrafficBlock(true, trafficBlock.local, err, false)
 		return
 	}
 	if gone {
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
-		publishTrafficBlock(false, false, nil)
+		publishTrafficBlock(false, false, nil, false)
 		return
 	}
 	spec := trafficBlock.spec
 	spec.HotspotLUID = luid
 	if err := installTrafficBlock(spec); err != nil {
 		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlock(true, trafficBlock.local, err)
+		publishTrafficBlock(true, trafficBlock.local, err, false)
 		return
 	}
 	trafficBlock.spec = spec
@@ -287,18 +287,18 @@ func syncTrafficBlock() error {
 	defer trafficBlock.mu.Unlock()
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		err := errors.New("the traffic block needs an elevated service")
-		publishTrafficBlock(heldOn(), heldLocal(), err)
+		publishTrafficBlock(heldOn(), heldLocal(), err, false)
 		return err
 	}
 	engine, err := openStaticWFP()
 	if err != nil {
-		publishTrafficBlock(heldOn(), heldLocal(), err)
+		publishTrafficBlock(heldOn(), heldLocal(), err, false)
 		return err
 	}
 	on, local, readErr := readTrafficBlock(engine)
 	procFwpmEngineClose.Call(uintptr(engine))
 	if readErr != nil {
-		publishTrafficBlock(heldOn(), heldLocal(), readErr)
+		publishTrafficBlock(heldOn(), heldLocal(), readErr, false)
 		return readErr
 	}
 	if !on {
@@ -306,7 +306,7 @@ func syncTrafficBlock() error {
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
 		trafficBlock.known = true
-		publishTrafficBlock(false, false, nil)
+		publishTrafficBlock(false, false, nil, false)
 		return nil
 	}
 	if err := applyTrafficBlockLocked(local); err != nil {
@@ -317,7 +317,7 @@ func syncTrafficBlock() error {
 		trafficBlock.on = true
 		trafficBlock.local = local
 		trafficBlock.known = true
-		publishTrafficBlock(true, local, err)
+		publishTrafficBlock(true, local, err, false)
 		// The SID appears only in a new process. Retrying this one cannot
 		// install a permit, and would report the same failure on a timer.
 		if errors.Is(err, errTrafficBlockNeedsRestart) {
@@ -325,7 +325,7 @@ func syncTrafficBlock() error {
 		}
 		return err
 	}
-	publishTrafficBlock(true, local, nil)
+	publishTrafficBlock(true, local, nil, false)
 	return nil
 }
 

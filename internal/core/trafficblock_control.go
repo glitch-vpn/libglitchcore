@@ -84,7 +84,7 @@ func trafficBlockResult(err error) int32 {
 	}
 }
 
-func publishTrafficBlock(on, local bool, problem error) {
+func publishTrafficBlock(on, local bool, problem error, force bool) {
 	payload := trafficBlockEvent{On: on, LocalNetworks: local}
 	if problem != nil {
 		payload.Error = logfmt.Scrub(problem.Error())
@@ -100,7 +100,9 @@ func publishTrafficBlock(on, local bool, problem error) {
 	}
 	prev, _ := ctl.trafficBlockJSON.Load().(string)
 	ctl.trafficBlockJSON.Store(text)
-	if prev == text {
+	// A SetTrafficBlock the caller repeats has to be delivered. Sync and
+	// the tunnel refresh share one payload across a timer and must not.
+	if !force && prev == text {
 		return
 	}
 	ctl.emitStatus(TrafficBlockEvent, text)

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -59,5 +60,34 @@ func TestTrafficBlockResultNamesARestart(t *testing.T) {
 	}
 	if got := trafficBlockResult(errors.New("bfe down")); got != ResultError {
 		t.Fatalf("other = %d", got)
+	}
+}
+
+func TestTrafficBlockEventRepeatsAnIdenticalChange(t *testing.T) {
+	replaceController(t, &CoreController{})
+	ctl := globalController.Load()
+	prev, _ := ctl.trafficBlockJSON.Load().(string)
+	t.Cleanup(func() { ctl.trafficBlockJSON.Store(prev) })
+	var n int
+	var last string
+	setStatusSink(func(code int32, message string) {
+		if code == TrafficBlockEvent {
+			n++
+			last = message
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	publishTrafficBlock(true, true, nil, true)
+	publishTrafficBlock(true, true, nil, true)
+	publishTrafficBlock(true, true, nil, false)
+	if n != 2 {
+		t.Fatalf("events = %d", n)
+	}
+	var event trafficBlockEvent
+	if err := json.Unmarshal([]byte(last), &event); err != nil {
+		t.Fatal(err)
+	}
+	if !event.On || !event.LocalNetworks || event.Error != "" {
+		t.Fatalf("event = %+v", event)
 	}
 }
