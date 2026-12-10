@@ -205,16 +205,26 @@ func TestTrafficBlockRestartRestoresAndReportsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	armed = armed.at(now)
-	stored := decodeTrafficBlockRecord(armed.View.Record.encode())
-	if !stored.Awaiting || !stored.Choice || !stored.Local || stored.RevertOn {
-		t.Fatalf("stored = %+v", stored)
+	choice := decodeTrafficBlockChoice(armed.View.Record.choiceData())
+	if !choice.Present || !choice.Choice || !choice.Local || choice.Awaiting || choice.NotKept || choice.Tombstone || choice.Trial != 0 {
+		t.Fatalf("choice provider = %+v", choice)
 	}
-	view, change, ok := settleAwaitingTrafficBlock(stored)
+	stored := decodeTrafficBlockKeep(armed.View.Record.keepData())
+	if !stored.Awaiting || !stored.Choice || !stored.Local || stored.RevertOn || stored.Trial == 0 || stored.Trial != armed.View.Trial {
+		t.Fatalf("keep provider = %+v", stored)
+	}
+	if missing := decodeTrafficBlockKeep(nil); missing.Present || missing.Awaiting || missing.NotKept || missing.Tombstone {
+		t.Fatalf("missing keep = %+v", missing)
+	}
+	view, change, ok := settleAwaitingTrafficBlock(combineTrafficBlockRecords(choice, stored))
 	if !ok || view.On || !view.Record.Tombstone || !view.Record.NotKept || change.Event.NotKept || change.Kind != trafficBlockTombstone {
 		t.Fatalf("settle off = %+v, %+v, %t", view, change, ok)
 	}
-	if again := decodeTrafficBlockRecord(view.Record.encode()); !again.Tombstone || !again.NotKept || again.Choice || again.Awaiting {
+	if again := decodeTrafficBlockKeep(view.Record.keepData()); !again.Tombstone || !again.NotKept || again.Choice || again.Awaiting {
 		t.Fatalf("tombstone = %+v", again)
+	}
+	if view.Record.choiceData() != nil {
+		t.Fatal("a tombstone left the choice provider")
 	}
 	first, ok := deliverTrafficBlockNotKept(view)
 	if !ok || !first.View.Record.NotKept || !first.Event.NotKept || first.Event.On || first.Kind != trafficBlockLeave {
@@ -231,8 +241,13 @@ func TestTrafficBlockRestartRestoresAndReportsOnce(t *testing.T) {
 		t.Fatal("notKept was reported after a client was sent it")
 	}
 
-	keptOn := trafficBlockRecord{Present: true, Choice: true, Local: true, Awaiting: true, RevertOn: true, RevertLocal: true}
-	restored, change, ok := settleAwaitingTrafficBlock(keptOn)
+	keptOn := trafficBlockRecord{Present: true, Choice: true, Local: true, Awaiting: true, RevertOn: true, RevertLocal: true, Trial: 9}
+	keptChoice := decodeTrafficBlockChoice(keptOn.choiceData())
+	keptKeep := decodeTrafficBlockKeep(keptOn.keepData())
+	if keptChoice.Awaiting || keptChoice.NotKept || !keptChoice.Local || !keptKeep.Awaiting || !keptKeep.RevertOn || !keptKeep.RevertLocal || keptKeep.Trial != 9 {
+		t.Fatalf("kept choice %+v keep %+v", keptChoice, keptKeep)
+	}
+	restored, change, ok := settleAwaitingTrafficBlock(combineTrafficBlockRecords(keptChoice, keptKeep))
 	if !ok || !restored.On || !restored.Local || !restored.Record.NotKept || restored.Record.Awaiting || change.Kind != trafficBlockInstall {
 		t.Fatalf("settle on = %+v, %+v, %t", restored, change, ok)
 	}
@@ -243,6 +258,9 @@ func TestTrafficBlockRestartRestoresAndReportsOnce(t *testing.T) {
 	acked, ok := acknowledgeTrafficBlockNotKept(asked.View)
 	if !ok || !acked.View.On || acked.View.Record.NotKept || acked.Kind != trafficBlockInstall {
 		t.Fatalf("acknowledge after restore on = %+v, %t", acked, ok)
+	}
+	if acked.View.Record.keepData() != nil || acked.View.Record.choiceData() == nil {
+		t.Fatal("clearing the mark left the keep record or dropped the choice")
 	}
 	if _, ok := deliverTrafficBlockNotKept(acked.View); ok {
 		t.Fatal("a restored block reported notKept after it was sent")
@@ -256,11 +274,14 @@ func TestTrafficBlockRestartRestoresAndReportsOnce(t *testing.T) {
 	if !ok || stamped.Kind != trafficBlockStamp || stamped.View.Record.NotKept || !stamped.View.Record.Choice {
 		t.Fatalf("stamp = %+v, %t", stamped, ok)
 	}
+	if stamped.View.Record.keepData() != nil || stamped.View.Record.choiceData() == nil {
+		t.Fatal("a stamp left the keep record or dropped the choice")
+	}
 }
 
 func TestTrafficBlockLegacyProviderDataHasNoWait(t *testing.T) {
 	for _, data := range [][]byte{nil, {0}, {1}} {
-		rec := decodeTrafficBlockRecord(data)
+		rec := decodeTrafficBlockChoice(data)
 		if !rec.Present || !rec.Choice || rec.Awaiting || rec.NotKept || rec.Tombstone {
 			t.Fatalf("%v = %+v", data, rec)
 		}
@@ -270,9 +291,20 @@ func TestTrafficBlockLegacyProviderDataHasNoWait(t *testing.T) {
 		if _, _, ok := settleAwaitingTrafficBlock(rec); ok {
 			t.Fatalf("%v settled", data)
 		}
-		if got := rec.encode(); len(data) == 0 && len(got) != 1 || len(data) == 1 && (len(got) != 1 || got[0] != data[0]) {
+		if got := rec.choiceData(); len(data) == 0 && len(got) != 1 || len(data) == 1 && (len(got) != 1 || got[0] != data[0]) {
 			t.Fatalf("%v encoded %v", data, got)
 		}
+	}
+	flagged := []byte{1, trafficBlockFlagAwaiting | trafficBlockFlagNotKept | trafficBlockFlagTombstone}
+	rec := decodeTrafficBlockChoice(flagged)
+	if !rec.Present || !rec.Choice || !rec.Local || rec.Awaiting || rec.NotKept || rec.Tombstone {
+		t.Fatalf("choice with old flags = %+v", rec)
+	}
+	if got := rec.choiceData(); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("choice data = %v", got)
+	}
+	if _, _, ok := settleAwaitingTrafficBlock(rec); ok {
+		t.Fatal("old flags on the choice provider settled")
 	}
 }
 

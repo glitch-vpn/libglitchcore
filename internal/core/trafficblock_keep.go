@@ -26,10 +26,12 @@ var errTrafficBlockNoKeep = errors.New("no traffic block change is waiting to be
 // the one the waiting event carried. It is a bad request.
 var errTrafficBlockTrial = errors.New("the traffic block keep names another trial")
 
-// Provider data. Byte 0 bit 0 is localNetworks of the installed block, the
-// same byte a block stored before the keep used. Byte 1, when the wait or
-// the one-time mark needs it, holds the rest. Repair deletes the provider,
-// and the mark with it.
+// The choice provider stores the installed block. Byte 0 bit 0 is
+// localNetworks, the same byte a block stored before the keep used.
+// The keep provider stores a wait, its trial and the one-time mark.
+// Nothing references it, so replacing it leaves the filters and the
+// sublayer named by the choice provider. A missing keep provider is
+// nothing waiting and no mark. Repair deletes both.
 const (
 	trafficBlockDataLocal       byte = 1 << 0
 	trafficBlockFlagAwaiting    byte = 1 << 0
@@ -39,10 +41,11 @@ const (
 	trafficBlockFlagTombstone   byte = 1 << 4
 )
 
-// trafficBlockRecord is the provider's data. Choice is a block the user
-// stored. Awaiting is a turn-on not yet kept; the filters are already the
-// new block, and Revert* is the state from before the first unkept change.
-// Tombstone is only the one-time notKept mark after a restore to off.
+// trafficBlockRecord is the block's stored state. Choice and Local are the
+// choice provider. Awaiting is a turn-on not yet kept; the filters are
+// already the new block, and Revert* is the state from before the first
+// unkept change. Trial is that wait's id. Tombstone is only the one-time
+// notKept mark after a restore to off, and it is the keep provider alone.
 type trafficBlockRecord struct {
 	Present     bool
 	Choice      bool
@@ -52,10 +55,28 @@ type trafficBlockRecord struct {
 	RevertLocal bool
 	NotKept     bool
 	Tombstone   bool
+	Trial       uint64
 }
 
-func (r trafficBlockRecord) encode() []byte {
-	if !r.Present {
+func (r trafficBlockRecord) hasKeepState() bool {
+	return r.Awaiting || r.NotKept || r.Tombstone
+}
+
+// choiceData is the choice provider. Flags are not its data: a block stored
+// with them in the second byte is still only the installed choice.
+func (r trafficBlockRecord) choiceData() []byte {
+	if !r.Present || r.Tombstone || !r.Choice {
+		return nil
+	}
+	if r.Local {
+		return []byte{trafficBlockDataLocal}
+	}
+	return []byte{0}
+}
+
+// keepData is the keep provider. Nil is nothing waiting and no mark.
+func (r trafficBlockRecord) keepData() []byte {
+	if !r.hasKeepState() {
 		return nil
 	}
 	var flags byte
@@ -78,21 +99,29 @@ func (r trafficBlockRecord) encode() []byte {
 	if r.Local && !r.Tombstone {
 		b0 = trafficBlockDataLocal
 	}
-	if flags == 0 {
-		return []byte{b0}
+	data := []byte{b0, flags}
+	if r.Trial != 0 {
+		var trial [8]byte
+		binary.LittleEndian.PutUint64(trial[:], r.Trial)
+		data = append(data, trial[:]...)
 	}
-	return []byte{b0, flags}
+	return data
 }
 
-func decodeTrafficBlockRecord(data []byte) trafficBlockRecord {
+func decodeTrafficBlockChoice(data []byte) trafficBlockRecord {
 	rec := trafficBlockRecord{Present: true, Choice: true}
-	if len(data) == 0 {
-		return rec
+	if len(data) > 0 && data[0]&trafficBlockDataLocal != 0 {
+		rec.Local = true
 	}
-	rec.Local = data[0]&trafficBlockDataLocal != 0
+	return rec
+}
+
+func decodeTrafficBlockKeep(data []byte) trafficBlockRecord {
 	if len(data) < 2 {
-		return rec
+		return trafficBlockRecord{}
 	}
+	rec := trafficBlockRecord{Present: true, Choice: true}
+	rec.Local = data[0]&trafficBlockDataLocal != 0
 	flags := data[1]
 	rec.Awaiting = flags&trafficBlockFlagAwaiting != 0
 	rec.RevertOn = flags&trafficBlockFlagRevertOn != 0
@@ -104,7 +133,36 @@ func decodeTrafficBlockRecord(data []byte) trafficBlockRecord {
 		rec.Local = false
 		rec.Awaiting = false
 	}
+	if len(data) >= 10 {
+		rec.Trial = binary.LittleEndian.Uint64(data[2:10])
+	}
+	if !rec.hasKeepState() {
+		return trafficBlockRecord{}
+	}
 	return rec
+}
+
+// combineTrafficBlockRecords is one read of both providers. The choice
+// provider names the installed block. Keep flags come from the keep
+// provider; a missing one adds none.
+func combineTrafficBlockRecords(choice, keep trafficBlockRecord) trafficBlockRecord {
+	if !choice.Present {
+		if keep.hasKeepState() {
+			return keep
+		}
+		return trafficBlockRecord{}
+	}
+	out := choice
+	if keep.Tombstone {
+		out.NotKept = true
+		return out
+	}
+	out.Awaiting = keep.Awaiting
+	out.RevertOn = keep.RevertOn
+	out.RevertLocal = keep.RevertLocal
+	out.NotKept = keep.NotKept
+	out.Trial = keep.Trial
+	return out
 }
 
 // trafficBlockView is the block the keep decisions read. Deadline is the
@@ -170,7 +228,8 @@ func (c trafficBlockChange) at(committed time.Time) trafficBlockChange {
 }
 
 // trafficBlockMarkRewrite is what clearing the one-time mark writes.
-// The filters, including the boot-time set, stay.
+// The filters stay, still named by the choice provider. The provider
+// replaced is the keep record.
 func trafficBlockMarkRewrite() (filters, provider bool) {
 	return false, true
 }
@@ -255,6 +314,7 @@ func changeTrafficBlock(view trafficBlockView, req trafficBlockRequest, now time
 				Awaiting:    true,
 				RevertOn:    view.Known && view.On,
 				RevertLocal: view.Local,
+				Trial:       next.Trial,
 			}
 		} else {
 			next.Record.Present = true
@@ -263,6 +323,7 @@ func changeTrafficBlock(view trafficBlockView, req trafficBlockRequest, now time
 			next.Record.Awaiting = true
 			next.Record.Tombstone = false
 			next.Record.NotKept = false
+			next.Record.Trial = next.Trial
 		}
 		return trafficBlockChange{
 			View:    next,
@@ -378,11 +439,11 @@ func deliverTrafficBlockNotKept(view trafficBlockView) (trafficBlockChange, bool
 }
 
 // planTrafficBlockRefresh decides a permit refresh from one read of the
-// provider. An absent provider is forgotten and not written, so a repair
-// that removed it is not undone. A present block that already has the
-// permit is left. A present block whose permit changed is written in that
-// same read. ready is false when the new permit cannot be named; a present
-// block then fails and nothing is written.
+// choice provider. An absent one is forgotten and not written, so a repair
+// that removed it is not undone. The keep provider is not that read. A
+// present block that already has the permit is left. A present block whose
+// permit changed is written in that same read. ready is false when the new
+// permit cannot be named; a present block then fails and nothing is written.
 func planTrafficBlockRefresh(present, unchanged, ready bool) (write, forget, failed bool) {
 	if !present {
 		return false, true, false
@@ -413,6 +474,7 @@ func acknowledgeTrafficBlockNotKept(view trafficBlockView) (trafficBlockChange, 
 	next.Trial = 0
 	next.Record.NotKept = false
 	next.Record.Tombstone = false
+	next.Record.Trial = 0
 	next.Record.Present = true
 	next.Record.Choice = true
 	kind := trafficBlockInstall

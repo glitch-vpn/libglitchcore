@@ -17,8 +17,9 @@ import (
 var (
 	trafficBlockWaitGen   uint64
 	trafficBlockWaitTimer *time.Timer
-	// trafficBlockStored reads the provider. The service sets it. A nil
-	// reader leaves a replay on the in-memory block, which is what tests do.
+	// trafficBlockStored reads the choice and the keep provider. The service
+	// sets it. A nil reader leaves a replay on the in-memory block, which
+	// is what tests do.
 	trafficBlockStored func() (trafficBlockRecord, error)
 )
 
@@ -171,14 +172,14 @@ func installTrafficBlockTombstone(rec trafficBlockRecord) error {
 }
 
 // commitSettledRecord writes a restored block inside the caller's transaction.
-// A tombstone keeps the provider and none of the filters.
+// A tombstone keeps the keep provider and none of the filters.
 func commitSettledRecord(engine windows.Handle, rec trafficBlockRecord, users map[string]*userSD, pin *runtime.Pinner) (outsideTunnelSpec, error) {
 	if rec.Tombstone || !rec.Choice {
 		if err := deleteOutsideTunnelObjects(engine); err != nil {
 			return outsideTunnelSpec{}, err
 		}
-		if rec.Present {
-			if err := addTrafficBlockProvider(engine, rec); err != nil {
+		if rec.Present && rec.hasKeepState() {
+			if err := addTrafficBlockKeep(engine, rec); err != nil {
 				return outsideTunnelSpec{}, err
 			}
 		}
@@ -238,14 +239,14 @@ func writeTrafficBlockMark(rec trafficBlockRecord) error {
 				return err
 			}
 		} else if provider {
-			if err := deleteTrafficBlockProvider(engine); err != nil {
+			if err := deleteTrafficBlockProvider(engine, trafficBlockMarkProvider()); err != nil {
 				return err
 			}
 		}
-		if !provider {
+		if !provider || !rec.hasKeepState() {
 			return nil
 		}
-		return addTrafficBlockProvider(engine, rec)
+		return addTrafficBlockKeep(engine, rec)
 	})
 }
 
@@ -258,7 +259,7 @@ func readStoredTrafficBlock() (trafficBlockRecord, error) {
 		return trafficBlockRecord{}, err
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
-	return readTrafficBlockProvider(engine)
+	return readTrafficBlockState(engine)
 }
 
 // revertStoredTrafficBlockLocked puts back a wait a previous process left.
@@ -286,7 +287,7 @@ func revertStoredTrafficBlockLocked(rec trafficBlockRecord) error {
 	var spec outsideTunnelSpec
 	var did bool
 	err = wfpTxn(engine, func() error {
-		current, readErr := readTrafficBlockProvider(engine)
+		current, readErr := readTrafficBlockState(engine)
 		if readErr != nil {
 			return readErr
 		}

@@ -34,6 +34,8 @@ const trafficBlockServiceName = "GlitchVpnCore"
 
 // Fixed keys so a later process, including the repair verb, deletes the
 // objects an earlier one left. The legacy kind is the first version's keys.
+// The keep provider is unreferenced. The filters and the sublayer name the
+// choice provider, which is how BFE ties the persistent filters to the service.
 const (
 	trafficBlockGUIDLegacy     = 0x77
 	trafficBlockGUIDPersistent = 0x10
@@ -41,8 +43,9 @@ const (
 )
 
 var (
-	outsideTunnelProvider = windows.GUID{Data1: 0x6c1c7b00, Data2: 0x0179, Data3: 0x4a6e, Data4: [8]byte{0x91, 0xb0, 0x4e, 0x1d, 0x8a, 0x77, 0xc3, 0x01}}
-	outsideTunnelSublayer = windows.GUID{Data1: 0x6c1c7b00, Data2: 0x0179, Data3: 0x4a6e, Data4: [8]byte{0x91, 0xb0, 0x4e, 0x1d, 0x8a, 0x77, 0xc3, 0x02}}
+	outsideTunnelProvider     = windows.GUID{Data1: 0x6c1c7b00, Data2: 0x0179, Data3: 0x4a6e, Data4: [8]byte{0x91, 0xb0, 0x4e, 0x1d, 0x8a, 0x77, 0xc3, 0x01}}
+	outsideTunnelKeepProvider = windows.GUID{Data1: 0x6c1c7b00, Data2: 0x0179, Data3: 0x4a6e, Data4: [8]byte{0x91, 0xb0, 0x4e, 0x1d, 0x8a, 0x77, 0xc3, 0x03}}
+	outsideTunnelSublayer     = windows.GUID{Data1: 0x6c1c7b00, Data2: 0x0179, Data3: 0x4a6e, Data4: [8]byte{0x91, 0xb0, 0x4e, 0x1d, 0x8a, 0x77, 0xc3, 0x02}}
 )
 
 const trafficBlockSupported = true
@@ -244,7 +247,7 @@ func refreshInstalledHotspotPermit(direct, tunnel bool) {
 	}
 }
 
-// commitTrafficBlockRefresh reads the provider and, when the permit changed,
+// commitTrafficBlockRefresh reads the choice provider and, when the permit changed,
 // writes it in that same transaction. A repair cannot land between the two
 // and still leave the block it removed.
 func commitTrafficBlockRefresh(next outsideTunnelSpec, unchanged, ready bool, notReady error) error {
@@ -670,7 +673,7 @@ var trafficBlockProviderPresent = readTrafficBlockProviderPresent
 var errTrafficBlockProviderRemains = errors.New("the traffic block provider is still installed")
 
 // repairTrafficBlock deletes the block. It succeeds only once a following
-// read shows the provider gone, then tells a running service to read again.
+// read shows both providers gone, then tells a running service to read again.
 func repairTrafficBlock() error {
 	if err := deleteInstalledTrafficBlock(); err != nil {
 		return err
@@ -694,11 +697,18 @@ func readTrafficBlockProviderPresent() (bool, error) {
 		return false, err
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
-	rec, err := readTrafficBlockProvider(engine)
-	return rec.Present, err
+	choice, err := readTrafficBlockProvider(engine)
+	if err != nil {
+		return false, err
+	}
+	keep, err := readTrafficBlockKeep(engine)
+	if err != nil {
+		return false, err
+	}
+	return choice.Present || keep.Present, nil
 }
 
-// deleteTrafficBlock removes the provider, the sublayer and every filter of
+// deleteTrafficBlock removes both providers, the sublayer and every filter of
 // ours. Missing objects are success: the repair verb and a switch turned off
 // both call it, and neither needs the service to be holding state.
 func deleteTrafficBlock() error {
@@ -740,7 +750,7 @@ func installTrafficBlock(spec outsideTunnelSpec, rec trafficBlockRecord) error {
 	return err
 }
 
-// writeTrafficBlock replaces the provider, the sublayer and both filter sets.
+// writeTrafficBlock replaces both providers, the sublayer and both filter sets.
 // The caller holds a WFP transaction. A service that is not automatic is
 // refused before anything is deleted: BFE would add the new filters disabled.
 func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, rec trafficBlockRecord, users map[string]*userSD, pin *runtime.Pinner) error {
@@ -761,6 +771,12 @@ func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, rec traffi
 	if err := deleteOutsideTunnelObjects(engine); err != nil {
 		return err
 	}
+	if rec.Tombstone || !rec.Choice {
+		if rec.hasKeepState() {
+			return addTrafficBlockKeep(engine, rec)
+		}
+		return nil
+	}
 	if err := addTrafficBlockProvider(engine, rec); err != nil {
 		return err
 	}
@@ -770,7 +786,13 @@ func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, rec traffi
 	if err := addTrafficBlockFilters(engine, persistent, false, users, pin); err != nil {
 		return err
 	}
-	return addTrafficBlockFilters(engine, boot, true, users, pin)
+	if err := addTrafficBlockFilters(engine, boot, true, users, pin); err != nil {
+		return err
+	}
+	if rec.hasKeepState() {
+		return addTrafficBlockKeep(engine, rec)
+	}
+	return nil
 }
 
 func trafficBlockFilterGUID(kind byte, i int) windows.GUID {
@@ -783,7 +805,23 @@ func trafficBlockFilterGUID(kind byte, i int) windows.GUID {
 }
 
 func addTrafficBlockProvider(engine windows.Handle, rec trafficBlockRecord) error {
-	name, err := windows.UTF16PtrFromString(trafficBlockServiceName)
+	data := rec.choiceData()
+	if len(data) == 0 {
+		data = []byte{0}
+	}
+	return addWFPProvider(engine, outsideTunnelProvider, trafficBlockServiceName, data)
+}
+
+func addTrafficBlockKeep(engine windows.Handle, rec trafficBlockRecord) error {
+	data := rec.keepData()
+	if len(data) == 0 {
+		return errors.New("the traffic block keep provider has no record")
+	}
+	return addWFPProvider(engine, outsideTunnelKeepProvider, "GlitchVpnCore traffic block keep", data)
+}
+
+func addWFPProvider(engine windows.Handle, key windows.GUID, display string, data []byte) error {
+	name, err := windows.UTF16PtrFromString(display)
 	if err != nil {
 		return err
 	}
@@ -791,15 +829,11 @@ func addTrafficBlockProvider(engine windows.Handle, rec trafficBlockRecord) erro
 	if err != nil {
 		return err
 	}
-	data := rec.encode()
-	if len(data) == 0 {
-		data = []byte{0}
-	}
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	pin.Pin(&data[0])
 	provider := &fwpmProvider{
-		ProviderKey:      outsideTunnelProvider,
+		ProviderKey:      key,
 		DisplayData:      fwpmDisplayData{Name: name},
 		Flags:            fwpmProviderFlagPersistent,
 		ProviderDataSize: uint32(len(data)),
@@ -820,19 +854,23 @@ func addTrafficBlockSublayer(engine windows.Handle) error {
 	if err != nil {
 		return err
 	}
-	subLayer := &fwpmSubLayer{
-		SubLayerKey: outsideTunnelSublayer,
-		DisplayData: fwpmDisplayData{Name: name},
-		Flags:       fwpmSublayerFlagPersistent,
-		// The provider is replaced to clear the mark, so the sublayer does not name it.
-		Weight: wfpBlockSubLayerWeight,
-	}
-	result, _, _ := procFwpmSubLayerAdd.Call(uintptr(engine), uintptr(unsafe.Pointer(subLayer)), 0)
-	runtime.KeepAlive(subLayer)
+	subLayer := trafficBlockWFPSubLayer(name)
+	result, _, _ := procFwpmSubLayerAdd.Call(uintptr(engine), uintptr(unsafe.Pointer(&subLayer)), 0)
+	runtime.KeepAlive(&subLayer)
 	if fwpmStatus(result) == fwpEAlreadyExists {
 		return errors.New("the traffic block sublayer was already present")
 	}
 	return fwpmError("FwpmSubLayerAdd0", result)
+}
+
+func trafficBlockWFPSubLayer(name *uint16) fwpmSubLayer {
+	return fwpmSubLayer{
+		SubLayerKey: outsideTunnelSublayer,
+		DisplayData: fwpmDisplayData{Name: name},
+		Flags:       fwpmSublayerFlagPersistent,
+		ProviderKey: &outsideTunnelProvider,
+		Weight:      wfpBlockSubLayerWeight,
+	}
 }
 
 func deleteTrafficBlockFilters(engine windows.Handle) error {
@@ -861,12 +899,33 @@ func deleteOutsideTunnelObjects(engine windows.Handle) error {
 	default:
 		return fwpmError("FwpmSubLayerDeleteByKey0", result)
 	}
-	return deleteTrafficBlockProvider(engine)
+	return deleteTrafficBlockProviders(engine)
 }
 
-func deleteTrafficBlockProvider(engine windows.Handle) error {
-	provider := outsideTunnelProvider
-	result, _, _ := procFwpmProviderDeleteByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&provider)))
+// trafficBlockProviderKeys is every provider of ours. Repair, a turn-off and
+// the uninstaller's repair delete the list. The keep provider is on it so a
+// mark does not outlive the block.
+func trafficBlockProviderKeys() []windows.GUID {
+	return []windows.GUID{outsideTunnelProvider, outsideTunnelKeepProvider}
+}
+
+// trafficBlockMarkProvider is the provider a cleared mark replaces. It is
+// not the one the filters name.
+func trafficBlockMarkProvider() windows.GUID {
+	return outsideTunnelKeepProvider
+}
+
+func deleteTrafficBlockProviders(engine windows.Handle) error {
+	for _, key := range trafficBlockProviderKeys() {
+		if err := deleteTrafficBlockProvider(engine, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteTrafficBlockProvider(engine windows.Handle, key windows.GUID) error {
+	result, _, _ := procFwpmProviderDeleteByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)))
 	switch fwpmStatus(result) {
 	case 0, fwpEProviderNotFound, fwpENotFound:
 		return nil
@@ -876,7 +935,7 @@ func deleteTrafficBlockProvider(engine windows.Handle) error {
 }
 
 func readTrafficBlockSnapshot(engine windows.Handle) (trafficBlockSnapshot, error) {
-	rec, err := readTrafficBlockProvider(engine)
+	rec, err := readTrafficBlockState(engine)
 	if err != nil || !rec.Present {
 		return trafficBlockSnapshot{}, err
 	}
@@ -892,8 +951,42 @@ func readTrafficBlockSnapshot(engine windows.Handle) (trafficBlockSnapshot, erro
 	}, nil
 }
 
+func readTrafficBlockState(engine windows.Handle) (trafficBlockRecord, error) {
+	choice, err := readTrafficBlockProvider(engine)
+	if err != nil {
+		return trafficBlockRecord{}, err
+	}
+	keep, err := readTrafficBlockKeep(engine)
+	if err != nil {
+		return trafficBlockRecord{}, err
+	}
+	return combineTrafficBlockRecords(choice, keep), nil
+}
+
+// readTrafficBlockProvider reads the choice provider. Its data is the
+// installed block; a second byte left by an older build is not a wait.
 func readTrafficBlockProvider(engine windows.Handle) (trafficBlockRecord, error) {
-	key := outsideTunnelProvider
+	found, data, err := readTrafficBlockProviderData(engine, outsideTunnelProvider)
+	if err != nil || !found {
+		return trafficBlockRecord{}, err
+	}
+	return decodeTrafficBlockChoice(data), nil
+}
+
+// readTrafficBlockKeep reads the keep provider. Missing is nothing waiting
+// and no mark. Present stays set when the object exists, so repair still
+// sees a provider whose record does not decode.
+func readTrafficBlockKeep(engine windows.Handle) (trafficBlockRecord, error) {
+	found, data, err := readTrafficBlockProviderData(engine, outsideTunnelKeepProvider)
+	if err != nil || !found {
+		return trafficBlockRecord{}, err
+	}
+	rec := decodeTrafficBlockKeep(data)
+	rec.Present = true
+	return rec, nil
+}
+
+func readTrafficBlockProviderData(engine windows.Handle, key windows.GUID) (found bool, data []byte, err error) {
 	var provider uintptr
 	result, _, _ := procFwpmProviderGetByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&provider)))
 	if provider != 0 {
@@ -902,17 +995,14 @@ func readTrafficBlockProvider(engine windows.Handle) (trafficBlockRecord, error)
 	switch fwpmStatus(result) {
 	case 0:
 		if provider == 0 {
-			return trafficBlockRecord{}, errors.New("FwpmProviderGetByKey0 returned no provider")
+			return false, nil, errors.New("FwpmProviderGetByKey0 returned no provider")
 		}
-		data, err := trafficBlockProviderBytes(provider)
-		if err != nil {
-			return trafficBlockRecord{}, err
-		}
-		return decodeTrafficBlockRecord(data), nil
+		data, err = trafficBlockProviderBytes(provider)
+		return true, data, err
 	case fwpEProviderNotFound, fwpENotFound:
-		return trafficBlockRecord{}, nil
+		return false, nil, nil
 	default:
-		return trafficBlockRecord{}, fwpmError("FwpmProviderGetByKey0", result)
+		return false, nil, fwpmError("FwpmProviderGetByKey0", result)
 	}
 }
 
@@ -928,8 +1018,9 @@ func trafficBlockProviderBytes(provider uintptr) ([]byte, error) {
 	if size == 0 {
 		return nil, nil
 	}
-	if size > 8 {
-		size = 8
+	// A keep record is two flag bytes and, when a wait names one, an 8-byte trial.
+	if size > 16 {
+		size = 16
 	}
 	var data uintptr
 	if err := wfpMove(unsafe.Slice((*byte)(unsafe.Pointer(&data)), int(unsafe.Sizeof(data))), provider+unsafe.Offsetof(layout.ProviderData)); err != nil {
@@ -1153,17 +1244,8 @@ func addTrafficBlockFilter(engine windows.Handle, key windows.GUID, filter outsi
 	if err != nil {
 		return err
 	}
-	fw := &fwpmFilter{
-		FilterKey:   key,
-		DisplayData: fwpmDisplayData{Name: name},
-		Flags:       flags,
-		// The provider is replaced to clear the mark, so a filter does not name it.
-		LayerKey:    layer,
-		SubLayerKey: outsideTunnelSublayer,
-		WeightType:  fwpUint8Type,
-		WeightValue: uint64(filter.Weight),
-		ActionType:  action,
-	}
+	built := trafficBlockWFPFilter(key, name, flags, layer, filter.Weight, action)
+	fw := &built
 	if len(mem.conds) > 0 {
 		fw.NumFilterConditions = uint32(len(mem.conds))
 		fw.FilterCondition = &mem.conds[0]
@@ -1173,6 +1255,20 @@ func addTrafficBlockFilter(engine windows.Handle, key windows.GUID, filter outsi
 	runtime.KeepAlive(mem)
 	runtime.KeepAlive(fw)
 	return fwpmError("FwpmFilterAdd0", result)
+}
+
+func trafficBlockWFPFilter(key windows.GUID, name *uint16, flags uint32, layer windows.GUID, weight uint8, action uint32) fwpmFilter {
+	return fwpmFilter{
+		FilterKey:   key,
+		DisplayData: fwpmDisplayData{Name: name},
+		Flags:       flags,
+		ProviderKey: &outsideTunnelProvider,
+		LayerKey:    layer,
+		SubLayerKey: outsideTunnelSublayer,
+		WeightType:  fwpUint8Type,
+		WeightValue: uint64(weight),
+		ActionType:  action,
+	}
 }
 
 func outsideTunnelLayer(name string) (windows.GUID, error) {
