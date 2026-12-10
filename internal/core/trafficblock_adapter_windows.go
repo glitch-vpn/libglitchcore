@@ -33,14 +33,13 @@ func ethernetMAC(address []byte) (mac [6]byte) {
 }
 
 func trafficBlockUplinkMACs() ([][6]byte, error) {
-	routes, err := winipcfg.GetIPForwardTable2(windows.AF_UNSPEC)
+	routes, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
 	if err != nil {
 		return nil, err
 	}
 	var macs [][6]byte
 	for _, route := range routes {
-		gateway := route.NextHop.Addr()
-		if route.DestinationPrefix.PrefixLength != 0 || !gateway.IsValid() || gateway.IsUnspecified() {
+		if !trafficBlockUplinkRoute(route) {
 			continue
 		}
 		row, err := route.InterfaceLUID.Interface()
@@ -53,6 +52,13 @@ func trafficBlockUplinkMACs() ([][6]byte, error) {
 	}
 	slices.SortFunc(macs, func(a, b [6]byte) int { return strings.Compare(string(a[:]), string(b[:])) })
 	return slices.Compact(macs), nil
+}
+
+func trafficBlockUplinkRoute(route winipcfg.MibIPforwardRow2) bool {
+	destination := route.DestinationPrefix.Prefix()
+	gateway := route.NextHop.Addr()
+	return destination.Bits() == 0 && destination.Addr().Is4() &&
+		gateway.Is4() && !gateway.IsUnspecified() && route.Origin != winipcfg.RouteOriginRouterAdvertisement
 }
 
 func openTrafficBlockFramePermit() (func(), error) {
