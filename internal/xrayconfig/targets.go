@@ -64,7 +64,7 @@ func chainableOnXray(link string) bool {
 // addNamed builds the outbounds, balancers and probes the tiers' routes name
 // and returns where each id routes to. Only what a route names is built, so
 // an unused target costs no lookup. The pool stays xray's first outbound.
-func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts BalancerOptions) (map[string]target, error) {
+func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts BalancerOptions, firstHopResolver dialResolver) (map[string]target, error) {
 	res.TrafficTags = slices.Clone(res.OutboundTags)
 	ids := routeIDs(p.Tiers)
 	if len(ids) == 0 {
@@ -76,7 +76,7 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 	dial := func(id, tag, link, via string) (*xrayConf.OutboundDetourConfig, error) {
 		resolve := keepHost
 		if via == "" && res.ServerDials == nil {
-			resolve = preResolveIPv4
+			resolve = firstHopResolver
 		}
 		ob, server, dialIP, err := outboundFromLink(link, tag, resolve)
 		if err != nil {

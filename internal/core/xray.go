@@ -176,11 +176,17 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		return fmt.Errorf("[Xray] invalid domainStrategy %q (want asis|ipifnonmatch|ipondemand)", routing.DomainStrategy)
 	}
 	routing.DomainStrategy = ds
-	build := xrayconfig.BuildConfig
-	if o.managedServerDNS {
-		build = xrayconfig.BuildConfigWithManagedServerDials
+	balancer := xrayconfig.BalancerOptions{Strategy: o.strategy, ProbeURL: o.probeURL}
+	var res *xrayconfig.BuildResult
+	var err error
+	switch {
+	case o.managedServerDNS:
+		res, err = xrayconfig.BuildConfigWithManagedServerDials(links, balancer, routing, xrayconfig.InstanceLogLevel)
+	case trafficBlockUsesPhysicalDNS():
+		res, err = xrayconfig.BuildConfigWithServerIPv4Lookup(links, balancer, routing, xrayconfig.InstanceLogLevel, lookupIPv4)
+	default:
+		res, err = xrayconfig.BuildConfig(links, balancer, routing, xrayconfig.InstanceLogLevel)
 	}
-	res, err := build(links, xrayconfig.BalancerOptions{Strategy: o.strategy, ProbeURL: o.probeURL}, routing, xrayconfig.InstanceLogLevel)
 	if err != nil {
 		return fmt.Errorf("[Xray] Link parse error: %w", err)
 	}

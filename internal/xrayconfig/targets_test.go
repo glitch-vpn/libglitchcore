@@ -3,6 +3,7 @@ package xrayconfig
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,6 +22,29 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
+
+func TestPhysicalLookupResolvesFirstHopsOnly(t *testing.T) {
+	profile := namedProfile(routing.Route{To: "c1", Match: []string{"full:chain.example"}})
+	var asked []string
+	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+		asked = append(asked, host)
+		return []net.IP{net.ParseIP("192.0.2.11")}, nil
+	}
+	res, err := BuildConfigWithServerIPv4Lookup([]string{poolLink}, BalancerOptions{}, profile, "none", lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(asked, []string{"one.example"}) || !slices.Contains(res.DialIPv4s, "192.0.2.11") {
+		t.Fatalf("queries %v, pinned IPv4s %v", asked, res.DialIPv4s)
+	}
+
+	unreachable := errors.New("resolver unreachable")
+	res, err = BuildConfigWithServerIPv4Lookup([]string{linkOne}, BalancerOptions{}, routing.Profile{}, "none",
+		func(context.Context, string) ([]net.IP, error) { return nil, unreachable })
+	if res != nil || !errors.Is(err, unreachable) {
+		t.Fatalf("config %v, error %v, want lookup failure", res, err)
+	}
+}
 
 const (
 	poolLink  = "ss://chacha20-ietf-poly1305:pw@192.0.2.10:8388#pool"

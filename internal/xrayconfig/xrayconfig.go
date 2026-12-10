@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -103,6 +104,26 @@ func BuildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 	return buildConfig(links, opts, routing, xrayLogLevel, preResolveIPv4)
 }
 
+// BuildConfigWithServerIPv4Lookup resolves the first hop with the caller's
+// bound resolver. A failed lookup cannot leave a hostname for the core to dial.
+func BuildConfigWithServerIPv4Lookup(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string, lookup func(context.Context, string) ([]net.IP, error)) (*BuildResult, error) {
+	var lookupErr error
+	res, err := buildConfig(links, opts, routing, logLevel, func(host string) string {
+		address, err := resolveServerIPv4(host, lookup)
+		if lookupErr == nil {
+			lookupErr = err
+		}
+		return address
+	})
+	if err != nil {
+		return nil, err
+	}
+	if lookupErr != nil {
+		return nil, fmt.Errorf("resolve server on the physical interface: %w", lookupErr)
+	}
+	return res, nil
+}
+
 // BuildConfigResolvingAtDial leaves the server's name to each dial. A dial that
 // outlives the address it was built with would otherwise reach whatever name a
 // tunnel's fake-ip pool hands that address to next.
@@ -162,7 +183,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 			res.VisionTags[OutboundTag] = true
 		}
 		res.RouteTarget = OutboundTag
-		named, err := res.addNamed(cfg, routing, opts)
+		named, err := res.addNamed(cfg, routing, opts, resolve)
 		if err != nil {
 			return nil, err
 		}
@@ -207,7 +228,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 	}
 	res.RouteTarget = balancerTag
 	res.RouteIsBalancer = true
-	named, err := res.addNamed(cfg, routing, opts)
+	named, err := res.addNamed(cfg, routing, opts, resolve)
 	if err != nil {
 		return nil, err
 	}
@@ -468,15 +489,24 @@ var lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
 // dial address, leaving TLS SNI / WS Host as the original domain. Returns host
 // unchanged if it is already an IP or resolution fails.
 func preResolveIPv4(host string) string {
+	address, _ := resolveServerIPv4(host, lookupIPv4)
+	return address
+}
+
+func resolveServerIPv4(host string, lookup func(context.Context, string) ([]net.IP, error)) (string, error) {
 	if net.ParseIP(host) != nil {
-		return host
+		return host, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if ips, err := lookupIPv4(ctx, host); err == nil && len(ips) > 0 {
-		return ips[0].String()
+	ips, err := lookup(ctx, host)
+	if err != nil {
+		return host, err
 	}
-	return host
+	if len(ips) == 0 {
+		return host, errors.New("no IPv4 address")
+	}
+	return ips[0].String(), nil
 }
 
 // outboundFromTrojan parses trojan://password@host:port?security=tls&sni=...
