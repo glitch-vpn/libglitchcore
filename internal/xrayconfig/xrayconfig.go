@@ -81,6 +81,7 @@ type BuildResult struct {
 	OutboundTags    []string // proxy-traffic-carrying tags, summed for stats
 	DialIPv4s       []string // pre-resolved server IPv4s (route exclusion on Windows)
 	Servers         []string // server hostnames, in link order
+	PoolLinks       []string // links that produced OutboundTags, in the same order
 	RouteTarget     string   // tag the tun2socks rule routes to
 	RouteIsBalancer bool
 	VisionTags      map[string]bool // proxy tags whose link uses XTLS Vision flow (mux-incompatible)
@@ -104,24 +105,18 @@ func BuildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 	return buildConfig(links, opts, routing, xrayLogLevel, preResolveIPv4)
 }
 
-// BuildConfigWithServerIPv4Lookup resolves the first hop with the caller's
-// bound resolver. A failed lookup cannot leave a hostname for the core to dial.
+var errPhysicalLookup = errors.New("resolve server on the physical interface")
+
+// BuildConfigWithServerIPv4Lookup uses the caller's bound resolver for first
+// hops and keeps the default pool's resolvable links.
 func BuildConfigWithServerIPv4Lookup(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string, lookup func(context.Context, string) ([]net.IP, error)) (*BuildResult, error) {
-	var lookupErr error
-	res, err := buildConfig(links, opts, routing, logLevel, func(host string) string {
+	return buildConfig(links, opts, routing, logLevel, func(host string) (string, error) {
 		address, err := resolveServerIPv4(host, lookup)
-		if lookupErr == nil {
-			lookupErr = err
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", errPhysicalLookup, err)
 		}
-		return address
+		return address, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	if lookupErr != nil {
-		return nil, fmt.Errorf("resolve server on the physical interface: %w", lookupErr)
-	}
-	return res, nil
 }
 
 // BuildConfigResolvingAtDial leaves the server's name to each dial. A dial that
@@ -179,6 +174,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 		cfg.OutboundConfigs = []xrayConf.OutboundDetourConfig{*ob}
 		res.OutboundTags = []string{OutboundTag}
 		res.Servers = []string{server}
+		res.PoolLinks = clean
 		if linkHasVision(clean[0]) {
 			res.VisionTags[OutboundTag] = true
 		}
@@ -196,19 +192,30 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 		return nil, err
 	}
 
+	var lookupErr error
 	for i, link := range clean {
 		tag := fmt.Sprintf("%s%d", proxyTagPrefix, i)
 		ob, server, dialIP, berr := outboundFromLink(link, tag, resolve)
 		if berr != nil {
+			if errors.Is(berr, errPhysicalLookup) {
+				if lookupErr == nil {
+					lookupErr = fmt.Errorf("link %d: %w", i, berr)
+				}
+				continue
+			}
 			return nil, fmt.Errorf("link %d: %w", i, berr)
 		}
 		res.recordServerDial(ob, link, server, dialIP, routing.DirectInterface, "")
 		cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
 		res.OutboundTags = append(res.OutboundTags, tag)
 		res.Servers = append(res.Servers, server)
+		res.PoolLinks = append(res.PoolLinks, link)
 		if linkHasVision(link) {
 			res.VisionTags[tag] = true
 		}
+	}
+	if len(res.OutboundTags) == 0 {
+		return nil, lookupErr
 	}
 
 	cfg.RouterConfig = &xrayConf.RouterConfig{
@@ -308,7 +315,10 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	if err != nil {
 		return nil, "", "", linkverdict.Wrap(linkverdict.Invalid, "invalid VLESS encryption", err)
 	}
-	addrForDial := resolve(host)
+	addrForDial, err := resolve(host)
+	if err != nil {
+		return nil, "", "", err
+	}
 	if err := requireVLESSSecurity(addrForDial, stream.Security != "" || encryption != vlessencryption.None); err != nil {
 		return nil, "", "", err
 	}
@@ -488,9 +498,9 @@ var lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
 // preResolveIPv4 returns host's first IPv4 (short DNS timeout) for use as the
 // dial address, leaving TLS SNI / WS Host as the original domain. Returns host
 // unchanged if it is already an IP or resolution fails.
-func preResolveIPv4(host string) string {
+func preResolveIPv4(host string) (string, error) {
 	address, _ := resolveServerIPv4(host, lookupIPv4)
-	return address
+	return address, nil
 }
 
 func resolveServerIPv4(host string, lookup func(context.Context, string) ([]net.IP, error)) (string, error) {
@@ -538,7 +548,10 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 	if gap != nil {
 		return nil, "", "", fmt.Errorf("trojan: %w", gap)
 	}
-	addrForDial := resolve(host)
+	addrForDial, err := resolve(host)
+	if err != nil {
+		return nil, "", "", err
+	}
 
 	trojanSettings := &xrayConf.TrojanClientConfig{
 		Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
@@ -633,7 +646,11 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 			},
 		},
 	}
-	return ob, host, resolve(host), nil
+	addrForDial, err := resolve(host)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return ob, host, addrForDial, nil
 }
 
 func tryDecodeBase64(s string) (string, error) {
@@ -657,8 +674,8 @@ func padBase64(s string) string {
 }
 
 // dialResolver turns a server host into the address its outbound dials.
-type dialResolver func(host string) string
+type dialResolver func(host string) (string, error)
 
 // keepHost leaves the name for the hop before to resolve: a later hop of a
 // chain is dialled through that hop, so a lookup here would leave outside it.
-func keepHost(host string) string { return host }
+func keepHost(host string) (string, error) { return host, nil }

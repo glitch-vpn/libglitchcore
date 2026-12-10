@@ -191,7 +191,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		return fmt.Errorf("[Xray] Link parse error: %w", err)
 	}
 	o.routing = routing
-	return x.startXrayConfig(res, links, tun, dnsServer, logLevel, o, mark)
+	return x.startXrayConfig(res, res.PoolLinks, tun, dnsServer, logLevel, o, mark)
 }
 
 // startXrayConfig takes a built profile while coreMutex is held.

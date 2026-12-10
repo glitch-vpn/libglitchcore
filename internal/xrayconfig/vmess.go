@@ -51,7 +51,10 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		gap = streamGap
 	}
 
-	addrForDial := resolve(l.Host)
+	addrForDial, err := resolve(l.Host)
+	if err != nil {
+		return nil, "", "", err
+	}
 	settings, _ := json.Marshal(&xrayConf.VMessOutboundConfig{
 		Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
 		Port:     uint16(l.Port),

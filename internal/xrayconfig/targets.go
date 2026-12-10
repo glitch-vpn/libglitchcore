@@ -74,7 +74,7 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 	var groupSelectors []string
 
 	dial := func(id, tag, link, via string) (*xrayConf.OutboundDetourConfig, error) {
-		resolve := keepHost
+		resolve := dialResolver(keepHost)
 		if via == "" && res.ServerDials == nil {
 			resolve = firstHopResolver
 		}

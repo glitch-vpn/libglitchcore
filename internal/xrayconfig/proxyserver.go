@@ -52,5 +52,9 @@ func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		Settings:      &settingsRaw,
 		StreamSetting: stream,
 	}
-	return ob, l.Host, resolve(l.Host), nil
+	addrForDial, err := resolve(l.Host)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return ob, l.Host, addrForDial, nil
 }

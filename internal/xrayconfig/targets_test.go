@@ -46,6 +46,33 @@ func TestPhysicalLookupResolvesFirstHopsOnly(t *testing.T) {
 	}
 }
 
+func TestPhysicalLookupSkipsUnresolvedPoolEntries(t *testing.T) {
+	unreachable := errors.New("resolver unreachable")
+	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+		if host == "two.example" {
+			return []net.IP{net.ParseIP("192.0.2.12")}, nil
+		}
+		return nil, unreachable
+	}
+	res, err := BuildConfigWithServerIPv4Lookup([]string{linkOne, linkTwo, poolLink}, BalancerOptions{}, routing.Profile{}, "none", lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.PoolLinks, []string{linkTwo, poolLink}) ||
+		!slices.Equal(res.Servers, []string{"two.example", "192.0.2.10"}) ||
+		!slices.Equal(res.DialIPv4s, []string{"192.0.2.12", "192.0.2.10"}) {
+		t.Fatalf("pool = %v, servers = %v, route pins = %v", res.PoolLinks, res.Servers, res.DialIPv4s)
+	}
+	if fallback := res.Config.RouterConfig.Balancers[0].FallbackTag; fallback != res.OutboundTags[0] {
+		t.Errorf("fallback = %q, want the first surviving tag %q", fallback, res.OutboundTags[0])
+	}
+	res, err = BuildConfigWithServerIPv4Lookup([]string{linkOne, strings.Replace(linkOne, "one.example", "offline.example", 1)},
+		BalancerOptions{}, routing.Profile{}, "none", lookup)
+	if res != nil || !errors.Is(err, unreachable) {
+		t.Fatalf("all lookups failed: config %v, error %v", res, err)
+	}
+}
+
 const (
 	poolLink  = "ss://chacha20-ietf-poly1305:pw@192.0.2.10:8388#pool"
 	linkOne   = "ss://chacha20-ietf-poly1305:pw@one.example:8388#one"
