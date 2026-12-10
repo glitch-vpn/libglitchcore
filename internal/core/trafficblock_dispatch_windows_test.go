@@ -79,6 +79,23 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 	if restarted["result"] != trafficBlockNeedsRestart {
 		t.Fatalf("result = %v", restart.Data)
 	}
+
+	called := false
+	commitTrafficBlock = func(bool, bool) error {
+		called = true
+		return nil
+	}
+	missing := dispatchCommand(pipeCommand{
+		Action:  "set_traffic_block",
+		Payload: json.RawMessage(`{"request":"{\"localNetworks\":true}"}`),
+	})
+	if !missing.OK {
+		t.Fatalf("a request without on was a transport error: %s", missing.Error)
+	}
+	data, _ = missing.Data.(map[string]int32)
+	if data["result"] != trafficBlockBadRequest || called {
+		t.Fatalf("result = %v, commit called = %t", missing.Data, called)
+	}
 }
 
 func TestSyncTrafficBlockClearsWhatRepairLeftCached(t *testing.T) {
@@ -116,5 +133,50 @@ func TestSyncTrafficBlockClearsWhatRepairLeftCached(t *testing.T) {
 	}
 	if replayed.On || replayed.LocalNetworks || replayed.Error != "" {
 		t.Fatalf("replay after repair = %+v", replayed)
+	}
+}
+
+func TestReplayReadsTheBlockThatIsInstalled(t *testing.T) {
+	Initialize()
+	ctl := globalController.Load()
+	prev, _ := ctl.trafficBlockJSON.Load().(string)
+	previous := trafficBlockObserved
+	trafficBlockObserved = func() (bool, bool, error) { return false, true, nil }
+	t.Cleanup(func() {
+		trafficBlockObserved = previous
+		ctl.trafficBlockJSON.Store(prev)
+	})
+	trafficBlockMu.Lock()
+	known, on, local, spec := trafficBlock.known, trafficBlock.on, trafficBlock.local, trafficBlock.spec
+	trafficBlockMu.Unlock()
+	t.Cleanup(func() {
+		trafficBlockMu.Lock()
+		trafficBlock.known = known
+		trafficBlock.on = on
+		trafficBlock.local = local
+		trafficBlock.spec = spec
+		trafficBlockMu.Unlock()
+	})
+	publishTrafficBlock(true, true, nil, true)
+	var got string
+	setStatusSink(func(code int32, message string) {
+		if code == TrafficBlockEvent {
+			got = message
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	ctl.replayTrafficBlock()
+	var event trafficBlockEvent
+	if err := json.Unmarshal([]byte(got), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.On || !event.LocalNetworks || event.Error != "" {
+		t.Fatalf("replay = %+v", event)
+	}
+	trafficBlockMu.Lock()
+	leftOn := trafficBlock.on
+	trafficBlockMu.Unlock()
+	if leftOn {
+		t.Fatal("a block WFP does not have stayed marked on")
 	}
 }

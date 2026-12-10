@@ -35,6 +35,9 @@ func TestWFPValueTypesMatchTheHeaders(t *testing.T) {
 			t.Errorf("%s = %d, fwptypes.h says %d", name, got[0], got[1])
 		}
 	}
+	if fwpmFilterFlagDisabled != 0x20 {
+		t.Errorf("FWPM_FILTER_FLAG_DISABLED = %#x, fwpmtypes.h says 0x20", fwpmFilterFlagDisabled)
+	}
 }
 
 func TestWFPStructSizesMatchTheHeaders(t *testing.T) {

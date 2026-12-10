@@ -25,6 +25,7 @@ var (
 	procFwpmSubLayerAdd         = fwpuclnt.NewProc("FwpmSubLayerAdd0")
 	procFwpmSubLayerDeleteByKey = fwpuclnt.NewProc("FwpmSubLayerDeleteByKey0")
 	procFwpmFilterAdd           = fwpuclnt.NewProc("FwpmFilterAdd0")
+	procFwpmFilterGetByKey      = fwpuclnt.NewProc("FwpmFilterGetByKey0")
 	procFwpmFilterDeleteBy      = fwpuclnt.NewProc("FwpmFilterDeleteById0")
 	procFwpmFilterDeleteByKey   = fwpuclnt.NewProc("FwpmFilterDeleteByKey0")
 	procFwpmFreeMemory          = fwpuclnt.NewProc("FwpmFreeMemory0")
@@ -56,6 +57,7 @@ const (
 	fwpmFilterFlagPersistent              = 0x1
 	fwpmFilterFlagBoottime                = 0x2
 	fwpmFilterFlagClearActionRight        = 0x8
+	fwpmFilterFlagDisabled                = 0x20
 	rpcAuthnWinNT                         = 10
 	fwpMatchEqual                         = 0
 	fwpMatchFlagsAllSet                   = 6

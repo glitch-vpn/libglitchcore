@@ -189,13 +189,7 @@ func runServiceMain() {
 	// repair deletes the traffic block and exits. It is the escape that needs
 	// neither the service nor the network, run elevated from a shortcut.
 	if len(os.Args) > 1 && os.Args[1] == "repair" {
-		if err := deleteTrafficBlock(); err != nil {
-			log.Printf("repair: %v", err)
-			os.Exit(1)
-		}
-		// The running service still holds the event it last published.
-		// Administrators may tell it to read the block again.
-		if err := serviceSyncTrafficBlock(); err != nil {
+		if err := repairTrafficBlock(); err != nil {
 			log.Printf("repair: %v", err)
 			os.Exit(1)
 		}
@@ -242,6 +236,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 	serviceOwnTrafficHub.Store(s.hub)
 	defer serviceOwnTrafficHub.CompareAndSwap(s.hub, nil)
 	Initialize()
+	trafficBlockObserved = readInstalledTrafficBlock
 	KeepDesktopAdapter()
 	defer func() {
 		// The adapter goes after the session on it, not from under it.
@@ -652,6 +647,12 @@ func handleEventConnection(ctx context.Context, conn net.Conn, hub *serviceEvent
 	if counted {
 		defer access.finishAppEventPipe(caller)
 	}
+	// A client that only attaches still hears the block WFP has now.
+	if trafficBlockObserved != nil {
+		if ctl := globalController.Load(); ctl != nil {
+			ctl.replayTrafficBlock()
+		}
+	}
 	buf := make([]byte, 1)
 	for {
 		if _, err := conn.Read(buf); err != nil {
@@ -910,6 +911,9 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		}
 		var request trafficBlockRequest
 		if err := json.Unmarshal([]byte(payload.Request), &request); err != nil {
+			if errors.Is(err, errTrafficBlockNeedsOn) {
+				return pipeResponse{OK: true, Data: map[string]int32{"result": trafficBlockBadRequest}}
+			}
 			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid request: %v", err)}
 		}
 		result := runFFICall(func() int32 { return ctl.applyTrafficBlock(request) })

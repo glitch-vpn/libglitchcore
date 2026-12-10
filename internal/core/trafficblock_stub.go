@@ -13,3 +13,5 @@ func refreshTrafficBlockHotspot(bool) {}
 func commitTrafficBlock(bool, bool) error {
 	return errors.New("the traffic block is a Windows facility")
 }
+
+func replayTrafficBlockFromObservation() bool { return false }

@@ -93,6 +93,32 @@ func keptTrafficBlockSpec(remembered outsideTunnelSpec, local bool) outsideTunne
 	return remembered
 }
 
+// trafficBlockSnapshot is a provider plus its persistent block-all filters.
+// Stored is the user's choice. Enforcing is that choice actually dropping
+// traffic: one block-all on every layer, none with FWPM_FILTER_FLAG_DISABLED.
+type trafficBlockSnapshot struct {
+	Stored    bool
+	Local     bool
+	Enforcing bool
+}
+
+func trafficBlockEnforcing(blockAll, disabled int) bool {
+	return blockAll >= len(outsideTunnelLayers) && disabled == 0
+}
+
+// trafficBlockAfterSync is the block a service start reports. A provider that
+// is gone is not installed again. A set that is missing or disabled and could
+// not be installed is not reported as on.
+func trafficBlockAfterSync(snap trafficBlockSnapshot, failed bool) (on bool, local bool) {
+	if !snap.Stored {
+		return false, false
+	}
+	if failed && !snap.Enforcing {
+		return false, snap.Local
+	}
+	return true, snap.Local
+}
+
 func liveServiceSpec(spec outsideTunnelSpec, sid string) outsideTunnelSpec {
 	spec.ServiceSID = sid
 	return spec
@@ -222,7 +248,6 @@ func dhcpFilters() []outsideTunnelFilter {
 			{Field: "protocol", Text: "udp"},
 			{Field: "localPort", Text: "68"},
 			{Field: "remotePort", Text: "67"},
-			{Field: "remoteAddr", Text: "255.255.255.255/32"},
 		},
 	})
 	filters = append(filters, outsideTunnelFilter{

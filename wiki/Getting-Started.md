@@ -188,17 +188,20 @@ cannot be reached), 2 (a request that does not parse) or 3 (unsupported); the
 state it reaches arrives as event 600. Off Windows both answer 3.
 
 `SetTrafficBlock(json)` is the Windows kill switch, `{"on","localNetworks"}`.
-It is a setting of the PC, applied at once in both directions, not an
-`EngineStart` option: disconnect, quit, an engine or service failure, an
-update and a reboot leave it on. It answers 0, 1 (the change could not be
-applied; event 601 carries `error`), 2 (a request that does not parse), 3
-(unsupported), 4 (no service) or 5 (the service needs a restart: its token
-has no per-service SID and nothing new was installed). Event 601 carries
-that error, with `on` false when no filter set is installed and true when
-one already is. The installer sets the service SID type, auto-start and
-the BFE dependency; the core does not change them. The service binary run
-elevated as `repair` deletes the filters with no service and no network,
-and tells a running service to read the block again. Off Windows it answers 3.
+`on` is required. It is a setting of the PC, applied at once in both
+directions, not an `EngineStart` option: disconnect, quit, an engine or
+service failure, an update and a reboot leave it on. It answers 0, 1 (the
+change could not be applied; event 601 carries `error`), 2 (a request that
+does not parse, or that omits `on`), 3 (unsupported), 4 (no service), 5
+(the service needs a restart: its token has no per-service SID and nothing
+new was installed) or 6 (the service is not set to start automatically, so
+Windows would leave the filters disabled and nothing new is installed).
+Event 601 carries that error, with `on` false when the block-all filters
+are missing or disabled and true when they are in effect. The installer
+sets the service SID type, auto-start and the BFE dependency; the core does
+not change them. The service binary run elevated as `repair` deletes the
+filters with no service and no network, confirms the provider is gone, and
+tells a running service to read the block again. Off Windows it answers 3.
 A server given by name does not resolve while the block is on until the
 service resolves the first hop itself.
 

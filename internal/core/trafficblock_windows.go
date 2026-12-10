@@ -21,7 +21,6 @@ import (
 	"net/netip"
 	"runtime"
 	"strconv"
-	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -48,7 +47,6 @@ var (
 const trafficBlockSupported = true
 
 type trafficBlockHold struct {
-	mu    sync.Mutex
 	known bool
 	on    bool
 	local bool
@@ -62,46 +60,55 @@ var trafficBlock trafficBlockHold
 var commitTrafficBlock = commitTrafficBlockWFP
 
 func commitTrafficBlockWFP(on, local bool) error {
-	trafficBlock.mu.Lock()
-	defer trafficBlock.mu.Unlock()
-	// The SID is in the token only after a restart. Refuse before opening
-	// the engine for a turn-on: a report of off must match filters that
+	trafficBlockMu.Lock()
+	defer trafficBlockMu.Unlock()
+	// The SID is in the token only after a restart, and a service that is
+	// not automatic gets its persistent filters disabled by BFE. Refuse
+	// before opening the engine: a report of off must match filters that
 	// are not there, and a set already committed stays.
 	if on {
+		if err := refuseUnlessAutomatic(); err != nil {
+			if errors.Is(err, errTrafficBlockNotAutomatic) {
+				publishTrafficBlockRefusal(local, err)
+			} else {
+				publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
+			}
+			return err
+		}
 		if _, err := currentServiceSID(); errors.Is(err, errTrafficBlockNeedsRestart) {
-			publishMissingServiceSID(local)
+			publishTrafficBlockRefusal(local, err)
 			return err
 		} else if err != nil {
-			publishTrafficBlock(heldOn(), heldLocal(), err, true)
+			publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 			return err
 		}
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		err := errors.New("the traffic block needs an elevated service")
-		publishTrafficBlock(heldOn(), heldLocal(), err, true)
+		publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 		return err
 	}
 	if !on {
 		if err := deleteTrafficBlock(); err != nil {
-			publishTrafficBlock(heldOn(), heldLocal(), err, true)
+			publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 			return err
 		}
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
 		trafficBlock.known = true
-		publishTrafficBlock(false, local, nil, true)
+		publishTrafficBlockLocked(false, local, nil, true)
 		return nil
 	}
 	if err := applyTrafficBlockLocked(local); err != nil {
-		if errors.Is(err, errTrafficBlockNeedsRestart) {
-			publishMissingServiceSID(local)
+		if errors.Is(err, errTrafficBlockNeedsRestart) || errors.Is(err, errTrafficBlockNotAutomatic) {
+			publishTrafficBlockRefusal(local, err)
 			return err
 		}
-		publishTrafficBlock(heldOn(), heldLocal(), err, true)
+		publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 		return err
 	}
-	publishTrafficBlock(true, local, nil, true)
+	publishTrafficBlockLocked(true, local, nil, true)
 	return nil
 }
 
@@ -118,31 +125,36 @@ func readInstalledTrafficBlock() (bool, bool, error) {
 		return false, false, err
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
-	return readTrafficBlock(engine)
+	snap, err := readTrafficBlockSnapshot(engine)
+	if err != nil {
+		return false, false, err
+	}
+	return snap.Enforcing, snap.Local, nil
 }
 
-// publishMissingServiceSID is a turn-on that cannot install. The event says
-// on only when a filter set is already committed, and the hold matches it,
-// so a later replay does not call the block off while it still drops traffic.
-func publishMissingServiceSID(requestedLocal bool) {
+// publishTrafficBlockRefusal is a turn-on that cannot install. The event says
+// on only when the block-all filters are in effect, and the hold matches
+// them, so a later replay does not call the block off while it still drops
+// traffic.
+func publishTrafficBlockRefusal(requestedLocal bool, problem error) {
 	installed, local, err := trafficBlockInstalled()
 	if err != nil || !installed {
 		if err != nil && heldOn() {
-			publishTrafficBlock(true, heldLocal(), errTrafficBlockNeedsRestart, true)
+			publishTrafficBlockLocked(true, heldLocal(), problem, true)
 			return
 		}
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
 		trafficBlock.known = true
-		publishTrafficBlock(false, requestedLocal, errTrafficBlockNeedsRestart, true)
+		publishTrafficBlockLocked(false, requestedLocal, problem, true)
 		return
 	}
 	trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, local)
 	trafficBlock.on = true
 	trafficBlock.local = local
 	trafficBlock.known = true
-	publishTrafficBlock(true, local, errTrafficBlockNeedsRestart, true)
+	publishTrafficBlockLocked(true, local, problem, true)
 }
 
 func heldOn() bool {
@@ -160,7 +172,7 @@ func heldLocal() bool {
 }
 
 // applyTrafficBlockLocked installs both sets for local. The caller holds
-// trafficBlock.mu. A failure leaves whatever the last committed transaction
+// trafficBlockMu. A failure leaves whatever the last committed transaction
 // installed.
 func applyTrafficBlockLocked(local bool) error {
 	sid, err := currentServiceSID()
@@ -195,27 +207,27 @@ func trafficBlockSpec(sid string, local bool) outsideTunnelSpec {
 // on, once the adapter exists. EngineStop does not call it: stopping the
 // engine is not turning the block off.
 func noteTrafficBlockTunnel() error {
-	trafficBlock.mu.Lock()
-	defer trafficBlock.mu.Unlock()
+	trafficBlockMu.Lock()
+	defer trafficBlockMu.Unlock()
 	if !trafficBlock.on {
 		return nil
 	}
 	gone, err := trafficBlockGone()
 	if err != nil {
-		publishTrafficBlock(true, trafficBlock.local, err, false)
+		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return err
 	}
 	if gone {
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
-		publishTrafficBlock(false, false, nil, false)
+		publishTrafficBlockLocked(false, false, nil, false)
 		return nil
 	}
 	luid, err := desktopTunLUID()
 	if err != nil || luid == 0 {
 		err = errors.New("the tunnel adapter has no interface id")
-		publishTrafficBlock(true, trafficBlock.local, err, false)
+		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return err
 	}
 	if trafficBlock.spec.TunLUID == luid {
@@ -224,7 +236,7 @@ func noteTrafficBlockTunnel() error {
 	spec := trafficBlock.spec
 	spec.TunLUID = luid
 	if err := installTrafficBlock(spec); err != nil {
-		publishTrafficBlock(true, trafficBlock.local, err, false)
+		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return err
 	}
 	trafficBlock.spec = spec
@@ -235,8 +247,8 @@ func noteTrafficBlockTunnel() error {
 // reconcile has looked at the adapter. Sharing that is on before the adapter
 // exists asks again with the LUID once the adapter is up.
 func refreshTrafficBlockHotspot(sharingOn bool) {
-	trafficBlock.mu.Lock()
-	defer trafficBlock.mu.Unlock()
+	trafficBlockMu.Lock()
+	defer trafficBlockMu.Unlock()
 	if !trafficBlock.on {
 		return
 	}
@@ -254,21 +266,21 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 	gone, err := trafficBlockGone()
 	if err != nil {
 		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlock(true, trafficBlock.local, err, false)
+		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return
 	}
 	if gone {
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
-		publishTrafficBlock(false, false, nil, false)
+		publishTrafficBlockLocked(false, false, nil, false)
 		return
 	}
 	spec := trafficBlock.spec
 	spec.HotspotLUID = luid
 	if err := installTrafficBlock(spec); err != nil {
 		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlock(true, trafficBlock.local, err, false)
+		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return
 	}
 	trafficBlock.spec = spec
@@ -279,54 +291,88 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 // not open the filtering engine.
 var performTrafficBlockSync = syncTrafficBlock
 
-// syncTrafficBlock reads a block a previous process left and reinstalls it,
-// so a stale tunnel LUID does not survive a reboot. A failure to open the
-// engine sets nothing that would stop a later attempt.
+// syncTrafficBlock reads a block a previous process left and reinstalls it
+// in that same transaction, so a repair cannot land between the read and
+// the install and still exit 0. A failure to open the engine sets nothing
+// that would stop a later attempt. Filters BFE has disabled, or that are
+// missing while the provider remains, are installed again from the stored
+// choice; they are not reported as on if that install fails.
 func syncTrafficBlock() error {
-	trafficBlock.mu.Lock()
-	defer trafficBlock.mu.Unlock()
+	trafficBlockMu.Lock()
+	defer trafficBlockMu.Unlock()
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		err := errors.New("the traffic block needs an elevated service")
-		publishTrafficBlock(heldOn(), heldLocal(), err, false)
+		publishTrafficBlockLocked(heldOn(), heldLocal(), err, false)
 		return err
 	}
 	engine, err := openStaticWFP()
 	if err != nil {
-		publishTrafficBlock(heldOn(), heldLocal(), err, false)
+		publishTrafficBlockLocked(heldOn(), heldLocal(), err, false)
 		return err
 	}
-	on, local, readErr := readTrafficBlock(engine)
-	procFwpmEngineClose.Call(uintptr(engine))
-	if readErr != nil {
-		publishTrafficBlock(heldOn(), heldLocal(), readErr, false)
-		return readErr
+	defer procFwpmEngineClose.Call(uintptr(engine))
+
+	var snap trafficBlockSnapshot
+	var readOK bool
+	var installed outsideTunnelSpec
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	users := map[string]*userSD{}
+	txErr := wfpTxn(engine, func() error {
+		var readErr error
+		snap, readErr = readTrafficBlockSnapshot(engine)
+		if readErr != nil {
+			return readErr
+		}
+		readOK = true
+		if !snap.Stored {
+			return nil
+		}
+		if err := refuseUnlessAutomatic(); err != nil {
+			return err
+		}
+		sid, err := currentServiceSID()
+		if err != nil {
+			return err
+		}
+		installed = liveServiceSpec(trafficBlockSpec(sid, snap.Local), sid)
+		return writeTrafficBlock(engine, installed, users, &pin)
+	})
+	runtime.KeepAlive(users)
+	if !readOK {
+		if txErr == nil {
+			txErr = errors.New("the traffic block was not read")
+		}
+		publishTrafficBlockLocked(heldOn(), heldLocal(), txErr, false)
+		return txErr
 	}
-	if !on {
+	if !snap.Stored {
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
 		trafficBlock.known = true
-		publishTrafficBlock(false, false, nil, false)
+		publishTrafficBlockLocked(false, false, nil, false)
 		return nil
 	}
-	if err := applyTrafficBlockLocked(local); err != nil {
-		// The last committed transaction is still installed. Remember the
-		// spec the next install must use, or that install drops the LAN
-		// choice and, with an empty SID, the service's own permit.
-		trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, local)
-		trafficBlock.on = true
-		trafficBlock.local = local
-		trafficBlock.known = true
-		publishTrafficBlock(true, local, err, false)
-		// The SID appears only in a new process. Retrying this one cannot
-		// install a permit, and would report the same failure on a timer.
-		if errors.Is(err, errTrafficBlockNeedsRestart) {
-			return nil
-		}
-		return err
+	on, local := trafficBlockAfterSync(snap, txErr != nil)
+	if txErr == nil {
+		trafficBlock.spec = installed
+	} else {
+		// The transaction aborted, so a set that was enforcing is still
+		// installed. Remember the spec the next install must use, or that
+		// install drops the LAN choice and, with an empty SID, the permit.
+		trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, snap.Local)
 	}
-	publishTrafficBlock(true, local, nil, false)
-	return nil
+	trafficBlock.on = on
+	trafficBlock.local = snap.Local
+	trafficBlock.known = true
+	publishTrafficBlockLocked(on, local, txErr, false)
+	// The SID appears only in a new process. Retrying this one cannot
+	// install a permit, and would report the same failure on a timer.
+	if errors.Is(txErr, errTrafficBlockNeedsRestart) {
+		return nil
+	}
+	return txErr
 }
 
 func trafficBlockGone() (bool, error) {
@@ -335,11 +381,11 @@ func trafficBlockGone() (bool, error) {
 		return false, err
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
-	on, _, err := readTrafficBlock(engine)
+	stored, _, err := readTrafficBlockProvider(engine)
 	if err != nil {
 		return false, err
 	}
-	return !on, nil
+	return !stored, nil
 }
 
 // currentServiceSID is the S-1-5-80 group in this process's token, the one
@@ -347,8 +393,10 @@ func trafficBlockGone() (bool, error) {
 // a start with the unrestricted SID the installer sets; this process does
 // not change the service's configuration to obtain it. A missing group is
 // errTrafficBlockNeedsRestart. An interactive process has none and is not
-// permitted.
-func currentServiceSID() (string, error) {
+// permitted. A test replaces it and must not read a token.
+var currentServiceSID = readCurrentServiceSID
+
+func readCurrentServiceSID() (string, error) {
 	token := windows.GetCurrentProcessToken()
 	groups, err := token.GetTokenGroups()
 	if err != nil {
@@ -365,6 +413,55 @@ func currentServiceSID() (string, error) {
 		return sid.String(), nil
 	}
 	return "", errTrafficBlockNeedsRestart
+}
+
+// serviceStartsAutomatically reads the service's start type. It never
+// changes it. A test replaces it and must not open the service manager.
+var serviceStartsAutomatically = queryServiceStartsAutomatically
+
+func refuseUnlessAutomatic() error {
+	automatic, err := serviceStartsAutomatically()
+	if err != nil {
+		return err
+	}
+	if !automatic {
+		return errTrafficBlockNotAutomatic
+	}
+	return nil
+}
+
+func queryServiceStartsAutomatically() (bool, error) {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false, fmt.Errorf("open the service manager: %w", err)
+	}
+	defer windows.CloseServiceHandle(manager)
+	name, err := windows.UTF16PtrFromString(trafficBlockServiceName)
+	if err != nil {
+		return false, err
+	}
+	service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_CONFIG)
+	if err != nil {
+		return false, fmt.Errorf("open the service: %w", err)
+	}
+	defer windows.CloseServiceHandle(service)
+	buf := make([]byte, 1024)
+	var needed uint32
+	for i := 0; i < 4; i++ {
+		if len(buf) == 0 {
+			return false, errors.New("the service config is empty")
+		}
+		cfg := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buf[0]))
+		err = windows.QueryServiceConfig(service, cfg, uint32(len(buf)), &needed)
+		if err == nil {
+			return cfg.StartType == windows.SERVICE_AUTO_START, nil
+		}
+		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || needed <= uint32(len(buf)) {
+			return false, fmt.Errorf("query the service: %w", err)
+		}
+		buf = make([]byte, needed)
+	}
+	return false, errors.New("query the service: config did not fit")
 }
 
 func desktopTunLUID() (uint64, error) {
@@ -443,6 +540,44 @@ func wfpTxn(engine windows.Handle, fn func() error) error {
 	return nil
 }
 
+// deleteInstalledTrafficBlock and trafficBlockProviderPresent are the repair
+// verb's engine calls. A test replaces them and must not open the engine.
+var deleteInstalledTrafficBlock = deleteTrafficBlock
+var trafficBlockProviderPresent = readTrafficBlockProviderPresent
+
+// errTrafficBlockProviderRemains is a repair whose delete did not leave the
+// provider gone, so it must not exit 0.
+var errTrafficBlockProviderRemains = errors.New("the traffic block provider is still installed")
+
+// repairTrafficBlock deletes the block. It succeeds only once a following
+// read shows the provider gone, then tells a running service to read again.
+func repairTrafficBlock() error {
+	if err := deleteInstalledTrafficBlock(); err != nil {
+		return err
+	}
+	present, err := trafficBlockProviderPresent()
+	if err != nil {
+		return err
+	}
+	if present {
+		return errTrafficBlockProviderRemains
+	}
+	return serviceSyncTrafficBlock()
+}
+
+func readTrafficBlockProviderPresent() (bool, error) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return false, errors.New("the traffic block needs an elevated process")
+	}
+	engine, err := openStaticWFP()
+	if err != nil {
+		return false, err
+	}
+	defer procFwpmEngineClose.Call(uintptr(engine))
+	stored, _, err := readTrafficBlockProvider(engine)
+	return stored, err
+}
+
 // deleteTrafficBlock removes the provider, the sublayer and every filter of
 // ours. Missing objects are success: the repair verb and a switch turned off
 // both call it, and neither needs the service to be holding state.
@@ -470,11 +605,6 @@ func installTrafficBlock(spec outsideTunnelSpec) error {
 	// not install a block the service cannot pass, and a missing SID returns
 	// before the transaction so the last committed set stays.
 	spec = liveServiceSpec(spec, sid)
-	persistent := outsideTunnelFilters(spec)
-	boot := outsideTunnelBootFilters(spec)
-	if len(persistent) > outsideTunnelFilterCap || len(boot) > outsideTunnelFilterCap {
-		return fmt.Errorf("traffic block has %d persistent and %d boot filters", len(persistent), len(boot))
-	}
 	engine, err := openStaticWFP()
 	if err != nil {
 		return err
@@ -484,22 +614,40 @@ func installTrafficBlock(spec outsideTunnelSpec) error {
 	defer pin.Unpin()
 	users := map[string]*userSD{}
 	err = wfpTxn(engine, func() error {
-		if err := deleteOutsideTunnelObjects(engine); err != nil {
-			return err
-		}
-		if err := addTrafficBlockProvider(engine, spec.LocalNetworks); err != nil {
-			return err
-		}
-		if err := addTrafficBlockSublayer(engine); err != nil {
-			return err
-		}
-		if err := addTrafficBlockFilters(engine, persistent, false, users, &pin); err != nil {
-			return err
-		}
-		return addTrafficBlockFilters(engine, boot, true, users, &pin)
+		return writeTrafficBlock(engine, spec, users, &pin)
 	})
 	runtime.KeepAlive(users)
 	return err
+}
+
+// writeTrafficBlock replaces the provider, the sublayer and both filter sets.
+// The caller holds a WFP transaction. A service that is not automatic is
+// refused before anything is deleted: BFE would add the new filters disabled.
+func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, users map[string]*userSD, pin *runtime.Pinner) error {
+	if err := refuseUnlessAutomatic(); err != nil {
+		return err
+	}
+	if spec.ServiceSID == "" {
+		return errTrafficBlockNeedsRestart
+	}
+	persistent := outsideTunnelFilters(spec)
+	boot := outsideTunnelBootFilters(spec)
+	if len(persistent) > outsideTunnelFilterCap || len(boot) > outsideTunnelFilterCap {
+		return fmt.Errorf("traffic block has %d persistent and %d boot filters", len(persistent), len(boot))
+	}
+	if err := deleteOutsideTunnelObjects(engine); err != nil {
+		return err
+	}
+	if err := addTrafficBlockProvider(engine, spec.LocalNetworks); err != nil {
+		return err
+	}
+	if err := addTrafficBlockSublayer(engine); err != nil {
+		return err
+	}
+	if err := addTrafficBlockFilters(engine, persistent, false, users, pin); err != nil {
+		return err
+	}
+	return addTrafficBlockFilters(engine, boot, true, users, pin)
 }
 
 func trafficBlockFilterGUID(kind byte, i int) windows.GUID {
@@ -600,7 +748,23 @@ func deleteOutsideTunnelObjects(engine windows.Handle) error {
 	}
 }
 
-func readTrafficBlock(engine windows.Handle) (on bool, local bool, err error) {
+func readTrafficBlockSnapshot(engine windows.Handle) (trafficBlockSnapshot, error) {
+	stored, local, err := readTrafficBlockProvider(engine)
+	if err != nil || !stored {
+		return trafficBlockSnapshot{}, err
+	}
+	blockAll, disabled, err := readPersistentBlockAll(engine)
+	if err != nil {
+		return trafficBlockSnapshot{}, err
+	}
+	return trafficBlockSnapshot{
+		Stored:    true,
+		Local:     local,
+		Enforcing: trafficBlockEnforcing(blockAll, disabled),
+	}, nil
+}
+
+func readTrafficBlockProvider(engine windows.Handle) (stored bool, local bool, err error) {
 	key := outsideTunnelProvider
 	var provider uintptr
 	result, _, _ := procFwpmProviderGetByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&provider)))
@@ -645,6 +809,97 @@ func trafficBlockLocalNetworks(provider uintptr) (bool, error) {
 		return false, err
 	}
 	return bit[0]&1 == 1, nil
+}
+
+// readPersistentBlockAll counts the persistent block-all filters and how many
+// of them BFE has marked disabled. A disabled filter is present and not in effect.
+func readPersistentBlockAll(engine windows.Handle) (present int, disabled int, err error) {
+	for i := 0; i < outsideTunnelFilterCap; i++ {
+		found, flags, weight, action, readErr := readFilterByKey(engine, trafficBlockFilterGUID(trafficBlockGUIDPersistent, i))
+		if readErr != nil {
+			return 0, 0, readErr
+		}
+		if !found || weight != 0 || action != fwpActionBlock {
+			continue
+		}
+		present++
+		if flags&fwpmFilterFlagDisabled != 0 {
+			disabled++
+		}
+	}
+	return present, disabled, nil
+}
+
+func readFilterByKey(engine windows.Handle, key windows.GUID) (found bool, flags uint32, weight uint64, action uint32, err error) {
+	var filter uintptr
+	result, _, _ := procFwpmFilterGetByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&filter)))
+	if filter != 0 {
+		defer procFwpmFreeMemory.Call(uintptr(unsafe.Pointer(&filter)))
+	}
+	switch fwpmStatus(result) {
+	case fwpEFilterNotFound, fwpENotFound:
+		return false, 0, 0, 0, nil
+	case 0:
+		if filter == 0 {
+			return false, 0, 0, 0, errors.New("FwpmFilterGetByKey0 returned no filter")
+		}
+		var layout fwpmFilter
+		flags, err = wfpUint32(filter, unsafe.Offsetof(layout.Flags))
+		if err != nil {
+			return false, 0, 0, 0, err
+		}
+		weight, err = wfpUint64(filter, unsafe.Offsetof(layout.WeightValue))
+		if err != nil {
+			return false, 0, 0, 0, err
+		}
+		action, err = wfpUint32(filter, unsafe.Offsetof(layout.ActionType))
+		if err != nil {
+			return false, 0, 0, 0, err
+		}
+		return true, flags, weight, action, nil
+	default:
+		return false, 0, 0, 0, fwpmError("FwpmFilterGetByKey0", result)
+	}
+}
+
+func wfpUint32(src uintptr, offset uintptr) (uint32, error) {
+	var v uint32
+	err := wfpMove(unsafe.Slice((*byte)(unsafe.Pointer(&v)), int(unsafe.Sizeof(v))), src+offset)
+	return v, err
+}
+
+func wfpUint64(src uintptr, offset uintptr) (uint64, error) {
+	var v uint64
+	err := wfpMove(unsafe.Slice((*byte)(unsafe.Pointer(&v)), int(unsafe.Sizeof(v))), src+offset)
+	return v, err
+}
+
+// replayTrafficBlockFromObservation answers a replay from WFP when the
+// service has pointed trafficBlockObserved at it. The caller holds trafficBlockMu.
+func replayTrafficBlockFromObservation() bool {
+	observe := trafficBlockObserved
+	if observe == nil {
+		return false
+	}
+	on, local, err := observe()
+	if err != nil {
+		publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
+		return true
+	}
+	if !on {
+		trafficBlock.on = false
+		trafficBlock.local = false
+		trafficBlock.spec = outsideTunnelSpec{}
+		trafficBlock.known = true
+		publishTrafficBlockLocked(false, local, nil, true)
+		return true
+	}
+	trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, local)
+	trafficBlock.on = true
+	trafficBlock.local = local
+	trafficBlock.known = true
+	publishTrafficBlockLocked(true, local, nil, true)
+	return true
 }
 
 func wfpMove(dst []byte, src uintptr) error {
