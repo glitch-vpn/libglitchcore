@@ -232,6 +232,13 @@ filters are active. Repair may stop the service to release its dynamic frame
 permit. Xray resolves first-hop names through the physical interface's DNS
 servers while the switch is on. Trial IDs fit in a JSON safe integer.
 
+**Traffic block limits**
+
+- A more specific route can beat the sink, including one from DHCP option 121, a short subnet mask, an ICMP or NDP redirect, or a router advertisement's on-link prefix or specific route.
+- A guest using the LAN router for DNS sends cleartext queries that the router can forward.
+- The dynamic frame permit can stay active for up to two seconds after the sink stops working.
+- WSL mirrored networking is outside the traffic block's coverage.
+
 Registering a status port over a live engine replays the current state —
 connected status, server, external IP, stats — so a restarted UI restores
 itself without reconnecting.

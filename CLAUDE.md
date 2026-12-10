@@ -132,14 +132,16 @@ break it.
 
 A kept block installs persistent and boot-time ALE and inbound Ethernet frame
 filters. Connectorless IPv4 and IPv6 frames are held when the service is
-absent. A connectorless adapter with a gateway-backed default route is
-permitted by its interface MAC. The persistent set also permits the hotspot's
-interface while the service shares it.
+absent. A connectorless adapter qualifies for a MAC permit when it has a
+gateway-backed IPv4 default route learned independently of router
+advertisements. The persistent set also permits the hotspot's interface
+while the service shares it.
 
 The service keeps a separate Wintun adapter, Glitch Kill Switch, up while
 the block is on. It drains public traffic that reaches it. The route list
-leaves the private ranges to the LAN. Both native tunnels install equal or
-more specific routes at a lower metric. The service's frame permit lives in a
+leaves the private ranges to the LAN. Public sink routes are /2 or longer,
+with metric 1. Both native tunnels install equal or more specific routes at
+metric 0. The service's frame permit lives in a
 dynamic WFP session and requires the sink and all its routes. The service
 closes that permit before replacing the static filters or removing the sink.
 If parking fails, event 601 carries the error and the frame block stays in
@@ -148,7 +150,9 @@ network access while the traffic block is on in that variant.
 
 When the block is on, xray resolves first-hop names on the physical default
 interface using that interface's DNS servers. It retries truncated UDP
-answers over TCP on the same interface.
+answers over TCP on the same interface and omits unresolved default-pool
+entries. Mihomo binds its own sockets and keeps its servers' addresses within
+the tunnel's route coverage, subject to the profile's LAN policy.
 
 ### Hotspot sharing (Windows)
 
