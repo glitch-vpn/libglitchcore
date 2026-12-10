@@ -77,9 +77,11 @@ func TestTrafficBlockFiltersPermitTheServiceAndNotTheServer(t *testing.T) {
 			t.Errorf("layer %s is missing a service permit or the block", layer)
 		}
 	}
-	request := findNamed(t, filters, "permit dhcpv4 request")
-	if conditionText(request, "remoteAddr", "255.255.255.255/32") || !conditionText(request, "localPort", "68") || !conditionText(request, "remotePort", "67") {
-		t.Fatal("dhcpv4 request must admit any server on UDP 67, not only the broadcast")
+	for _, name := range []string{"permit dhcpv4 request", "permit dhcpv4 response"} {
+		filter := findNamed(t, filters, name)
+		if !conditionText(filter, "remoteAddr", "255.255.255.255/32") || !conditionText(filter, "remoteAddr", "10.0.0.0/8") || !conditionText(filter, "remoteAddr", "192.168.0.0/16") || !conditionText(filter, "localPort", "68") || !conditionText(filter, "remotePort", "67") {
+			t.Fatalf("%s is not limited to the broadcast and the LAN", name)
+		}
 	}
 	if !conditionText(findNamed(t, filters, "permit lan"), "remoteAddr", "10.0.0.0/8") {
 		t.Fatal("lan permit does not name 10/8")
@@ -138,14 +140,31 @@ func TestTrafficBlockBootSetHasNoServiceTunnelOrHotspot(t *testing.T) {
 	if permit, by := blockDecide(filters, forwarded); permit {
 		t.Fatalf("boot forwarded internet permitted by %s", by)
 	}
-	renewal := blockFlow{layer: outsideTunnelConnect4, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67}
-	if permit, by := blockDecide(off, renewal); !permit {
-		t.Fatalf("boot dhcp renewal blocked by %s", by)
-	}
-	answer := renewal
-	answer.layer = outsideTunnelAccept4
-	if permit, by := blockDecide(off, answer); !permit {
-		t.Fatalf("boot dhcp answer blocked by %s", by)
+	for _, filters := range [][]outsideTunnelFilter{off, outsideTunnelFilters(outsideTunnelSpec{})} {
+		renewal := blockFlow{layer: outsideTunnelConnect4, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67}
+		if permit, by := blockDecide(filters, renewal); permit {
+			t.Fatalf("dhcp renewal of a public server permitted by %s", by)
+		}
+		broadcast := renewal
+		broadcast.remote = "255.255.255.255"
+		if permit, by := blockDecide(filters, broadcast); !permit {
+			t.Fatalf("dhcp broadcast blocked by %s", by)
+		}
+		lan := renewal
+		lan.remote = "192.168.1.1"
+		if permit, by := blockDecide(filters, lan); !permit {
+			t.Fatalf("dhcp renewal on the LAN blocked by %s", by)
+		}
+		answer := lan
+		answer.layer = outsideTunnelAccept4
+		if permit, by := blockDecide(filters, answer); !permit {
+			t.Fatalf("dhcp answer from the LAN blocked by %s", by)
+		}
+		public := renewal
+		public.layer = outsideTunnelAccept4
+		if permit, by := blockDecide(filters, public); permit {
+			t.Fatalf("dhcp answer from a public server permitted by %s", by)
+		}
 	}
 }
 
@@ -170,8 +189,10 @@ func TestTrafficBlockDecidesTheFlowsThePlanNames(t *testing.T) {
 		{full, blockFlow{name: "hotspot dns to the pc", layer: outsideTunnelAccept4, iface: hot, remote: "192.168.137.20", proto: "udp", lport: 53, rport: 40000, want: true}},
 		{full, blockFlow{name: "loopback", layer: outsideTunnelConnect4, iface: 1, remote: "127.0.0.1", proto: "tcp", rport: 80, loopback: true, want: true}},
 		{lanOff, blockFlow{name: "dhcp broadcast", layer: outsideTunnelConnect4, iface: phys, remote: "255.255.255.255", proto: "udp", lport: 68, rport: 67, want: true}},
-		{lanOff, blockFlow{name: "dhcp renewal", layer: outsideTunnelConnect4, iface: phys, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67, want: true}},
-		{lanOff, blockFlow{name: "dhcp answer", layer: outsideTunnelAccept4, iface: phys, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67, want: true}},
+		{lanOff, blockFlow{name: "dhcp renewal on the lan", layer: outsideTunnelConnect4, iface: phys, remote: "192.168.1.1", proto: "udp", lport: 68, rport: 67, want: true}},
+		{lanOff, blockFlow{name: "dhcp renewal", layer: outsideTunnelConnect4, iface: phys, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67, want: false}},
+		{lanOff, blockFlow{name: "dhcp answer on the lan", layer: outsideTunnelAccept4, iface: phys, remote: "192.168.1.1", proto: "udp", lport: 68, rport: 67, want: true}},
+		{lanOff, blockFlow{name: "dhcp answer", layer: outsideTunnelAccept4, iface: phys, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67, want: false}},
 		{lanOff, blockFlow{name: "lan with local networks off", layer: outsideTunnelConnect4, iface: phys, remote: "192.168.1.10", proto: "tcp", rport: 445, want: false}},
 		{outsideTunnelSpec{}, blockFlow{name: "no service sid", layer: outsideTunnelConnect4, service: true, iface: phys, remote: "1.1.1.1", proto: "tcp", rport: 443, want: false}},
 	}

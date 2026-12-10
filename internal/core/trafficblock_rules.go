@@ -253,29 +253,33 @@ func onLayers(name string, weight uint8, layers []string, conditions []outsideTu
 	return filters
 }
 
+func dhcpv4Conditions() []outsideTunnelCondition {
+	conditions := []outsideTunnelCondition{
+		{Field: "protocol", Text: "udp"},
+		{Field: "localPort", Text: "68"},
+		{Field: "remotePort", Text: "67"},
+	}
+	for _, prefix := range outsideTunnelLAN4 {
+		conditions = append(conditions, outsideTunnelCondition{Field: "remoteAddr", Text: prefix})
+	}
+	return conditions
+}
+
 func dhcpFilters() []outsideTunnelFilter {
 	var filters []outsideTunnelFilter
 	filters = append(filters, outsideTunnelFilter{
-		Name:   "permit dhcpv4 request",
-		Layer:  outsideTunnelConnect4,
-		Weight: outsideTunnelWeightDHCP,
-		Permit: true,
-		Conditions: []outsideTunnelCondition{
-			{Field: "protocol", Text: "udp"},
-			{Field: "localPort", Text: "68"},
-			{Field: "remotePort", Text: "67"},
-		},
+		Name:       "permit dhcpv4 request",
+		Layer:      outsideTunnelConnect4,
+		Weight:     outsideTunnelWeightDHCP,
+		Permit:     true,
+		Conditions: dhcpv4Conditions(),
 	})
 	filters = append(filters, outsideTunnelFilter{
-		Name:   "permit dhcpv4 response",
-		Layer:  outsideTunnelAccept4,
-		Weight: outsideTunnelWeightDHCP,
-		Permit: true,
-		Conditions: []outsideTunnelCondition{
-			{Field: "protocol", Text: "udp"},
-			{Field: "localPort", Text: "68"},
-			{Field: "remotePort", Text: "67"},
-		},
+		Name:       "permit dhcpv4 response",
+		Layer:      outsideTunnelAccept4,
+		Weight:     outsideTunnelWeightDHCP,
+		Permit:     true,
+		Conditions: dhcpv4Conditions(),
 	})
 	filters = append(filters, outsideTunnelFilter{
 		Name:   "permit dhcpv6 request",
