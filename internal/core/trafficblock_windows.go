@@ -709,35 +709,42 @@ func refuseUnlessAutomatic() error {
 }
 
 func queryServiceStartsAutomatically() (bool, error) {
+	return serviceStartIsAutomatic(trafficBlockServiceName)
+}
+
+// serviceStartIsAutomatic reads StartType. The buffer is uint64 words:
+// QUERY_SERVICE_CONFIG holds pointers, and a byte slice is not aligned for them.
+func serviceStartIsAutomatic(name string) (bool, error) {
 	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
 		return false, fmt.Errorf("open the service manager: %w", err)
 	}
 	defer windows.CloseServiceHandle(manager)
-	name, err := windows.UTF16PtrFromString(trafficBlockServiceName)
+	serviceName, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return false, err
 	}
-	service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_CONFIG)
+	service, err := windows.OpenService(manager, serviceName, windows.SERVICE_QUERY_CONFIG)
 	if err != nil {
 		return false, fmt.Errorf("open the service: %w", err)
 	}
 	defer windows.CloseServiceHandle(service)
-	buf := make([]byte, 1024)
+	words := make([]uint64, 1024/8)
 	var needed uint32
 	for i := 0; i < 4; i++ {
-		if len(buf) == 0 {
+		nbytes := uint32(len(words) * int(unsafe.Sizeof(words[0])))
+		if nbytes == 0 {
 			return false, errors.New("the service config is empty")
 		}
-		cfg := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buf[0]))
-		err = windows.QueryServiceConfig(service, cfg, uint32(len(buf)), &needed)
+		cfg := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&words[0]))
+		err = windows.QueryServiceConfig(service, cfg, nbytes, &needed)
 		if err == nil {
 			return cfg.StartType == windows.SERVICE_AUTO_START, nil
 		}
-		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || needed <= uint32(len(buf)) {
+		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || needed <= nbytes {
 			return false, fmt.Errorf("query the service: %w", err)
 		}
-		buf = make([]byte, needed)
+		words = make([]uint64, (int(needed)+7)/8)
 	}
 	return false, errors.New("query the service: config did not fit")
 }

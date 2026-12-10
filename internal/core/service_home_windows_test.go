@@ -39,11 +39,13 @@ func createdObjectOwner(t *testing.T) *windows.SID {
 	token := windows.GetCurrentProcessToken()
 	var size uint32
 	windows.GetTokenInformation(token, windows.TokenOwner, nil, 0, &size)
-	buffer := make([]byte, size)
-	if err := windows.GetTokenInformation(token, windows.TokenOwner, &buffer[0], size, &size); err != nil {
+	// TOKEN_OWNER starts with a pointer. A byte slice is not aligned for it.
+	words := make([]uint64, (int(size)+7)/8)
+	buffer := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), size)
+	if err := windows.GetTokenInformation(token, windows.TokenOwner, &buffer[0], uint32(len(buffer)), &size); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := (*tokenOwner)(unsafe.Pointer(&buffer[0])).Owner.Copy()
+	owner, err := (*tokenOwner)(unsafe.Pointer(&words[0])).Owner.Copy()
 	if err != nil {
 		t.Fatal(err)
 	}
