@@ -48,11 +48,18 @@ const (
 type serviceEventHub struct {
 	mu          sync.RWMutex
 	nextID      int
-	subscribers map[int]serviceEventSubscriber
+	subscribers map[int]*serviceEventSubscriber
 }
 
+// serviceEventQueueCap is the frames one subscriber may hold. The subscription's
+// own-traffic frame, when there is one, takes a slot.
+const serviceEventQueueCap = 64
+
 type serviceEventSubscriber struct {
-	messages   chan string
+	mu         sync.Mutex
+	queue      []string
+	wake       chan struct{}
+	closed     bool
 	cancel     context.CancelFunc
 	ownTraffic bool
 }
@@ -69,21 +76,25 @@ func publishOwnTrafficInvalidation() {
 
 func newServiceEventHub() *serviceEventHub {
 	return &serviceEventHub{
-		subscribers: make(map[int]serviceEventSubscriber),
+		subscribers: make(map[int]*serviceEventSubscriber),
 	}
 }
 
-func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bool) (int, chan string) {
+func (h *serviceEventHub) addSubscriber(cancel context.CancelFunc, ownTraffic bool) (int, *serviceEventSubscriber) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	id := h.nextID
 	h.nextID++
-	messages := make(chan string, 64)
-	if ownTraffic {
-		messages <- ownTrafficInvalidationFrame
+	subscriber := &serviceEventSubscriber{
+		wake:       make(chan struct{}, 1),
+		cancel:     cancel,
+		ownTraffic: ownTraffic,
 	}
-	h.subscribers[id] = serviceEventSubscriber{messages: messages, cancel: cancel, ownTraffic: ownTraffic}
-	return id, messages
+	if ownTraffic {
+		subscriber.queue = []string{ownTrafficInvalidationFrame}
+	}
+	h.subscribers[id] = subscriber
+	return id, subscriber
 }
 
 func (h *serviceEventHub) removeSubscriber(id int) {
@@ -94,7 +105,7 @@ func (h *serviceEventHub) removeSubscriber(id int) {
 	}
 	h.mu.Unlock()
 	if ok {
-		close(subscriber.messages)
+		subscriber.close()
 	}
 }
 
@@ -110,24 +121,99 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) int {
 		if ownTraffic && !subscriber.ownTraffic {
 			continue
 		}
-		select {
-		case subscriber.messages <- msg:
+		if subscriber.push(msg, ownTraffic) {
 			n++
-		default:
-			// Losing an invalidation must tear down the stream, which retires client leases.
-			if ownTraffic {
-				subscriber.cancel()
-			}
 		}
 	}
 	return n
+}
+
+// push queues msg. A traffic-block event replaces an older one still queued,
+// and a full queue gives up some other frame before it gives up a 601, so a
+// slow client reads the block as it is. An own-traffic invalidation that does
+// not fit cancels the subscriber: losing it must tear the stream down.
+func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if serviceEventIsTrafficBlock(msg) {
+		for i, queued := range s.queue {
+			if serviceEventIsTrafficBlock(queued) {
+				s.queue[i] = msg
+				s.notify()
+				return true
+			}
+		}
+		if len(s.queue) >= serviceEventQueueCap {
+			s.queue = append(s.queue[1:], msg)
+			s.notify()
+			return true
+		}
+	}
+	if len(s.queue) >= serviceEventQueueCap {
+		if ownTraffic {
+			s.cancel()
+		}
+		return false
+	}
+	s.queue = append(s.queue, msg)
+	s.notify()
+	return true
+}
+
+func (s *serviceEventSubscriber) notify() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *serviceEventSubscriber) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.notify()
+}
+
+func (s *serviceEventSubscriber) next(ctx context.Context) (string, bool) {
+	for {
+		s.mu.Lock()
+		if len(s.queue) > 0 {
+			msg := s.queue[0]
+			s.queue = s.queue[1:]
+			s.mu.Unlock()
+			return msg, true
+		}
+		if s.closed {
+			s.mu.Unlock()
+			return "", false
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-s.wake:
+		}
+	}
+}
+
+func serviceEventIsTrafficBlock(msg string) bool {
+	var evt struct {
+		Code int32 `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(msg), &evt); err != nil {
+		return false
+	}
+	return evt.Code == TrafficBlockEvent
 }
 
 // Subscribe ends with the connection: closing it is how a subscriber is
 // dropped, with whatever was queued for it.
 func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn, ownTraffic bool) {
 	ctx, cancel := context.WithCancel(ctx)
-	id, messages := h.addSubscriber(cancel, ownTraffic)
+	id, subscriber := h.addSubscriber(cancel, ownTraffic)
 	go func() {
 		<-ctx.Done()
 		conn.Close()
@@ -139,16 +225,12 @@ func (h *serviceEventHub) Subscribe(ctx context.Context, conn net.Conn, ownTraff
 			conn.Close()
 		}()
 		for {
-			select {
-			case <-ctx.Done():
+			msg, ok := subscriber.next(ctx)
+			if !ok {
 				return
-			case msg, ok := <-messages:
-				if !ok {
-					return
-				}
-				if _, err := io.WriteString(conn, msg+"\n"); err != nil {
-					return
-				}
+			}
+			if _, err := io.WriteString(conn, msg+"\n"); err != nil {
+				return
 			}
 		}
 	}()

@@ -229,6 +229,81 @@ func TestServedUserChangeHidesTheTrafficAndClosesWhatIsNoLongerAdmitted(t *testi
 	}
 }
 
+func TestFullEventQueueReplacesTheTrafficBlock(t *testing.T) {
+	hub := newServiceEventHub()
+	client, server := net.Pipe()
+	t.Cleanup(func() {
+		client.Close()
+		server.Close()
+	})
+	release := make(chan struct{})
+	started := make(chan struct{})
+	hub.Subscribe(context.Background(), &blockFirstWrite{Conn: server, started: started, release: release}, false)
+
+	const blocker = `{"type":"status","code":300,"message":"blocker"}`
+	const older = `{"type":"status","code":601,"message":"{\"on\":false,\"trial\":1}"}`
+	const newer = `{"type":"status","code":601,"message":"{\"on\":true,\"trial\":2}"}`
+	if hub.Publish(blocker) != 1 {
+		t.Fatal("the blocker was not queued")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the writer did not block on the first frame")
+	}
+	if hub.Publish(older) != 1 {
+		t.Fatal("the older traffic block was not queued")
+	}
+	for range 80 {
+		hub.Publish(`{"type":"status","code":300}`)
+	}
+	if hub.Publish(newer) != 1 {
+		t.Fatal("the newer traffic block was not queued")
+	}
+	close(release)
+
+	if err := client.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewReader(client)
+	var got []string
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			break
+		}
+		got = append(got, strings.TrimRight(line, "\n"))
+	}
+	if len(got) == 0 || got[0] != blocker {
+		t.Fatalf("first frame = %q", got)
+	}
+	if len(got) < 2 || got[1] != newer {
+		t.Fatalf("the queued traffic block = %q", got)
+	}
+	for _, line := range got {
+		if line == older {
+			t.Fatal("the older traffic block was still queued")
+		}
+	}
+}
+
+type blockFirstWrite struct {
+	net.Conn
+	once    sync.Once
+	started chan struct{}
+	release <-chan struct{}
+}
+
+func (c *blockFirstWrite) Write(p []byte) (int, error) {
+	c.once.Do(func() { close(c.started) })
+	select {
+	case <-c.release:
+	case <-time.After(5 * time.Second):
+		return 0, errors.New("the first write was not released")
+	}
+	return c.Conn.Write(p)
+}
+
 func TestDroppedEventSubscriberThatNeverReadsLosesItsConnection(t *testing.T) {
 	first := madeUpUserSID(t, "1001")
 	service := servedService(t, first)
