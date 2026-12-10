@@ -80,3 +80,41 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 		t.Fatalf("result = %v", restart.Data)
 	}
 }
+
+func TestSyncTrafficBlockClearsWhatRepairLeftCached(t *testing.T) {
+	Initialize()
+	ctl := globalController.Load()
+	prev, _ := ctl.trafficBlockJSON.Load().(string)
+	t.Cleanup(func() { ctl.trafficBlockJSON.Store(prev) })
+	previous := performTrafficBlockSync
+	performTrafficBlockSync = func() error {
+		publishTrafficBlock(false, false, nil)
+		return nil
+	}
+	t.Cleanup(func() { performTrafficBlockSync = previous })
+
+	var events []string
+	setStatusSink(func(code int32, message string) {
+		if code == TrafficBlockEvent {
+			events = append(events, message)
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+
+	publishTrafficBlock(true, true, nil)
+	resp := dispatchCommand(pipeCommand{Action: "sync_traffic_block"})
+	if !resp.OK {
+		t.Fatalf("sync: %s", resp.Error)
+	}
+	ctl.replayTrafficBlock()
+	if len(events) != 3 {
+		t.Fatalf("events = %d (%q)", len(events), events)
+	}
+	var replayed trafficBlockEvent
+	if err := json.Unmarshal([]byte(events[2]), &replayed); err != nil {
+		t.Fatal(err)
+	}
+	if replayed.On || replayed.LocalNetworks || replayed.Error != "" {
+		t.Fatalf("replay after repair = %+v", replayed)
+	}
+}

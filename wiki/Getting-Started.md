@@ -197,8 +197,8 @@ has no per-service SID and nothing new was installed). Event 601 carries
 that error, with `on` false when no filter set is installed and true when
 one already is. The installer sets the service SID type, auto-start and
 the BFE dependency; the core does not change them. The service binary run
-elevated as `repair` deletes the filters with no service and no network.
-Off Windows it answers 3.
+elevated as `repair` deletes the filters with no service and no network,
+and tells a running service to read the block again. Off Windows it answers 3.
 A server given by name does not resolve while the block is on until the
 service resolves the first hop itself.
 

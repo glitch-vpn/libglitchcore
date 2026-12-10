@@ -193,6 +193,12 @@ func runServiceMain() {
 			log.Printf("repair: %v", err)
 			os.Exit(1)
 		}
+		// The running service still holds the event it last published.
+		// Administrators may tell it to read the block again.
+		if err := serviceSyncTrafficBlock(); err != nil {
+			log.Printf("repair: %v", err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 	svc := newGlitchService()
@@ -211,7 +217,7 @@ func (s *glitchService) Run() error {
 func maintainTrafficBlock(ctx context.Context) {
 	delay := time.Second
 	for {
-		if err := syncTrafficBlock(); err == nil {
+		if err := performTrafficBlockSync(); err == nil {
 			return
 		}
 		timer := time.NewTimer(delay)
@@ -889,6 +895,11 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		return pipeResponse{OK: true}
 	case "replay_traffic_block":
 		ctl.replayTrafficBlock()
+		return pipeResponse{OK: true}
+	case "sync_traffic_block":
+		if err := performTrafficBlockSync(); err != nil {
+			return pipeResponse{OK: false, Error: logfmt.Scrub(err.Error())}
+		}
 		return pipeResponse{OK: true}
 	case "set_traffic_block":
 		var payload struct {

@@ -274,6 +274,11 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 	trafficBlock.spec = spec
 }
 
+// performTrafficBlockSync is what the service runs at start and when repair
+// asks it to read the block again. A test replaces it; the replacement must
+// not open the filtering engine.
+var performTrafficBlockSync = syncTrafficBlock
+
 // syncTrafficBlock reads a block a previous process left and reinstalls it,
 // so a stale tunnel LUID does not survive a reboot. A failure to open the
 // engine sets nothing that would stop a later attempt.

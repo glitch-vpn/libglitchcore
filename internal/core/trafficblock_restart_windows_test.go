@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -100,5 +101,20 @@ func TestTurnOnWithoutASIDKeepsABlockThatIsAlreadyInstalled(t *testing.T) {
 	trafficBlock.mu.Unlock()
 	if !leftOn {
 		t.Fatal("a block that is installed was marked off")
+	}
+}
+
+func TestRepairIgnoresAServiceThatIsNotRunning(t *testing.T) {
+	if err := trafficBlockRepairNotify(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := trafficBlockRepairNotify(fmt.Errorf("dial command pipe: %w", errServiceNotRunning)); err != nil {
+		t.Fatal(err)
+	}
+	if err := trafficBlockRepairNotify(fmt.Errorf("dial command pipe: %w", errServicePipesNotPublished)); err != nil {
+		t.Fatal(err)
+	}
+	if err := trafficBlockRepairNotify(errors.New("the service did not re-sync")); err == nil {
+		t.Fatal("a failed re-sync was success")
 	}
 }
