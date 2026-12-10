@@ -50,7 +50,17 @@ func parkedRoutes(sink, lanDirect bool, servers []netip.Addr) []netip.Prefix {
 		bypass(&public)
 	}
 	set, _ := public.IPSet()
-	routes := set.Prefixes()
+	var routes []netip.Prefix
+	for _, prefix := range set.Prefixes() {
+		if prefix.Bits() == 1 {
+			// Use the same split in both adapters so a LAN /1 loses on prefix length.
+			first := netip.PrefixFrom(prefix.Addr(), 2)
+			last := netip.PrefixFrom(netipx.RangeOfPrefix(prefix).To(), 2).Masked()
+			routes = append(routes, first, last)
+		} else {
+			routes = append(routes, prefix)
+		}
+	}
 	if sink {
 		return routes
 	}

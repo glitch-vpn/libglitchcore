@@ -11,13 +11,17 @@ import (
 type windowsTrafficBlockAdapter struct{}
 
 func (windowsTrafficBlockAdapter) openSink(routes []netip.Prefix) (trafficBlockSink, error) {
-	return tun.OpenSink(tun.SinkOptions{
+	return tun.OpenSink(trafficBlockSinkOptions(routes))
+}
+
+func trafficBlockSinkOptions(routes []netip.Prefix) tun.SinkOptions {
+	return tun.SinkOptions{
 		Name:         trafficBlockSinkName,
 		TunnelType:   trafficBlockSinkName,
 		Inet4Address: netip.MustParsePrefix("192.0.0.8/32"),
 		Routes:       routes,
-		Metric:       5000,
-	})
+		Metric:       1, // The auto-routed tunnel uses 0.
+	}
 }
 
 func (windowsTrafficBlockAdapter) openPermit() (func(), error) {
