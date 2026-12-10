@@ -21,13 +21,10 @@ import (
 	"net/netip"
 	"runtime"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
@@ -192,11 +189,6 @@ func trafficBlockSpec(sid string, local bool) outsideTunnelSpec {
 			spec.HotspotLUID = luid
 		}
 	}
-	if own, err := readOwnVirtual(); err != nil {
-		logfmt.Errorf("[traffic] %v", err)
-	} else {
-		spec.Own = own
-	}
 	return spec
 }
 
@@ -287,199 +279,6 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 	}
 	trafficBlock.spec = spec
 	trafficBlock.record = rec
-}
-
-// refreshTrafficBlockOwnVirtual rewrites the permits for the PC's Hyper-V
-// virtual adapters when they appear or disappear. A listing that fails leaves
-// the last set.
-func refreshTrafficBlockOwnVirtual() {
-	trafficBlockMu.Lock()
-	defer trafficBlockMu.Unlock()
-	if !trafficBlock.on {
-		return
-	}
-	own, err := readOwnVirtual()
-	if err != nil {
-		logfmt.Errorf("[traffic] %v", err)
-		return
-	}
-	if sameOwn(trafficBlock.spec.Own, own) {
-		return
-	}
-	gone, err := trafficBlockGone()
-	if err != nil {
-		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
-		return
-	}
-	if gone {
-		forgetTrafficBlockWaitLocked()
-		trafficBlock.on = false
-		trafficBlock.local = false
-		trafficBlock.spec = outsideTunnelSpec{}
-		publishTrafficBlockLocked(false, false, nil, false)
-		return
-	}
-	spec := trafficBlock.spec
-	spec.Own = own
-	rec := preservedTrafficBlockRecord(spec.LocalNetworks)
-	if err := installTrafficBlock(spec, rec); err != nil {
-		logfmt.Errorf("[traffic] %v", err)
-		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
-		return
-	}
-	trafficBlock.spec = spec
-	trafficBlock.record = rec
-}
-
-// trafficBlockAdapters is the note from NotifyIpInterfaceChange. The callback
-// only sends on it: that thread must not list adapters or call into WFP.
-var (
-	trafficBlockAdaptersMu sync.Mutex
-	trafficBlockAdapters   chan struct{}
-)
-
-func trafficBlockAdapterChanged(uintptr, uintptr, uintptr) uintptr {
-	trafficBlockAdaptersMu.Lock()
-	note := trafficBlockAdapters
-	trafficBlockAdaptersMu.Unlock()
-	if note == nil {
-		return 0
-	}
-	select {
-	case note <- struct{}{}:
-	default:
-	}
-	return 0
-}
-
-// watchTrafficBlockAdapters refreshes the virtual-adapter permits when an IP
-// interface or one of its addresses appears or disappears. The service starts
-// it once.
-func watchTrafficBlockAdapters(quit <-chan struct{}, done chan<- struct{}) {
-	defer close(done)
-	changed := make(chan struct{}, 1)
-	trafficBlockAdaptersMu.Lock()
-	trafficBlockAdapters = changed
-	trafficBlockAdaptersMu.Unlock()
-	defer func() {
-		trafficBlockAdaptersMu.Lock()
-		if trafficBlockAdapters == changed {
-			trafficBlockAdapters = nil
-		}
-		trafficBlockAdaptersMu.Unlock()
-	}()
-	callback := windows.NewCallback(trafficBlockAdapterChanged)
-	defer runtime.KeepAlive(callback)
-	var handles []windows.Handle
-	defer func() {
-		for _, handle := range handles {
-			windows.CancelMibChangeNotify2(handle)
-		}
-	}()
-	var iface, addr windows.Handle
-	if err := windows.NotifyIpInterfaceChange(windows.AF_UNSPEC, callback, nil, false, &iface); err != nil {
-		logfmt.Errorf("[traffic] watch adapters: %v", err)
-	} else {
-		handles = append(handles, iface)
-	}
-	if err := windows.NotifyUnicastIpAddressChange(windows.AF_UNSPEC, callback, nil, false, &addr); err != nil {
-		logfmt.Errorf("[traffic] watch addresses: %v", err)
-	} else {
-		handles = append(handles, addr)
-	}
-	if len(handles) == 0 {
-		return
-	}
-	for {
-		select {
-		case <-quit:
-			return
-		case <-changed:
-		}
-		select {
-		case <-quit:
-			return
-		default:
-		}
-		refreshTrafficBlockOwnVirtual()
-	}
-}
-
-func readOwnVirtual() ([]ownVirtual, error) {
-	guids, err := ownVirtualAdapterGUIDs()
-	if err != nil {
-		return nil, err
-	}
-	adapters, err := allAdapters()
-	if err != nil {
-		return nil, fmt.Errorf("list adapters: %w", err)
-	}
-	var own []ownVirtual
-	for _, adapter := range adapters {
-		if adapter.IfIndex == 0 || adapter.LUID == 0 || !guids[strings.ToUpper(adapter.AdapterName())] {
-			continue
-		}
-		own = append(own, ownVirtual{LUID: uint64(adapter.LUID), Prefixes: onLinkPrefixes(adapter)})
-	}
-	return normalizeOwn(own), nil
-}
-
-func onLinkPrefixes(adapter *winipcfg.IPAdapterAddresses) []string {
-	var prefixes []string
-	for addr := adapter.FirstUnicastAddress; addr != nil; addr = addr.Next {
-		ip, ok := netip.AddrFromSlice(addr.Address.IP())
-		if !ok {
-			continue
-		}
-		bits := int(addr.OnLinkPrefixLength)
-		if bits <= 0 {
-			continue
-		}
-		prefix, err := ip.Unmap().Prefix(bits)
-		if err != nil {
-			continue
-		}
-		prefixes = append(prefixes, prefix.Masked().String())
-	}
-	return prefixes
-}
-
-func ownVirtualAdapterGUIDs() (map[string]bool, error) {
-	class, err := registry.OpenKey(registry.LOCAL_MACHINE, networkClassKeyPath, registry.ENUMERATE_SUB_KEYS)
-	if err != nil {
-		return nil, fmt.Errorf("read the virtual adapters' drivers: %w", err)
-	}
-	defer class.Close()
-	names, err := class.ReadSubKeyNames(-1)
-	if err != nil {
-		return nil, fmt.Errorf("read the virtual adapters' drivers: %w", err)
-	}
-	guids := map[string]bool{}
-	for _, name := range names {
-		adapter, err := registry.OpenKey(class, name, registry.QUERY_VALUE)
-		if err != nil {
-			continue
-		}
-		componentID, _, componentErr := adapter.GetStringValue("ComponentId")
-		matchingID, _, matchingErr := adapter.GetStringValue("MatchingDeviceId")
-		instance, _, instanceErr := adapter.GetStringValue("NetCfgInstanceId")
-		adapter.Close()
-		if instanceErr != nil {
-			continue
-		}
-		component, matching := "", ""
-		if componentErr == nil {
-			component = componentID
-		}
-		if matchingErr == nil {
-			matching = matchingID
-		}
-		if ownVirtualAdapter(component, matching) {
-			guids[strings.ToUpper(instance)] = true
-		}
-	}
-	return guids, nil
 }
 
 // performTrafficBlockSync is what the service runs at start and when repair

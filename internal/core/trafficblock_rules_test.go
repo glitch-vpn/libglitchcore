@@ -91,7 +91,7 @@ func TestTrafficBlockFiltersOmitWhatTheSpecDoesNotAsk(t *testing.T) {
 	for _, filter := range filters {
 		switch filter.Name {
 		case "permit service", "permit lan", "permit hotspot dhcp", "permit hotspot dns", "permit tunnel",
-			"permit own virtual", "permit forward tunnel", "permit forward from tunnel", "permit forward lan", "permit forward hotspot":
+			"permit forward tunnel", "permit forward lan", "permit forward hotspot":
 			t.Errorf("unexpected %s", filter.Name)
 		}
 		for _, condition := range filter.Conditions {
@@ -106,7 +106,7 @@ func TestTrafficBlockFiltersOmitWhatTheSpecDoesNotAsk(t *testing.T) {
 }
 
 func TestTrafficBlockBootSetHasNoServiceTunnelOrHotspot(t *testing.T) {
-	spec := outsideTunnelSpec{ServiceSID: "S-1-5-80-9", TunLUID: 7, LocalNetworks: true, HotspotLUID: 8, Own: []ownVirtual{{LUID: 9, Prefixes: []string{"172.28.0.0/20"}}}}
+	spec := outsideTunnelSpec{ServiceSID: "S-1-5-80-9", TunLUID: 7, LocalNetworks: true, HotspotLUID: 8}
 	filters := outsideTunnelBootFilters(spec)
 	if len(filters) == 0 || len(filters) > outsideTunnelFilterCap {
 		t.Fatalf("boot filter count = %d", len(filters))
@@ -114,12 +114,12 @@ func TestTrafficBlockBootSetHasNoServiceTunnelOrHotspot(t *testing.T) {
 	for _, filter := range filters {
 		switch filter.Name {
 		case "permit service", "permit tunnel", "permit hotspot dhcp", "permit hotspot dns",
-			"permit forward tunnel", "permit forward from tunnel", "permit forward hotspot":
+			"permit forward tunnel", "permit forward hotspot":
 			t.Errorf("boot set has %s", filter.Name)
 		}
 	}
-	if !hasLayer(filters, "permit own virtual", outsideTunnelConnect4) || !hasLayer(filters, "block all", outsideTunnelForward4) || !hasLayer(filters, "block all", outsideTunnelForward6) {
-		t.Fatal("boot set dropped the virtual-adapter permit or a forward block")
+	if hasLayer(filters, "permit own virtual", outsideTunnelConnect4) || !hasLayer(filters, "block all", outsideTunnelForward4) || !hasLayer(filters, "block all", outsideTunnelForward6) {
+		t.Fatal("boot set kept a virtual-adapter permit or dropped a forward block")
 	}
 	if !hasLayer(filters, "permit forward lan", outsideTunnelForward4) {
 		t.Fatal("boot set dropped forwarded LAN while local networks are on")
@@ -185,9 +185,9 @@ func TestTrafficBlockDecidesTheFlowsThePlanNames(t *testing.T) {
 
 func TestFailedReinstallKeepsTheLANChoiceAndTheServicePermit(t *testing.T) {
 	const sid = "S-1-5-80-1-2-3-4-5"
-	remembered := outsideTunnelSpec{TunLUID: 42, HotspotLUID: 7, Own: []ownVirtual{{LUID: 9, Prefixes: []string{"172.28.0.0/20"}}}}
+	remembered := outsideTunnelSpec{TunLUID: 42, HotspotLUID: 7}
 	kept := keptTrafficBlockSpec(remembered, true)
-	if kept.TunLUID != 42 || kept.HotspotLUID != 7 || !kept.LocalNetworks || kept.ServiceSID != "" || !sameOwn(kept.Own, remembered.Own) {
+	if kept.TunLUID != 42 || kept.HotspotLUID != 7 || !kept.LocalNetworks || kept.ServiceSID != "" {
 		t.Fatalf("kept = %+v", kept)
 	}
 	filters := outsideTunnelFilters(liveServiceSpec(kept, sid))
@@ -252,23 +252,9 @@ func TestEngineStartIgnoresTheRetiredBlockKey(t *testing.T) {
 	}
 }
 
-func TestOwnVirtualAdapterIsTheHyperVEthernetDriver(t *testing.T) {
-	if !ownVirtualAdapter("vms_mp", "") || !ownVirtualAdapter("", "VMS_MP") {
-		t.Fatal("the Hyper-V virtual Ethernet adapter was not recognised")
-	}
-	for _, id := range []string{"", "netvsc", `VMBUS\{F8615163-DF3E-46c5-913F-F2D2F965ED0E}`, "vms_vsmp", "vwifimp", "wintun", "vms_mp_extra", "Hyper-V Virtual Ethernet Adapter", "vEthernet (WSL)", "vEthernet (Default Switch)"} {
-		if ownVirtualAdapter(id, id) {
-			t.Errorf("%q counted as the PC's own virtual adapter", id)
-		}
-	}
-}
-
-func TestForwardedFlowsAndOwnVirtualAdapters(t *testing.T) {
-	const tun, phys, hot, wsl, docker = uint64(0x1111), uint64(0x2222), uint64(0x3333), uint64(0x4444), uint64(0x5555)
-	full := outsideTunnelSpec{ServiceSID: "S-1-5-80-1", TunLUID: tun, LocalNetworks: true, HotspotLUID: hot, Own: []ownVirtual{
-		{LUID: wsl, Prefixes: []string{"172.28.0.0/20"}},
-		{LUID: docker, Prefixes: []string{"172.17.0.0/16"}},
-	}}
+func TestForwardedFlows(t *testing.T) {
+	const tun, phys, hot, wsl = uint64(0x1111), uint64(0x2222), uint64(0x3333), uint64(0x4444)
+	full := outsideTunnelSpec{ServiceSID: "S-1-5-80-1", TunLUID: tun, LocalNetworks: true, HotspotLUID: hot}
 	lanOff := full
 	lanOff.LocalNetworks = false
 	noHot := lanOff
@@ -302,8 +288,8 @@ func TestForwardedFlowsAndOwnVirtualAdapters(t *testing.T) {
 		{full, blockFlow{name: "wsl to the lan", layer: outsideTunnelForward4, iface: wsl, egress: phys, remote: "192.168.1.10", want: true}},
 		{lanOff, blockFlow{name: "wsl to the lan, local networks off", layer: outsideTunnelForward4, iface: wsl, egress: phys, remote: "192.168.1.10", want: false}},
 		{full, blockFlow{name: "wsl to cgnat", layer: outsideTunnelForward4, iface: wsl, egress: phys, remote: "100.64.1.1", want: false}},
-		{lanOff, blockFlow{name: "reply from the tunnel to wsl", layer: outsideTunnelForward4, iface: tun, egress: wsl, remote: "172.28.0.2", want: true}},
-		{lanOff, blockFlow{name: "reply from the tunnel to docker", layer: outsideTunnelForward4, iface: tun, egress: docker, remote: "172.17.0.2", want: true}},
+		{full, blockFlow{name: "reply from the tunnel to wsl", layer: outsideTunnelForward4, iface: tun, egress: wsl, remote: "172.28.0.2", want: true}},
+		{lanOff, blockFlow{name: "reply from the tunnel to wsl, local networks off", layer: outsideTunnelForward4, iface: tun, egress: wsl, remote: "172.28.0.2", want: false}},
 		{lanOff, blockFlow{name: "reply from the physical nic to wsl", layer: outsideTunnelForward4, iface: phys, egress: wsl, remote: "172.28.0.2", want: false}},
 		{full, blockFlow{name: "tunnel arrival forwarded out the physical nic", layer: outsideTunnelForward4, iface: tun, egress: phys, remote: "1.1.1.1", want: false}},
 		{lanOff, blockFlow{name: "hotspot guest to the internet", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: true}},
@@ -313,9 +299,10 @@ func TestForwardedFlowsAndOwnVirtualAdapters(t *testing.T) {
 		{full, blockFlow{name: "forwarded ipv6 to the lan", layer: outsideTunnelForward6, iface: wsl, egress: phys, remote: "fe80::1", want: true}},
 		{lanOff, blockFlow{name: "forwarded ipv6 to the internet", layer: outsideTunnelForward6, iface: wsl, egress: phys, remote: "2001:db8::1", want: false}},
 		{full, blockFlow{name: "neither tunnel nor lan nor hotspot", layer: outsideTunnelForward4, iface: phys, egress: phys, remote: "9.9.9.9", want: false}},
-		{lanOff, blockFlow{name: "pc to wsl", layer: outsideTunnelConnect4, iface: wsl, remote: "172.28.0.2", proto: "tcp", rport: 22, want: true}},
-		{lanOff, blockFlow{name: "wsl to a pc service", layer: outsideTunnelAccept4, iface: wsl, remote: "172.28.0.1", proto: "tcp", lport: 22, rport: 40000, want: true}},
-		{lanOff, blockFlow{name: "pc to the internet on the virtual adapter", layer: outsideTunnelConnect4, iface: wsl, remote: "1.1.1.1", proto: "tcp", rport: 443, want: false}},
+		{full, blockFlow{name: "pc to wsl", layer: outsideTunnelConnect4, iface: wsl, remote: "172.28.0.2", proto: "tcp", rport: 22, want: true}},
+		{lanOff, blockFlow{name: "pc to wsl, local networks off", layer: outsideTunnelConnect4, iface: wsl, remote: "172.28.0.2", proto: "tcp", rport: 22, want: false}},
+		{full, blockFlow{name: "wsl to a pc service", layer: outsideTunnelAccept4, iface: wsl, remote: "172.28.0.1", proto: "tcp", lport: 22, rport: 40000, want: true}},
+		{lanOff, blockFlow{name: "pc to the internet on a private adapter", layer: outsideTunnelConnect4, iface: wsl, remote: "1.1.1.1", proto: "tcp", rport: 443, want: false}},
 		{lanOff, blockFlow{name: "pc to wsl on the physical adapter", layer: outsideTunnelConnect4, iface: phys, remote: "172.28.0.2", proto: "tcp", rport: 22, want: false}},
 		{lanOff, blockFlow{name: "pc to the lan with local networks off", layer: outsideTunnelConnect4, iface: phys, remote: "192.168.1.10", proto: "tcp", rport: 445, want: false}},
 	}
@@ -330,11 +317,10 @@ func TestForwardedFlowsAndOwnVirtualAdapters(t *testing.T) {
 	if permit, by := blockDecide(boot, guest); permit {
 		t.Fatalf("boot set permitted a hotspot guest by %s", by)
 	}
-	open := lanOff
-	open.Own = []ownVirtual{{LUID: wsl, Prefixes: []string{"0.0.0.0/0"}}}
-	internet := blockFlow{layer: outsideTunnelConnect4, iface: wsl, remote: "1.1.1.1", proto: "tcp", rport: 443}
-	if permit, by := blockDecide(outsideTunnelFilters(open), internet); permit {
-		t.Fatalf("a zero prefix permitted the internet by %s", by)
+	for _, filter := range outsideTunnelFilters(full) {
+		if filter.Name == "permit own virtual" {
+			t.Fatal("a virtual-adapter permit was installed")
+		}
 	}
 }
 
