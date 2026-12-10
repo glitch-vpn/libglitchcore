@@ -1039,10 +1039,15 @@ func replayTrafficBlockFromObservation() bool {
 				return true
 			}
 		} else if rec.NotKept && !trafficBlock.record.NotKept {
+			on, local, err := observe()
+			if err != nil {
+				publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
+				return true
+			}
 			if change, ok := deliverTrafficBlockNotKept(trafficBlockView{
 				Known:  true,
-				On:     rec.Choice && !rec.Tombstone,
-				Local:  rec.Local,
+				On:     on,
+				Local:  local,
 				Record: rec,
 			}); ok {
 				_ = performTrafficBlockChangeLocked(change)

@@ -149,6 +149,49 @@ func TestSyncTrafficBlockClearsWhatRepairLeftCached(t *testing.T) {
 	}
 }
 
+func TestNotKeptReplayReadsTheFilters(t *testing.T) {
+	Initialize()
+	ctl := globalController.Load()
+	prev, _ := ctl.trafficBlockJSON.Load().(string)
+	previousObserve := trafficBlockObserved
+	previousStored := trafficBlockStored
+	trafficBlockMu.Lock()
+	held := trafficBlock
+	trafficBlockMu.Unlock()
+	t.Cleanup(func() {
+		trafficBlockObserved = previousObserve
+		trafficBlockStored = previousStored
+		ctl.trafficBlockJSON.Store(prev)
+		trafficBlockMu.Lock()
+		trafficBlock = held
+		trafficBlockMu.Unlock()
+	})
+	trafficBlockMu.Lock()
+	trafficBlock = trafficBlockHold{}
+	trafficBlockMu.Unlock()
+	trafficBlockObserved = func() (bool, bool, error) { return false, true, nil }
+	trafficBlockStored = func() (trafficBlockRecord, error) {
+		return trafficBlockRecord{Present: true, Choice: true, Local: false, NotKept: true}, nil
+	}
+	var got string
+	setStatusSink(func(code int32, message string) {
+		if code == TrafficBlockEvent {
+			got = message
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	trafficBlockMu.Lock()
+	replayTrafficBlockFromObservation()
+	trafficBlockMu.Unlock()
+	var event trafficBlockEvent
+	if err := json.Unmarshal([]byte(got), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.On || !event.LocalNetworks || !event.NotKept || event.Error != "" {
+		t.Fatalf("replay = %+v", event)
+	}
+}
+
 func TestReplayReadsTheBlockThatIsInstalled(t *testing.T) {
 	Initialize()
 	ctl := globalController.Load()
