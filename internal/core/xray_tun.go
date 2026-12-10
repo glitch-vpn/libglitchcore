@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/netip"
 	"runtime"
 	"time"
@@ -104,57 +103,14 @@ func xrayTunOptions(goos string, p xrayTunParams, servers []netip.Addr) (tun.Opt
 	// the query, in place of the TUN's own next address.
 	options.DNSMode = tun.DNSModeHijack
 	options.DNSServers = parseDNSListToAddrs(p.dnsServer)
-	for _, server := range servers {
-		options.Inet4RouteExcludeAddress = append(options.Inet4RouteExcludeAddress, netip.PrefixFrom(server, 32))
-	}
-	if p.routing.LocalNetworks {
-		for _, cidr := range routing.LocalNetworkTunBypass {
-			options.Inet4RouteExcludeAddress = append(options.Inet4RouteExcludeAddress, netip.MustParsePrefix(cidr))
+	for _, prefix := range parkedRoutes(false, p.routing.LocalNetworks, servers) {
+		if prefix.Addr().Is4() {
+			options.Inet4RouteAddress = append(options.Inet4RouteAddress, prefix)
+		} else if !p.routing.DisableIPv6 {
+			options.Inet6RouteAddress = append(options.Inet6RouteAddress, prefix)
 		}
 	}
 	return options, nil
-}
-
-// serverAddresses resolves the proxy servers to IPv4 through the system
-// resolver, which runs before the TUN's routes exist and so does not depend
-// on them. A server that does not resolve stays out; the connection to it
-// would then loop into the TUN, which the log line says.
-func serverAddresses(hosts []string, lookup func(ctx context.Context, host string) ([]net.IP, error)) []netip.Addr {
-	var out []netip.Addr
-	seen := map[netip.Addr]bool{}
-	for _, host := range hosts {
-		if host == "" {
-			continue
-		}
-		var found []netip.Addr
-		if ip, err := netip.ParseAddr(host); err == nil {
-			found = append(found, ip)
-		} else {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			ips, err := lookup(ctx, host)
-			cancel()
-			if err != nil || len(ips) == 0 {
-				log.Printf("[tun] server %q did not resolve: %v", host, err)
-				continue
-			}
-			for _, ip := range ips {
-				if addr, ok := netip.AddrFromSlice(ip); ok {
-					found = append(found, addr.Unmap())
-				}
-			}
-		}
-		for _, addr := range found {
-			if addr.Is4() && !seen[addr] {
-				seen[addr] = true
-				out = append(out, addr)
-			}
-		}
-	}
-	return out
-}
-
-func lookupIPv4(ctx context.Context, host string) ([]net.IP, error) {
-	return net.DefaultResolver.LookupIP(ctx, "ip4", host)
 }
 
 // startXrayTunLayer opens the platform TUN through sing-tun and runs the

@@ -50,6 +50,7 @@ const (
 
 // TunInbound: Android adopts a VpnService fd; desktop creates the adapter.
 type TunInbound struct {
+	RouteAddress   []netip.Prefix
 	FileDescriptor int    // > 0 -> adopt this fd (Android VpnService)
 	Device         string // desktop adapter name (e.g. "GlitchVPN")
 	MTU            int
@@ -876,7 +877,8 @@ func applyTun(raw *config.RawConfig, t *TunInbound, prof routing.Profile, target
 		raw.Tun.AutoRoute = true
 		raw.Tun.AutoDetectInterface = true
 		raw.Tun.StrictRoute = t.StrictRoute
-		if prof.LocalNetworks {
+		raw.Tun.RouteAddress = t.RouteAddress
+		if len(t.RouteAddress) == 0 && prof.LocalNetworks {
 			// Left off the TUN's routes, local networks take the physical
 			// adapter's default.
 			for _, cidr := range routing.LocalNetworkTunBypass {

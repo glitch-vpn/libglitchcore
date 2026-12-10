@@ -4,6 +4,7 @@ package core
 
 import (
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
@@ -64,11 +65,18 @@ func TestMihomoTunInbound_BuildsANativeTunThatKeepsServersOff(t *testing.T) {
 	t.Setenv("GLITCH_TUN2SOCKS_UDP_TIMEOUT_SEC", "45")
 	dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{dnsconfig.DefaultResolver}}
 	mihomoTestHome(t)
-	cfg, err := mihomoconfig.BuildConfig([]string{tunInboundTestLink}, mihomoconfig.Inbound{Tun: mihomoTunInbound(dns, -1)}, mihomoconfig.Options{}, routing.Profile{})
+	inbound := mihomoTunInbound(dns, -1)
+	if (len(inbound.RouteAddress) > 0) != (runtime.GOOS == "windows") {
+		t.Fatalf("%s: explicit route list %v", runtime.GOOS, inbound.RouteAddress)
+	}
+	cfg, err := mihomoconfig.BuildConfig([]string{tunInboundTestLink}, mihomoconfig.Inbound{Tun: inbound}, mihomoconfig.Options{}, routing.Profile{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tun := cfg.General.Tun
+	if !slices.Equal(tun.RouteAddress, inbound.RouteAddress) || len(tun.RouteExcludeAddress) != 0 {
+		t.Fatalf("route list %v, exclusions %v, want %v", tun.RouteAddress, tun.RouteExcludeAddress, inbound.RouteAddress)
+	}
 	if !tun.Enable || tun.Device != desktopAdapterName {
 		t.Errorf("tun enabled %v on %q, want the desktop adapter", tun.Enable, tun.Device)
 	}

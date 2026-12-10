@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -700,6 +701,10 @@ func TestXrayTunOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T)
 	ranges, err := options.BuildAutoRouteRanges(false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(options.Inet4RouteExcludeAddress)+len(options.Inet6RouteExcludeAddress) != 0 ||
+		!slices.Equal(ranges, slices.Concat(options.Inet4RouteAddress, options.Inet6RouteAddress)) {
+		t.Fatal("explicit Windows routes were changed by sing-tun")
 	}
 	routed := func(addr string) bool {
 		for _, r := range ranges {

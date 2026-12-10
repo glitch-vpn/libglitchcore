@@ -330,6 +330,9 @@ func mihomoTunInbound(dns dnsconfig.Config, fd int) *mihomoconfig.TunInbound {
 	tin.MTU, tin.UDPTimeoutSec = currentTun2SocksConfig()
 	tin.ProcessFirst = true
 	tin.StrictRoute = runtime.GOOS == "windows"
+	if tin.StrictRoute {
+		tin.RouteAddress = parkedRoutes(false, false, nil)
+	}
 	return tin
 }
 
@@ -409,6 +412,18 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		stopMihomoLogBridge()
 		x.releaseDesktopAdapter()
 		return fmt.Errorf("[mihomo] config build: %w", err)
+	}
+	if inbound.Tun != nil && len(inbound.Tun.RouteAddress) > 0 {
+		var hosts []string
+		for _, proxy := range raw.Proxy {
+			if via, _ := proxy["dialer-proxy"].(string); via != "" {
+				continue
+			}
+			if host, ok := proxy["server"].(string); ok {
+				hosts = append(hosts, host)
+			}
+		}
+		raw.Tun.RouteAddress = parkedRoutes(false, prof.LocalNetworks, serverAddresses(hosts, lookupIPv4))
 	}
 	exitNames := mihomoconfig.ProxyNames(links)
 	parse := func() (*mihomoCfg.Config, error) {
