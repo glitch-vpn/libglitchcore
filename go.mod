@@ -11,11 +11,12 @@ require (
 	github.com/metacubex/gvisor v0.0.0-20260922041103-e2cbcd6e7400
 	github.com/metacubex/mihomo v1.19.34
 	github.com/metacubex/sing v0.5.9
-	github.com/metacubex/sing-tun v0.4.29
+	github.com/metacubex/sing-tun v0.4.30
 	github.com/miekg/dns v1.1.73
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	github.com/xtls/xray-core v1.260327.1-0.20261130155309-919d0ae8eb54
 	go.uber.org/zap v1.28.0
+	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
@@ -28,7 +29,7 @@ require (
 
 replace github.com/xjasonlyu/tun2socks/v2 => github.com/glitch-vpn/tun2socks/v2 v2.7.6
 
-replace github.com/metacubex/sing-tun => github.com/glitch-vpn/sing-tun v0.4.29-glitch.1
+replace github.com/metacubex/sing-tun => github.com/glitch-vpn/sing-tun v0.4.30-0.20261210181931-3c927b25f944
 
 // golang.zx2c4.com/wintun is linked by xray-core's TUN, WireGuard and masque packages;
 // the stub keeps the binding out of the main variant.
@@ -185,7 +186,6 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
-	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261020153306-9f2b28d4331a // indirect
 	golang.org/x/exp v0.0.0-20260611194520-c48552f49976 // indirect
 	golang.org/x/sync v0.25.0 // indirect

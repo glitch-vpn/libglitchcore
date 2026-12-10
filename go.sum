@@ -67,8 +67,8 @@ github.com/ghodss/yaml v1.0.1-0.20220118164431-d8423dcdf344 h1:Arcl6UOIS/kgO2nW3
 github.com/ghodss/yaml v1.0.1-0.20220118164431-d8423dcdf344/go.mod h1:GIjDIg/heH5DOkXY3YJ/wNhfHsQHoXGjl8G8amsYQ1I=
 github.com/github/fakeca v0.1.0 h1:Km/MVOFvclqxPM9dZBC4+QE564nU4gz4iZ0D9pMw28I=
 github.com/github/fakeca v0.1.0/go.mod h1:+bormgoGMMuamOscx7N91aOuUST7wdaJ2rNjeohylyo=
-github.com/glitch-vpn/sing-tun v0.4.29-glitch.1 h1:uUXFxhp06gjUJfNiVebojjGtJDvRLtZv09iJmeEnuRs=
-github.com/glitch-vpn/sing-tun v0.4.29-glitch.1/go.mod h1:eCWMOzQLc804EJBORaOxUOHzqTjb8qbCnO2tbsQF1vA=
+github.com/glitch-vpn/sing-tun v0.4.30-0.20261210181931-3c927b25f944 h1:UyDN/uBHj5iz9++DlvGnAtMCk2tsFkhLE7SAhjxHYiU=
+github.com/glitch-vpn/sing-tun v0.4.30-0.20261210181931-3c927b25f944/go.mod h1:eCWMOzQLc804EJBORaOxUOHzqTjb8qbCnO2tbsQF1vA=
 github.com/glitch-vpn/tun2socks/v2 v2.7.6 h1:35MSD2IUseYmOUUs4t9j6WDvkcCFr1qwf4GccyIqKVA=
 github.com/glitch-vpn/tun2socks/v2 v2.7.6/go.mod h1:XHgJ3wbs63mZxGbJawt6jjNX65aPDl+Qhn2ePPEE4KI=
 github.com/go-chi/chi/v5 v5.3.0 h1:halUjDxhshgXHMrao5bB8eNBXo/rnzwr8m5m36glehM=
