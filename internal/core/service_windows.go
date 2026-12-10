@@ -260,6 +260,13 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			s.hub.Publish(string(b))
 		}
 	})
+	adapterQuit := make(chan struct{})
+	adapterDone := make(chan struct{})
+	go watchTrafficBlockAdapters(adapterQuit, adapterDone)
+	defer func() {
+		close(adapterQuit)
+		<-adapterDone
+	}()
 	go maintainTrafficBlock(ctx)
 
 	// A service without a folder of its own answers every start with a

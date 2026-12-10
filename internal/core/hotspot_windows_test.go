@@ -15,8 +15,12 @@ import (
 func TestWFPKeysMatchTheHeaders(t *testing.T) {
 	for name, got := range map[string][2]string{
 		"FWPM_LAYER_INBOUND_MAC_FRAME_ETHERNET": {layerInboundMACFrameEthernet.String(), "{EFFB7EDB-0055-4F9A-A231-4FF8131AD191}"},
+		"FWPM_LAYER_IPFORWARD_V4":               {layerIPForwardV4.String(), "{A82ACC24-4EE1-4EE1-B465-FD1D25CB10A4}"},
+		"FWPM_LAYER_IPFORWARD_V6":               {layerIPForwardV6.String(), "{7B964818-19C7-493A-B71F-832C3684D28C}"},
 		"FWPM_CONDITION_INTERFACE_INDEX":        {conditionInterfaceIndex.String(), "{667FD755-D695-434A-8AF5-D3835A1259BC}"},
 		"FWPM_CONDITION_MAC_REMOTE_ADDRESS":     {conditionMACRemoteAddress.String(), "{408F2ED4-3A70-4B4D-92A6-415AC20E2F12}"},
+		"FWPM_CONDITION_IP_FORWARD_INTERFACE":   {conditionIPForwardInterface.String(), "{1076B8A5-6323-4C5E-9810-E8D3FC9E6136}"},
+		"FWPM_CONDITION_IP_DESTINATION_ADDRESS": {conditionIPDestinationAddress.String(), "{2D79133B-B390-45C6-8699-ACACEAAFED33}"},
 	} {
 		if got[0] != got[1] {
 			t.Errorf("%s = %s, fwpmu.h says %s", name, got[0], got[1])
