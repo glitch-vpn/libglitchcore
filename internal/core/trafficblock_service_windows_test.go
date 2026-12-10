@@ -20,7 +20,7 @@ func TestBlockAllWeightIsTheLowByte(t *testing.T) {
 	if !filterWeightIsBlockAll(fwpUint8Type, 0) || !filterWeightIsBlockAll(fwpUint8Type, 0x0100000000000000) {
 		t.Fatal("a zero low byte was not a block-all weight")
 	}
-	if filterWeightIsBlockAll(fwpUint8Type, 1) || filterWeightIsBlockAll(fwpUint8Type, 0x100) {
+	if filterWeightIsBlockAll(fwpUint8Type, 1) || filterWeightIsBlockAll(fwpUint8Type, 0x101) {
 		t.Fatal("a nonzero low byte counted as a block-all")
 	}
 	if filterWeightIsBlockAll(fwpUint64Type, 0) {
