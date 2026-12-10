@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -50,10 +51,12 @@ var (
 const trafficBlockSupported = true
 
 type trafficBlockHold struct {
-	known bool
-	on    bool
-	local bool
-	spec  outsideTunnelSpec
+	known    bool
+	on       bool
+	local    bool
+	spec     outsideTunnelSpec
+	record   trafficBlockRecord
+	deadline time.Time
 }
 
 var trafficBlock trafficBlockHold
@@ -62,57 +65,42 @@ var trafficBlock trafficBlockHold
 // replaces it; the replacement must not open the filtering engine.
 var commitTrafficBlock = commitTrafficBlockWFP
 
-func commitTrafficBlockWFP(on, local bool) error {
+func commitTrafficBlockWFP(req trafficBlockRequest) error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
 	// The SID is in the token only after a restart, and a service that is
-	// not automatic gets its persistent filters disabled by BFE. Refuse
-	// before opening the engine: a report of off must match filters that
-	// are not there, and a set already committed stays.
-	if on {
+	// not automatic gets its persistent filters disabled by BFE. Refuse a
+	// turn-on before opening the engine: a report of off must match filters
+	// that are not there, and a set already committed stays. A keep and a
+	// turn-off are not that check: a turn-off is the escape, and a keep
+	// confirms a block that is already installed.
+	if req.On && !req.Keep {
 		if err := refuseUnlessAutomatic(); err != nil {
 			if errors.Is(err, errTrafficBlockNotAutomatic) {
-				publishTrafficBlockRefusal(local, err)
+				publishTrafficBlockRefusal(req.LocalNetworks, err)
 			} else {
 				publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 			}
 			return err
 		}
 		if _, err := currentServiceSID(); errors.Is(err, errTrafficBlockNeedsRestart) {
-			publishTrafficBlockRefusal(local, err)
+			publishTrafficBlockRefusal(req.LocalNetworks, err)
 			return err
 		} else if err != nil {
 			publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 			return err
 		}
-	}
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		err := errors.New("the traffic block needs an elevated service")
-		publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
-		return err
-	}
-	if !on {
-		if err := deleteTrafficBlock(); err != nil {
+		if !windows.GetCurrentProcessToken().IsElevated() {
+			err := errors.New("the traffic block needs an elevated service")
 			publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 			return err
 		}
-		trafficBlock.on = false
-		trafficBlock.local = false
-		trafficBlock.spec = outsideTunnelSpec{}
-		trafficBlock.known = true
-		publishTrafficBlockLocked(false, local, nil, true)
-		return nil
 	}
-	if err := applyTrafficBlockLocked(local); err != nil {
-		if errors.Is(err, errTrafficBlockNeedsRestart) || errors.Is(err, errTrafficBlockNotAutomatic) {
-			publishTrafficBlockRefusal(local, err)
-			return err
-		}
-		publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
+	change, err := changeTrafficBlock(currentTrafficBlockView(), req, time.Now())
+	if err != nil {
 		return err
 	}
-	publishTrafficBlockLocked(true, local, nil, true)
-	return nil
+	return performTrafficBlockChangeLocked(change)
 }
 
 // trafficBlockInstalled reads whether a previous process left the block.
@@ -177,18 +165,19 @@ func heldLocal() bool {
 // applyTrafficBlockLocked installs both sets for local. The caller holds
 // trafficBlockMu. A failure leaves whatever the last committed transaction
 // installed.
-func applyTrafficBlockLocked(local bool) error {
+func applyTrafficBlockLocked(local bool, rec trafficBlockRecord) error {
 	sid, err := currentServiceSID()
 	if err != nil {
 		return err
 	}
 	spec := trafficBlockSpec(sid, local)
-	if err := installTrafficBlock(spec); err != nil {
+	if err := installTrafficBlock(spec, rec); err != nil {
 		return err
 	}
 	trafficBlock.on = true
 	trafficBlock.local = local
 	trafficBlock.spec = spec
+	trafficBlock.record = rec
 	trafficBlock.known = true
 	return nil
 }
@@ -226,6 +215,7 @@ func noteTrafficBlockTunnel() error {
 		return err
 	}
 	if gone {
+		forgetTrafficBlockWaitLocked()
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
@@ -243,11 +233,13 @@ func noteTrafficBlockTunnel() error {
 	}
 	spec := trafficBlock.spec
 	spec.TunLUID = luid
-	if err := installTrafficBlock(spec); err != nil {
+	rec := preservedTrafficBlockRecord(spec.LocalNetworks)
+	if err := installTrafficBlock(spec, rec); err != nil {
 		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return err
 	}
 	trafficBlock.spec = spec
+	trafficBlock.record = rec
 	return nil
 }
 
@@ -278,6 +270,7 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 		return
 	}
 	if gone {
+		forgetTrafficBlockWaitLocked()
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
@@ -286,12 +279,14 @@ func refreshTrafficBlockHotspot(sharingOn bool) {
 	}
 	spec := trafficBlock.spec
 	spec.HotspotLUID = luid
-	if err := installTrafficBlock(spec); err != nil {
+	rec := preservedTrafficBlockRecord(spec.LocalNetworks)
+	if err := installTrafficBlock(spec, rec); err != nil {
 		logfmt.Errorf("[traffic] %v", err)
 		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return
 	}
 	trafficBlock.spec = spec
+	trafficBlock.record = rec
 }
 
 // refreshTrafficBlockOwnVirtual rewrites the permits for the PC's Hyper-V
@@ -318,6 +313,7 @@ func refreshTrafficBlockOwnVirtual() {
 		return
 	}
 	if gone {
+		forgetTrafficBlockWaitLocked()
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
@@ -326,12 +322,14 @@ func refreshTrafficBlockOwnVirtual() {
 	}
 	spec := trafficBlock.spec
 	spec.Own = own
-	if err := installTrafficBlock(spec); err != nil {
+	rec := preservedTrafficBlockRecord(spec.LocalNetworks)
+	if err := installTrafficBlock(spec, rec); err != nil {
 		logfmt.Errorf("[traffic] %v", err)
 		publishTrafficBlockLocked(true, trafficBlock.local, err, false)
 		return
 	}
 	trafficBlock.spec = spec
+	trafficBlock.record = rec
 }
 
 // trafficBlockAdapters is the note from NotifyIpInterfaceChange. The callback
@@ -516,6 +514,10 @@ func syncTrafficBlock() error {
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	users := map[string]*userSD{}
+	preserve := false
+	reverted := false
+	var settled trafficBlockView
+	var settledEvent trafficBlockEvent
 	txErr := wfpTxn(engine, func() error {
 		var readErr error
 		snap, readErr = readTrafficBlockSnapshot(engine)
@@ -523,7 +525,37 @@ func syncTrafficBlock() error {
 			return readErr
 		}
 		readOK = true
-		if !snap.Stored {
+		// A wait this process armed is refreshed, not put back. A wait a
+		// previous process left is put back in this same transaction.
+		if snap.Record.Awaiting && trafficBlock.record.Awaiting && trafficBlock.deadline.After(time.Now()) {
+			preserve = true
+			if err := refuseUnlessAutomatic(); err != nil {
+				return err
+			}
+			sid, err := currentServiceSID()
+			if err != nil {
+				return err
+			}
+			installed = liveServiceSpec(trafficBlockSpec(sid, trafficBlock.local), sid)
+			return writeTrafficBlock(engine, installed, trafficBlock.record, users, &pin)
+		}
+		if snap.Record.Awaiting {
+			var ok bool
+			var change trafficBlockChange
+			settled, change, ok = settleAwaitingTrafficBlock(snap.Record)
+			if !ok {
+				return errors.New("the traffic block wait was not settled")
+			}
+			written, err := commitSettledRecord(engine, settled.Record, users, &pin)
+			if err != nil {
+				return err
+			}
+			installed = written
+			settledEvent = change.Event
+			reverted = true
+			return nil
+		}
+		if snap.Record.Tombstone || !snap.Stored {
 			return nil
 		}
 		if err := refuseUnlessAutomatic(); err != nil {
@@ -534,7 +566,8 @@ func syncTrafficBlock() error {
 			return err
 		}
 		installed = liveServiceSpec(trafficBlockSpec(sid, snap.Local), sid)
-		return writeTrafficBlock(engine, installed, users, &pin)
+		kept := trafficBlockRecord{Present: true, Choice: true, Local: snap.Local, NotKept: snap.Record.NotKept}
+		return writeTrafficBlock(engine, installed, kept, users, &pin)
 	})
 	runtime.KeepAlive(users)
 	if !readOK {
@@ -544,7 +577,52 @@ func syncTrafficBlock() error {
 		publishTrafficBlockLocked(heldOn(), heldLocal(), txErr, false)
 		return txErr
 	}
+	if preserve {
+		if txErr != nil {
+			publishTrafficBlockLocked(heldOn(), heldLocal(), txErr, false)
+			if errors.Is(txErr, errTrafficBlockNeedsRestart) {
+				return nil
+			}
+			return txErr
+		}
+		trafficBlock.spec = installed
+		publishTrafficBlockLocked(true, trafficBlock.local, nil, false)
+		return nil
+	}
+	if snap.Record.Awaiting {
+		if txErr != nil {
+			// The transaction aborted, so the unconfirmed filters are still
+			// installed. Remember them, including the state to restore, or a
+			// later turn-on treats the block as off and a deadline deletes it.
+			trafficBlock.known = true
+			trafficBlock.on = snap.Enforcing
+			trafficBlock.local = snap.Local
+			trafficBlock.record = snap.Record
+			trafficBlock.deadline = time.Time{}
+			trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, snap.Local)
+			publishTrafficBlockLocked(snap.Enforcing, snap.Local, txErr, false)
+			if errors.Is(txErr, errTrafficBlockNeedsRestart) {
+				return nil
+			}
+			return txErr
+		}
+		if reverted {
+			adoptTrafficBlockViewLocked(settled, installed)
+			publishTrafficBlockNoticeLocked(settledEvent, nil, false, false)
+		}
+		return nil
+	}
+	if snap.Record.Tombstone {
+		if txErr != nil {
+			publishTrafficBlockLocked(heldOn(), heldLocal(), txErr, false)
+			return txErr
+		}
+		adoptTrafficBlockViewLocked(trafficBlockView{Known: true, Record: snap.Record}, outsideTunnelSpec{})
+		publishTrafficBlockLocked(false, false, nil, false)
+		return nil
+	}
 	if !snap.Stored {
+		forgetTrafficBlockWaitLocked()
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}
@@ -555,11 +633,13 @@ func syncTrafficBlock() error {
 	on, local := trafficBlockAfterSync(snap, txErr != nil)
 	if txErr == nil {
 		trafficBlock.spec = installed
+		trafficBlock.record = trafficBlockRecord{Present: true, Choice: true, Local: snap.Local, NotKept: snap.Record.NotKept}
 	} else {
 		// The transaction aborted, so a set that was enforcing is still
 		// installed. Remember the spec the next install must use, or that
 		// install drops the LAN choice and, with an empty SID, the permit.
 		trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, snap.Local)
+		trafficBlock.record = snap.Record
 	}
 	trafficBlock.on = on
 	trafficBlock.local = snap.Local
@@ -579,11 +659,11 @@ func trafficBlockGone() (bool, error) {
 		return false, err
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
-	stored, _, err := readTrafficBlockProvider(engine)
+	rec, err := readTrafficBlockProvider(engine)
 	if err != nil {
 		return false, err
 	}
-	return !stored, nil
+	return !rec.Present, nil
 }
 
 // currentServiceSID is the S-1-5-80 group in this process's token, the one
@@ -772,8 +852,8 @@ func readTrafficBlockProviderPresent() (bool, error) {
 		return false, err
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
-	stored, _, err := readTrafficBlockProvider(engine)
-	return stored, err
+	rec, err := readTrafficBlockProvider(engine)
+	return rec.Present, err
 }
 
 // deleteTrafficBlock removes the provider, the sublayer and every filter of
@@ -791,7 +871,7 @@ func deleteTrafficBlock() error {
 	return wfpTxn(engine, func() error { return deleteOutsideTunnelObjects(engine) })
 }
 
-func installTrafficBlock(spec outsideTunnelSpec) error {
+func installTrafficBlock(spec outsideTunnelSpec, rec trafficBlockRecord) error {
 	sid, err := currentServiceSID()
 	if err != nil || sid == "" {
 		if err == nil {
@@ -812,7 +892,7 @@ func installTrafficBlock(spec outsideTunnelSpec) error {
 	defer pin.Unpin()
 	users := map[string]*userSD{}
 	err = wfpTxn(engine, func() error {
-		return writeTrafficBlock(engine, spec, users, &pin)
+		return writeTrafficBlock(engine, spec, rec, users, &pin)
 	})
 	runtime.KeepAlive(users)
 	return err
@@ -821,12 +901,15 @@ func installTrafficBlock(spec outsideTunnelSpec) error {
 // writeTrafficBlock replaces the provider, the sublayer and both filter sets.
 // The caller holds a WFP transaction. A service that is not automatic is
 // refused before anything is deleted: BFE would add the new filters disabled.
-func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, users map[string]*userSD, pin *runtime.Pinner) error {
+func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, rec trafficBlockRecord, users map[string]*userSD, pin *runtime.Pinner) error {
 	if err := refuseUnlessAutomatic(); err != nil {
 		return err
 	}
 	if spec.ServiceSID == "" {
 		return errTrafficBlockNeedsRestart
+	}
+	if !rec.Present {
+		rec = trafficBlockRecord{Present: true, Choice: true, Local: spec.LocalNetworks}
 	}
 	persistent := outsideTunnelFilters(spec)
 	boot := outsideTunnelBootFilters(spec)
@@ -836,7 +919,7 @@ func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, users map[
 	if err := deleteOutsideTunnelObjects(engine); err != nil {
 		return err
 	}
-	if err := addTrafficBlockProvider(engine, spec.LocalNetworks); err != nil {
+	if err := addTrafficBlockProvider(engine, rec); err != nil {
 		return err
 	}
 	if err := addTrafficBlockSublayer(engine); err != nil {
@@ -857,7 +940,7 @@ func trafficBlockFilterGUID(kind byte, i int) windows.GUID {
 	}
 }
 
-func addTrafficBlockProvider(engine windows.Handle, local bool) error {
+func addTrafficBlockProvider(engine windows.Handle, rec trafficBlockRecord) error {
 	name, err := windows.UTF16PtrFromString(trafficBlockServiceName)
 	if err != nil {
 		return err
@@ -866,9 +949,9 @@ func addTrafficBlockProvider(engine windows.Handle, local bool) error {
 	if err != nil {
 		return err
 	}
-	data := []byte{0}
-	if local {
-		data[0] = 1
+	data := rec.encode()
+	if len(data) == 0 {
+		data = []byte{0}
 	}
 	var pin runtime.Pinner
 	defer pin.Unpin()
@@ -877,7 +960,7 @@ func addTrafficBlockProvider(engine windows.Handle, local bool) error {
 		ProviderKey:      outsideTunnelProvider,
 		DisplayData:      fwpmDisplayData{Name: name},
 		Flags:            fwpmProviderFlagPersistent,
-		ProviderDataSize: 1,
+		ProviderDataSize: uint32(len(data)),
 		ProviderData:     uintptr(unsafe.Pointer(&data[0])),
 		ServiceName:      service,
 	}
@@ -947,8 +1030,8 @@ func deleteOutsideTunnelObjects(engine windows.Handle) error {
 }
 
 func readTrafficBlockSnapshot(engine windows.Handle) (trafficBlockSnapshot, error) {
-	stored, local, err := readTrafficBlockProvider(engine)
-	if err != nil || !stored {
+	rec, err := readTrafficBlockProvider(engine)
+	if err != nil || !rec.Present {
 		return trafficBlockSnapshot{}, err
 	}
 	blockAll, disabled, err := readPersistentBlockAll(engine)
@@ -956,13 +1039,14 @@ func readTrafficBlockSnapshot(engine windows.Handle) (trafficBlockSnapshot, erro
 		return trafficBlockSnapshot{}, err
 	}
 	return trafficBlockSnapshot{
-		Stored:    true,
-		Local:     local,
+		Stored:    rec.Choice && !rec.Awaiting && !rec.Tombstone,
+		Local:     rec.Local,
 		Enforcing: trafficBlockEnforcing(blockAll, disabled),
+		Record:    rec,
 	}, nil
 }
 
-func readTrafficBlockProvider(engine windows.Handle) (stored bool, local bool, err error) {
+func readTrafficBlockProvider(engine windows.Handle) (trafficBlockRecord, error) {
 	key := outsideTunnelProvider
 	var provider uintptr
 	result, _, _ := procFwpmProviderGetByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&provider)))
@@ -972,41 +1056,47 @@ func readTrafficBlockProvider(engine windows.Handle) (stored bool, local bool, e
 	switch fwpmStatus(result) {
 	case 0:
 		if provider == 0 {
-			return false, false, errors.New("FwpmProviderGetByKey0 returned no provider")
+			return trafficBlockRecord{}, errors.New("FwpmProviderGetByKey0 returned no provider")
 		}
-		local, err = trafficBlockLocalNetworks(provider)
-		return true, local, err
+		data, err := trafficBlockProviderBytes(provider)
+		if err != nil {
+			return trafficBlockRecord{}, err
+		}
+		return decodeTrafficBlockRecord(data), nil
 	case fwpEProviderNotFound, fwpENotFound:
-		return false, false, nil
+		return trafficBlockRecord{}, nil
 	default:
-		return false, false, fwpmError("FwpmProviderGetByKey0", result)
+		return trafficBlockRecord{}, fwpmError("FwpmProviderGetByKey0", result)
 	}
 }
 
-// trafficBlockLocalNetworks reads the provider's data byte. The address is
-// one the engine allocated, so the bytes are copied out; a uintptr is never
+// trafficBlockProviderBytes copies the provider's data. The address is one
+// the engine allocated, so the bytes are copied out; a uintptr is never
 // turned back into a pointer.
-func trafficBlockLocalNetworks(provider uintptr) (bool, error) {
+func trafficBlockProviderBytes(provider uintptr) ([]byte, error) {
 	var layout fwpmProvider
-	var size uint32
-	if err := wfpMove(unsafe.Slice((*byte)(unsafe.Pointer(&size)), int(unsafe.Sizeof(size))), provider+unsafe.Offsetof(layout.ProviderDataSize)); err != nil {
-		return false, err
+	size, err := wfpUint32(provider, unsafe.Offsetof(layout.ProviderDataSize))
+	if err != nil {
+		return nil, err
 	}
-	if size < 1 {
-		return false, nil
+	if size == 0 {
+		return nil, nil
+	}
+	if size > 8 {
+		size = 8
 	}
 	var data uintptr
 	if err := wfpMove(unsafe.Slice((*byte)(unsafe.Pointer(&data)), int(unsafe.Sizeof(data))), provider+unsafe.Offsetof(layout.ProviderData)); err != nil {
-		return false, err
+		return nil, err
 	}
 	if data == 0 {
-		return false, nil
+		return nil, nil
 	}
-	var bit [1]byte
-	if err := wfpMove(bit[:], data); err != nil {
-		return false, err
+	buf := make([]byte, size)
+	if err := wfpMove(buf, data); err != nil {
+		return nil, err
 	}
-	return bit[0]&1 == 1, nil
+	return buf, nil
 }
 
 // readPersistentBlockAll counts the persistent block-all filters and how many
@@ -1079,12 +1169,46 @@ func replayTrafficBlockFromObservation() bool {
 	if observe == nil {
 		return false
 	}
+	now := time.Now()
+	if trafficBlock.record.Awaiting && trafficBlock.deadline.After(now) {
+		trafficBlock.known = true
+		trafficBlock.on = true
+		publishTrafficBlockLocked(true, trafficBlock.local, nil, true)
+		return true
+	}
+	if trafficBlockStored != nil {
+		rec, err := trafficBlockStored()
+		if err != nil {
+			publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
+			return true
+		}
+		if rec.Awaiting {
+			if err := revertStoredTrafficBlockLocked(rec); err != nil {
+				return true
+			}
+		} else if rec.NotKept && !trafficBlock.record.NotKept {
+			if change, ok := deliverTrafficBlockNotKept(trafficBlockView{
+				Known:  true,
+				On:     rec.Choice && !rec.Tombstone,
+				Local:  rec.Local,
+				Record: rec,
+			}); ok {
+				_ = performTrafficBlockChangeLocked(change)
+				return true
+			}
+		}
+	}
+	if change, ok := deliverTrafficBlockNotKept(currentTrafficBlockView()); ok {
+		_ = performTrafficBlockChangeLocked(change)
+		return true
+	}
 	on, local, err := observe()
 	if err != nil {
 		publishTrafficBlockLocked(heldOn(), heldLocal(), err, true)
 		return true
 	}
 	if !on {
+		forgetTrafficBlockWaitLocked()
 		trafficBlock.on = false
 		trafficBlock.local = false
 		trafficBlock.spec = outsideTunnelSpec{}

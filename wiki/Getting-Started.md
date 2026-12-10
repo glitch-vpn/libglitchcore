@@ -176,7 +176,7 @@ Everything the caller needs to render arrives on the status port as
 | 400 / 401 | structured logs (off by default); 401 carries the error and fatal lines; credentials are redacted and xray masks addresses |
 | 402 | per-connection inspector (opt-in) |
 | 600 | Windows hotspot sharing: `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}`; `shared` is what the core itself shared with the hotspot's adapter, and a share ICS refused is `none` with an `error` |
-| 601 | Windows traffic block: `{"on","localNetworks"[,"error"]}`; after every change, a repeat of the same state included, and at service start, and again when a status port is registered |
+| 601 | Windows traffic block: `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"]}`; after every change, a repeat of the same state included, and at service start, and again when a status port is registered. `awaitingKeep` is the seconds left while a turn-on waits to be kept. `notKept` is a turn-on put back, sent once |
 
 The Windows hotspot is driven by two calls. `PrepareHotspot()` repairs ICS's
 stale state before a hotspot starts and answers 0, 1 (the service cannot be
@@ -187,21 +187,32 @@ the whole state each call) and answers 0, 1 (not initialised, or the service
 cannot be reached), 2 (a request that does not parse) or 3 (unsupported); the
 state it reaches arrives as event 600. Off Windows both answer 3.
 
-`SetTrafficBlock(json)` is the Windows kill switch, `{"on","localNetworks"}`.
-`on` is required. It is a setting of the PC, applied at once in both
-directions, not an `EngineStart` option: disconnect, quit, an engine or
-service failure, an update and a reboot leave it on. It answers 0, 1 (the
-change could not be applied; event 601 carries `error`), 2 (a request that
-does not parse, or that omits `on`), 3 (unsupported), 4 (no service), 5
-(the service needs a restart: its token has no per-service SID and nothing
-new was installed) or 6 (the service is not set to start automatically, so
-Windows would leave the filters disabled and nothing new is installed).
-Event 601 carries that error, with `on` false when the block-all filters
-are missing or disabled and true when they are in effect. The installer
-sets the service SID type, auto-start and the BFE dependency; the core does
-not change them. The service binary run elevated as `repair` deletes the
-filters with no service and no network, confirms the provider is gone, and
-tells a running service to read the block again. Off Windows it answers 3.
+`SetTrafficBlock(json)` is the Windows kill switch,
+`{"on","localNetworks"[,"keepWithinSeconds"][,"keep"]}`.
+`on` is required. `keepWithinSeconds` (1-60) makes a turn-on wait: the block
+is applied at once, event 601 carries `awaitingKeep` (the seconds left on the
+service's clock), and the same request with `"keep":true` within that time
+keeps it. With no keep in time the service puts the block back and 601 carries
+`notKept`. A turn-off does not wait. A new change while one waits replaces it,
+and what is restored is the state from before the first. A keep with nothing
+waiting answers 2. The service holds the timer. The wait is stored with the
+block, so a service restart or a reboot puts it back too, and `notKept` is
+then sent once, the first time a client asks. It is a setting of the PC,
+applied at once in both directions, not an `EngineStart` option: disconnect,
+quit, an engine or service failure, an update and a reboot leave a kept block
+on. It answers 0, 1 (the change could not be applied; event 601 carries
+`error`), 2 (a request that does not parse, that omits `on`, whose
+`keepWithinSeconds` is outside 1-60, or a keep with nothing waiting),
+3 (unsupported), 4 (no service), 5 (the service needs a restart: its token
+has no per-service SID and nothing new was installed) or 6 (the service is
+not set to start automatically, so Windows would leave the filters disabled
+and nothing new is installed). Event 601 carries that error, with `on` false
+when the block-all filters are missing or disabled and true when they are in
+effect. The installer sets the service SID type, auto-start and the BFE
+dependency; the core does not change them. The service binary run elevated
+as `repair` deletes the filters with no service and no network, confirms the
+provider is gone, and tells a running service to read the block again. Off
+Windows it answers 3.
 A server given by name does not resolve while the block is on until the
 service resolves the first hop itself.
 

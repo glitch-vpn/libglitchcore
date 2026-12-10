@@ -126,14 +126,16 @@ func keptTrafficBlockSpec(remembered outsideTunnelSpec, local bool) outsideTunne
 }
 
 // trafficBlockSnapshot is a provider plus its persistent block-all filters.
-// Stored is the user's choice. Enforcing is that choice actually dropping
-// traffic: one block-all on every ALE layer and every IP-forward layer, none
-// with FWPM_FILTER_FLAG_DISABLED. ALE block-alls alone are not enforcing:
-// forwarded traffic would still leave.
+// Stored is the user's choice, which a service start installs again. A wait
+// and a notKept tombstone are not that choice: Record carries them.
+// Enforcing is the choice actually dropping traffic: one block-all on every
+// ALE layer and every IP-forward layer, none with FWPM_FILTER_FLAG_DISABLED.
+// ALE block-alls alone are not enforcing: forwarded traffic would still leave.
 type trafficBlockSnapshot struct {
 	Stored    bool
 	Local     bool
 	Enforcing bool
+	Record    trafficBlockRecord
 }
 
 func trafficBlockEnforcing(blockAll, disabled int) bool {

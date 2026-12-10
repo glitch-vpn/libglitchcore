@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
@@ -12,16 +13,21 @@ import (
 var trafficBlockMu sync.Mutex
 
 // trafficBlockRequest is the JSON of SetTrafficBlock. on is required: a
-// missing or null on is not a turn-off.
+// missing or null on is not a turn-off. keepWithinSeconds (1-60) makes a
+// turn-on wait for keep; the same request with keep confirms it.
 type trafficBlockRequest struct {
-	On            bool `json:"on"`
-	LocalNetworks bool `json:"localNetworks"`
+	On                bool `json:"on"`
+	LocalNetworks     bool `json:"localNetworks"`
+	Keep              bool `json:"keep"`
+	KeepWithinSeconds int  `json:"keepWithinSeconds,omitempty"`
 }
 
 func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		On            *bool `json:"on"`
-		LocalNetworks bool  `json:"localNetworks"`
+		On                *bool `json:"on"`
+		LocalNetworks     bool  `json:"localNetworks"`
+		Keep              bool  `json:"keep"`
+		KeepWithinSeconds *int  `json:"keepWithinSeconds"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -29,8 +35,19 @@ func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 	if raw.On == nil {
 		return errTrafficBlockNeedsOn
 	}
+	if raw.KeepWithinSeconds != nil && (*raw.KeepWithinSeconds < trafficBlockKeepMin || *raw.KeepWithinSeconds > trafficBlockKeepMax) {
+		return errTrafficBlockKeepWindow
+	}
+	if raw.Keep && raw.KeepWithinSeconds != nil {
+		return errTrafficBlockKeepWindow
+	}
 	r.On = *raw.On
 	r.LocalNetworks = raw.LocalNetworks
+	r.Keep = raw.Keep
+	r.KeepWithinSeconds = 0
+	if raw.KeepWithinSeconds != nil {
+		r.KeepWithinSeconds = *raw.KeepWithinSeconds
+	}
 	return nil
 }
 
@@ -40,10 +57,15 @@ func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 // because the token has no per-service SID or the service is not automatic,
 // reports on false unless the block-all filters are already in effect. A
 // successful turn-off echoes the localNetworks the caller sent.
+// awaitingKeep is the seconds left, on the service's clock, while a turn-on
+// waits to be kept. notKept is a turn-on the service put back: on the event
+// for that, and, after a restart, the first time a client asks.
 type trafficBlockEvent struct {
 	On            bool   `json:"on"`
 	LocalNetworks bool   `json:"localNetworks"`
 	Error         string `json:"error,omitempty"`
+	AwaitingKeep  int    `json:"awaitingKeep,omitempty"`
+	NotKept       bool   `json:"notKept,omitempty"`
 }
 
 // Results of SetTrafficBlock. 0 is success and 1 is a change the service
@@ -104,7 +126,7 @@ func SetTrafficBlock(requestJSON string) int32 {
 }
 
 func (x *CoreController) applyTrafficBlock(request trafficBlockRequest) int32 {
-	return trafficBlockResult(commitTrafficBlock(request.On, request.LocalNetworks))
+	return trafficBlockResult(commitTrafficBlock(request))
 }
 
 func trafficBlockResult(err error) int32 {
@@ -115,6 +137,8 @@ func trafficBlockResult(err error) int32 {
 		return trafficBlockNeedsRestart
 	case errors.Is(err, errTrafficBlockNotAutomatic):
 		return trafficBlockNotAutomatic
+	case errors.Is(err, errTrafficBlockNoKeep), errors.Is(err, errTrafficBlockKeepWindow):
+		return trafficBlockBadRequest
 	default:
 		return ResultError
 	}
@@ -130,27 +154,48 @@ func publishTrafficBlock(on, local bool, problem error, force bool) {
 // The caller holds trafficBlockMu, including across the Windows change the
 // event describes.
 func publishTrafficBlockLocked(on, local bool, problem error, force bool) {
-	payload := trafficBlockEvent{On: on, LocalNetworks: local}
-	if problem != nil {
-		payload.Error = logfmt.Scrub(problem.Error())
+	event := trafficBlockEvent{On: on, LocalNetworks: local}
+	if on {
+		if left := trafficBlockAwaitingSeconds(time.Now()); left > 0 {
+			event.AwaitingKeep = left
+		}
 	}
-	msg, err := json.Marshal(payload)
+	publishTrafficBlockNoticeLocked(event, problem, force, false)
+}
+
+// publishTrafficBlockNoticeLocked stores the payload and emits it before
+// returning. The caller holds trafficBlockMu. once emits event with notKept
+// and caches it without, so the next replay does not say it again.
+func publishTrafficBlockNoticeLocked(event trafficBlockEvent, problem error, force, once bool) {
+	if problem != nil {
+		event.Error = logfmt.Scrub(problem.Error())
+	}
+	shown := event
+	stored := event
+	if once {
+		stored.NotKept = false
+	}
+	shownMsg, err := json.Marshal(shown)
 	if err != nil {
 		return
 	}
-	text := string(msg)
+	storedMsg, err := json.Marshal(stored)
+	if err != nil {
+		return
+	}
+	shownText := string(shownMsg)
 	ctl := globalController.Load()
 	if ctl == nil {
 		return
 	}
 	prev, _ := ctl.trafficBlockJSON.Load().(string)
-	ctl.trafficBlockJSON.Store(text)
+	ctl.trafficBlockJSON.Store(string(storedMsg))
 	// A SetTrafficBlock the caller repeats has to be delivered. Sync and
 	// the tunnel refresh share one payload across a timer and must not.
-	if !force && prev == text {
+	if !force && !once && prev == shownText {
 		return
 	}
-	ctl.emitStatus(TrafficBlockEvent, text)
+	ctl.emitStatus(TrafficBlockEvent, shownText)
 }
 
 // trafficBlockObserved is how the service reads the block for a replay.

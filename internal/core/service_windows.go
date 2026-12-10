@@ -237,6 +237,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 	defer serviceOwnTrafficHub.CompareAndSwap(s.hub, nil)
 	Initialize()
 	trafficBlockObserved = readInstalledTrafficBlock
+	trafficBlockStored = readStoredTrafficBlock
 	KeepDesktopAdapter()
 	defer func() {
 		// The adapter goes after the session on it, not from under it.
@@ -918,7 +919,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		}
 		var request trafficBlockRequest
 		if err := json.Unmarshal([]byte(payload.Request), &request); err != nil {
-			if errors.Is(err, errTrafficBlockNeedsOn) {
+			if errors.Is(err, errTrafficBlockNeedsOn) || errors.Is(err, errTrafficBlockKeepWindow) {
 				return pipeResponse{OK: true, Data: map[string]int32{"result": trafficBlockBadRequest}}
 			}
 			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid request: %v", err)}

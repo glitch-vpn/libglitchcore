@@ -13,9 +13,9 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 	Initialize()
 	var got trafficBlockRequest
 	previous := commitTrafficBlock
-	commitTrafficBlock = func(on, local bool) error {
-		got = trafficBlockRequest{On: on, LocalNetworks: local}
-		publishTrafficBlock(on, local, nil, true)
+	commitTrafficBlock = func(req trafficBlockRequest) error {
+		got = req
+		publishTrafficBlock(req.On, req.LocalNetworks, nil, true)
 		return nil
 	}
 	t.Cleanup(func() { commitTrafficBlock = previous })
@@ -54,7 +54,7 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 		t.Fatal("no traffic block event")
 	}
 
-	commitTrafficBlock = func(bool, bool) error { return errors.New("bfe down") }
+	commitTrafficBlock = func(trafficBlockRequest) error { return errors.New("bfe down") }
 	failed := dispatchCommand(pipeCommand{
 		Action:  "set_traffic_block",
 		Payload: json.RawMessage(`{"request":"{\"on\":false}"}`),
@@ -67,7 +67,7 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 		t.Fatalf("result = %v", failed.Data)
 	}
 
-	commitTrafficBlock = func(bool, bool) error { return errTrafficBlockNeedsRestart }
+	commitTrafficBlock = func(trafficBlockRequest) error { return errTrafficBlockNeedsRestart }
 	restart := dispatchCommand(pipeCommand{
 		Action:  "set_traffic_block",
 		Payload: json.RawMessage(`{"request":"{\"on\":true}"}`),
@@ -81,7 +81,7 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 	}
 
 	called := false
-	commitTrafficBlock = func(bool, bool) error {
+	commitTrafficBlock = func(trafficBlockRequest) error {
 		called = true
 		return nil
 	}
@@ -95,6 +95,19 @@ func TestServiceDispatchSetTrafficBlock(t *testing.T) {
 	data, _ = missing.Data.(map[string]int32)
 	if data["result"] != trafficBlockBadRequest || called {
 		t.Fatalf("result = %v, commit called = %t", missing.Data, called)
+	}
+
+	called = false
+	window := dispatchCommand(pipeCommand{
+		Action:  "set_traffic_block",
+		Payload: json.RawMessage(`{"request":"{\"on\":true,\"keepWithinSeconds\":0}"}`),
+	})
+	if !window.OK {
+		t.Fatalf("a bad keep window was a transport error: %s", window.Error)
+	}
+	data, _ = window.Data.(map[string]int32)
+	if data["result"] != trafficBlockBadRequest || called {
+		t.Fatalf("keep window = %v, commit called = %t", window.Data, called)
 	}
 }
 
