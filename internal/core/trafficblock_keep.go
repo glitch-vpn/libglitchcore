@@ -20,6 +20,10 @@ var errTrafficBlockKeepWindow = errors.New("keepWithinSeconds must be from 1 to 
 // errTrafficBlockNoKeep is a keep when nothing is waiting. It is a bad request.
 var errTrafficBlockNoKeep = errors.New("no traffic block change is waiting to be kept")
 
+// errTrafficBlockTrial is a keep that names no trial, or a trial other than
+// the one the waiting event carried. It is a bad request.
+var errTrafficBlockTrial = errors.New("the traffic block keep names another trial")
+
 // Provider data. Byte 0 bit 0 is localNetworks of the installed block, the
 // same byte a block stored before the keep used. Byte 1, when the wait or
 // the one-time mark needs it, holds the rest. Repair deletes the provider,
@@ -103,13 +107,17 @@ func decodeTrafficBlockRecord(data []byte) trafficBlockRecord {
 
 // trafficBlockView is the block the keep decisions read. Deadline is the
 // service's clock; it is not stored in the provider. A restart does not
-// resume a countdown: the stored wait is put back instead.
+// resume a countdown: the stored wait is put back instead. Trial is the
+// id the waiting event named. NextTrial is the next id this process will
+// hand out, so a replaced wait cannot be confirmed by the previous id.
 type trafficBlockView struct {
-	Known    bool
-	On       bool
-	Local    bool
-	Record   trafficBlockRecord
-	Deadline time.Time
+	Known     bool
+	On        bool
+	Local     bool
+	Record    trafficBlockRecord
+	Deadline  time.Time
+	Trial     uint64
+	NextTrial uint64
 }
 
 // What a decision does to the filters.
@@ -118,6 +126,7 @@ const (
 	trafficBlockInstall
 	trafficBlockDelete
 	trafficBlockTombstone
+	trafficBlockStamp
 )
 
 // trafficBlockChange is one transition. Once emits NotKept and caches the
@@ -146,19 +155,53 @@ func keepSecondsLeft(deadline, now time.Time) int {
 	return left
 }
 
-// changeTrafficBlock decides one request. A keep names no new block: it
-// confirms the one already applied. A turn-off never waits. A deadline arms
-// a wait only when the block turns on, or when one is already waiting, and
-// the state restored stays the one from before the first unkept change.
+// at starts the keep window at committed. The decision itself leaves the
+// deadline empty: a slow install must not spend the seconds before it lands.
+func (c trafficBlockChange) at(committed time.Time) trafficBlockChange {
+	if c.Arm <= 0 {
+		return c
+	}
+	c.View.Deadline = committed.Add(c.Arm)
+	c.Event.AwaitingKeep = keepSecondsLeft(c.View.Deadline, committed)
+	c.Event.Trial = c.View.Trial
+	return c
+}
+
+func nextTrafficBlockTrial(view trafficBlockView) (trial, next uint64) {
+	trial = view.NextTrial + 1
+	if trial == 0 {
+		trial = 1
+	}
+	return trial, trial
+}
+
+// changeTrafficBlock decides one request. A keep names the trial the waiting
+// event carried and no new block. on false is a turn-off even when keep is
+// set. A deadline arms a wait only when the block turns on, or when one is
+// already waiting, and the state restored stays the one from before the
+// first unkept change. The deadline itself is empty until at.
 func changeTrafficBlock(view trafficBlockView, req trafficBlockRequest, now time.Time) (trafficBlockChange, error) {
+	if !req.On {
+		return trafficBlockChange{
+			View:    trafficBlockView{Known: true, NextTrial: view.NextTrial},
+			Kind:    trafficBlockDelete,
+			Event:   trafficBlockEvent{On: false, LocalNetworks: req.LocalNetworks},
+			Publish: true,
+			Force:   true,
+		}, nil
+	}
 	if req.Keep {
 		if !view.Record.Awaiting || !view.Deadline.After(now) {
 			return trafficBlockChange{}, errTrafficBlockNoKeep
+		}
+		if req.Trial == 0 || req.Trial != view.Trial {
+			return trafficBlockChange{}, errTrafficBlockTrial
 		}
 		next := view
 		next.Known = true
 		next.On = true
 		next.Deadline = time.Time{}
+		next.Trial = 0
 		next.Record = trafficBlockRecord{Present: true, Choice: true, Local: view.Local}
 		return trafficBlockChange{
 			View:    next,
@@ -168,21 +211,13 @@ func changeTrafficBlock(view trafficBlockView, req trafficBlockRequest, now time
 			Force:   true,
 		}, nil
 	}
-	if !req.On {
-		return trafficBlockChange{
-			View:    trafficBlockView{Known: true},
-			Kind:    trafficBlockDelete,
-			Event:   trafficBlockEvent{On: false, LocalNetworks: req.LocalNetworks},
-			Publish: true,
-			Force:   true,
-		}, nil
-	}
 	if req.KeepWithinSeconds > 0 && (!view.On || view.Record.Awaiting) {
 		next := view
 		next.Known = true
 		next.On = true
 		next.Local = req.LocalNetworks
-		next.Deadline = now.Add(time.Duration(req.KeepWithinSeconds) * time.Second)
+		next.Deadline = time.Time{}
+		next.Trial, next.NextTrial = nextTrafficBlockTrial(view)
 		if !view.Record.Awaiting {
 			next.Record = trafficBlockRecord{
 				Present:     true,
@@ -203,7 +238,7 @@ func changeTrafficBlock(view trafficBlockView, req trafficBlockRequest, now time
 		return trafficBlockChange{
 			View:    next,
 			Kind:    trafficBlockInstall,
-			Event:   trafficBlockEvent{On: true, LocalNetworks: req.LocalNetworks, AwaitingKeep: req.KeepWithinSeconds},
+			Event:   trafficBlockEvent{On: true, LocalNetworks: req.LocalNetworks, AwaitingKeep: req.KeepWithinSeconds, Trial: next.Trial},
 			Publish: true,
 			Force:   true,
 			Arm:     time.Duration(req.KeepWithinSeconds) * time.Second,
@@ -211,10 +246,11 @@ func changeTrafficBlock(view trafficBlockView, req trafficBlockRequest, now time
 	}
 	return trafficBlockChange{
 		View: trafficBlockView{
-			Known:  true,
-			On:     true,
-			Local:  req.LocalNetworks,
-			Record: trafficBlockRecord{Present: true, Choice: true, Local: req.LocalNetworks},
+			Known:     true,
+			On:        true,
+			Local:     req.LocalNetworks,
+			Record:    trafficBlockRecord{Present: true, Choice: true, Local: req.LocalNetworks},
+			NextTrial: view.NextTrial,
 		},
 		Kind:    trafficBlockInstall,
 		Event:   trafficBlockEvent{On: true, LocalNetworks: req.LocalNetworks},
@@ -231,10 +267,11 @@ func expireTrafficBlock(view trafficBlockView, now time.Time) (trafficBlockChang
 	}
 	if view.Record.RevertOn {
 		next := trafficBlockView{
-			Known:  true,
-			On:     true,
-			Local:  view.Record.RevertLocal,
-			Record: trafficBlockRecord{Present: true, Choice: true, Local: view.Record.RevertLocal},
+			Known:     true,
+			On:        true,
+			Local:     view.Record.RevertLocal,
+			Record:    trafficBlockRecord{Present: true, Choice: true, Local: view.Record.RevertLocal},
+			NextTrial: view.NextTrial,
 		}
 		return trafficBlockChange{
 			View:    next,
@@ -245,7 +282,7 @@ func expireTrafficBlock(view trafficBlockView, now time.Time) (trafficBlockChang
 		}, true
 	}
 	return trafficBlockChange{
-		View:    trafficBlockView{Known: true},
+		View:    trafficBlockView{Known: true, NextTrial: view.NextTrial},
 		Kind:    trafficBlockDelete,
 		Event:   trafficBlockEvent{NotKept: true},
 		Publish: true,
@@ -295,49 +332,45 @@ func settleAwaitingTrafficBlock(rec trafficBlockRecord) (trafficBlockView, traff
 	}, true
 }
 
-// deliverTrafficBlockNotKept is the first client ask after a restore the
-// client did not see. A second ask finds nothing to deliver.
+// deliverTrafficBlockNotKept emits notKept and leaves the mark. The mark is
+// cleared by acknowledgeTrafficBlockNotKept once a subscribed client has
+// been sent the event. A replay that nobody received leaves it in place.
 func deliverTrafficBlockNotKept(view trafficBlockView) (trafficBlockChange, bool) {
 	if !view.Record.NotKept {
 		return trafficBlockChange{}, false
 	}
-	event := trafficBlockEvent{On: view.On, LocalNetworks: view.Local, NotKept: true}
+	return trafficBlockChange{
+		View:    view,
+		Kind:    trafficBlockLeave,
+		Event:   trafficBlockEvent{On: view.On, LocalNetworks: view.Local, NotKept: true},
+		Publish: true,
+		Force:   true,
+	}, true
+}
+
+// acknowledgeTrafficBlockNotKept drops the one-time mark after the event
+// was sent. It does not publish: the client already has the event.
+func acknowledgeTrafficBlockNotKept(view trafficBlockView) (trafficBlockChange, bool) {
+	if !view.Record.NotKept {
+		return trafficBlockChange{}, false
+	}
 	if view.Record.Tombstone {
 		return trafficBlockChange{
-			View:    trafficBlockView{Known: true},
-			Kind:    trafficBlockDelete,
-			Event:   event,
-			Publish: true,
-			Force:   true,
-			Once:    true,
-		}, true
-	}
-	// A choice that is not in effect stays in the provider. Deleting it
-	// would drop the mark a later start still has to report.
-	if !view.On {
-		next := view
-		next.Record.NotKept = false
-		return trafficBlockChange{
-			View:    next,
-			Kind:    trafficBlockLeave,
-			Event:   event,
-			Publish: true,
-			Force:   true,
-			Once:    true,
+			View: trafficBlockView{Known: true, NextTrial: view.NextTrial},
+			Kind: trafficBlockDelete,
 		}, true
 	}
 	next := view
 	next.Known = true
+	next.Trial = 0
 	next.Record.NotKept = false
 	next.Record.Tombstone = false
 	next.Record.Present = true
 	next.Record.Choice = true
-	return trafficBlockChange{
-		View:    next,
-		Kind:    trafficBlockInstall,
-		Event:   event,
-		Publish: true,
-		Force:   true,
-		Once:    true,
-	}, true
+	kind := trafficBlockInstall
+	if !view.On {
+		// The choice stays in the provider and the filters stay absent.
+		kind = trafficBlockStamp
+	}
+	return trafficBlockChange{View: next, Kind: kind}, true
 }

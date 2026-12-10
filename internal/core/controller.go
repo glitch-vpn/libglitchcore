@@ -76,8 +76,9 @@ const (
 
 	// JSON trafficBlockEvent: the PC-wide block. Replayed on attach. error
 	// is set when a change or the service's start could not apply it.
-	// awaitingKeep is the seconds left while a turn-on waits to be kept.
-	// notKept is set once when that turn-on was put back.
+	// awaitingKeep is the seconds left while a turn-on waits to be kept,
+	// and trial is the id a keep must name. notKept is set once when that
+	// turn-on was put back, and stays until a subscribed client is sent it.
 	TrafficBlockEvent = 601
 )
 

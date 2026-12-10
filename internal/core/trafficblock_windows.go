@@ -48,12 +48,14 @@ var (
 const trafficBlockSupported = true
 
 type trafficBlockHold struct {
-	known    bool
-	on       bool
-	local    bool
-	spec     outsideTunnelSpec
-	record   trafficBlockRecord
-	deadline time.Time
+	known     bool
+	on        bool
+	local     bool
+	spec      outsideTunnelSpec
+	record    trafficBlockRecord
+	deadline  time.Time
+	trial     uint64
+	nextTrial uint64
 }
 
 var trafficBlock trafficBlockHold

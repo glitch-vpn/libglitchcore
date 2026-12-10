@@ -23,19 +23,26 @@ var (
 )
 
 func trafficBlockAwaitingSeconds(now time.Time) int {
+	left, _ := trafficBlockAwaiting(now)
+	return left
+}
+
+func trafficBlockAwaiting(now time.Time) (int, uint64) {
 	if !trafficBlock.record.Awaiting || !trafficBlock.deadline.After(now) {
-		return 0
+		return 0, 0
 	}
-	return keepSecondsLeft(trafficBlock.deadline, now)
+	return keepSecondsLeft(trafficBlock.deadline, now), trafficBlock.trial
 }
 
 func currentTrafficBlockView() trafficBlockView {
 	return trafficBlockView{
-		Known:    trafficBlock.known,
-		On:       trafficBlock.known && trafficBlock.on,
-		Local:    trafficBlock.local,
-		Record:   trafficBlock.record,
-		Deadline: trafficBlock.deadline,
+		Known:     trafficBlock.known,
+		On:        trafficBlock.known && trafficBlock.on,
+		Local:     trafficBlock.local,
+		Record:    trafficBlock.record,
+		Deadline:  trafficBlock.deadline,
+		Trial:     trafficBlock.trial,
+		NextTrial: trafficBlock.nextTrial,
 	}
 }
 
@@ -58,6 +65,7 @@ func forgetTrafficBlockWaitLocked() {
 	disarmTrafficBlockWaitLocked()
 	trafficBlock.record = trafficBlockRecord{}
 	trafficBlock.deadline = time.Time{}
+	trafficBlock.trial = 0
 }
 
 func expireTrafficBlockWait(gen uint64) {
@@ -103,15 +111,25 @@ func performTrafficBlockChangeLocked(change trafficBlockChange) error {
 		}
 	case trafficBlockLeave:
 		spec = trafficBlock.spec
+	case trafficBlockStamp:
+		if err := writeTrafficBlockMark(change.View.Record); err != nil {
+			publishTrafficBlockLocked(heldOn(), heldLocal(), err, change.Force)
+			return err
+		}
 	default:
 		return nil
 	}
+	change = change.at(time.Now())
 	disarmTrafficBlockWaitLocked()
 	trafficBlock.known = true
 	trafficBlock.on = change.View.On
 	trafficBlock.local = change.View.Local
 	trafficBlock.record = change.View.Record
 	trafficBlock.deadline = change.View.Deadline
+	trafficBlock.trial = change.View.Trial
+	if change.View.NextTrial > trafficBlock.nextTrial {
+		trafficBlock.nextTrial = change.View.NextTrial
+	}
 	switch change.Kind {
 	case trafficBlockInstall:
 		trafficBlock.spec = spec
@@ -120,7 +138,11 @@ func performTrafficBlockChangeLocked(change trafficBlockChange) error {
 		trafficBlock.spec = outsideTunnelSpec{}
 	}
 	if change.Arm > 0 {
-		armTrafficBlockWaitLocked(change.Arm)
+		wait := time.Until(change.View.Deadline)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		armTrafficBlockWaitLocked(wait)
 	}
 	if change.Publish {
 		publishTrafficBlockNoticeLocked(change.Event, nil, change.Force, change.Once)
@@ -183,7 +205,38 @@ func adoptTrafficBlockViewLocked(view trafficBlockView, spec outsideTunnelSpec) 
 	trafficBlock.local = view.Local
 	trafficBlock.record = view.Record
 	trafficBlock.deadline = time.Time{}
+	trafficBlock.trial = view.Trial
+	if view.NextTrial > trafficBlock.nextTrial {
+		trafficBlock.nextTrial = view.NextTrial
+	}
 	trafficBlock.spec = spec
+}
+
+func acknowledgeStoredTrafficBlockNotKept() {
+	trafficBlockMu.Lock()
+	defer trafficBlockMu.Unlock()
+	change, ok := acknowledgeTrafficBlockNotKept(currentTrafficBlockView())
+	if !ok {
+		return
+	}
+	_ = performTrafficBlockChangeLocked(change)
+}
+
+func writeTrafficBlockMark(rec trafficBlockRecord) error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errors.New("the traffic block needs an elevated process")
+	}
+	engine, err := openStaticWFP()
+	if err != nil {
+		return err
+	}
+	defer procFwpmEngineClose.Call(uintptr(engine))
+	return wfpTxn(engine, func() error {
+		if err := deleteOutsideTunnelObjects(engine); err != nil {
+			return err
+		}
+		return addTrafficBlockProvider(engine, rec)
+	})
 }
 
 func readStoredTrafficBlock() (trafficBlockRecord, error) {

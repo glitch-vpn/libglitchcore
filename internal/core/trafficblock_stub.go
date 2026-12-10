@@ -19,4 +19,6 @@ func commitTrafficBlock(trafficBlockRequest) error {
 
 func trafficBlockAwaitingSeconds(time.Time) int { return 0 }
 
+func trafficBlockAwaiting(time.Time) (int, uint64) { return 0, 0 }
+
 func replayTrafficBlockFromObservation() bool { return false }

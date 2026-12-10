@@ -12,7 +12,7 @@ func TestTrafficBlockKeepWindow(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"on":true,"keepWithinSeconds":15}`), &request); err != nil || !request.On || request.KeepWithinSeconds != 15 || request.Keep {
 		t.Fatalf("deadline = %+v, %v", request, err)
 	}
-	if err := json.Unmarshal([]byte(`{"on":true,"localNetworks":true,"keep":true}`), &request); err != nil || !request.Keep || !request.LocalNetworks || request.KeepWithinSeconds != 0 {
+	if err := json.Unmarshal([]byte(`{"on":true,"localNetworks":true,"keep":true,"trial":4}`), &request); err != nil || !request.Keep || !request.LocalNetworks || request.KeepWithinSeconds != 0 || request.Trial != 4 {
 		t.Fatalf("keep = %+v, %v", request, err)
 	}
 	for _, raw := range []string{
@@ -37,6 +37,9 @@ func TestTrafficBlockKeepWindow(t *testing.T) {
 	if got := trafficBlockResult(errTrafficBlockNoKeep); got != trafficBlockBadRequest {
 		t.Fatalf("keep without a wait = %d", got)
 	}
+	if got := trafficBlockResult(errTrafficBlockTrial); got != trafficBlockBadRequest {
+		t.Fatalf("keep for another trial = %d", got)
+	}
 }
 
 func TestTrafficBlockKeepIsKept(t *testing.T) {
@@ -45,20 +48,34 @@ func TestTrafficBlockKeepIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !armed.View.On || !armed.View.Record.Awaiting || armed.View.Record.RevertOn || armed.Event.AwaitingKeep != 15 || armed.Arm != 15*time.Second {
+	if !armed.View.Deadline.IsZero() {
+		t.Fatal("the deadline started before the change was committed")
+	}
+	armed = armed.at(now.Add(4 * time.Second))
+	if !armed.View.Deadline.Equal(now.Add(19*time.Second)) || armed.Event.Trial == 0 || armed.Event.AwaitingKeep != 15 {
+		t.Fatalf("committed = %+v", armed)
+	}
+	if !armed.View.On || !armed.View.Record.Awaiting || armed.View.Record.RevertOn || armed.Arm != 15*time.Second {
 		t.Fatalf("armed = %+v", armed)
 	}
-	kept, err := changeTrafficBlock(armed.View, trafficBlockRequest{On: true, LocalNetworks: true, Keep: true}, now.Add(time.Second))
+	keep := trafficBlockRequest{On: true, LocalNetworks: true, Keep: true, Trial: armed.View.Trial}
+	kept, err := changeTrafficBlock(armed.View, keep, now.Add(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !kept.View.On || kept.View.Record.Awaiting || kept.Event.NotKept || kept.Event.AwaitingKeep != 0 || kept.Arm != 0 {
 		t.Fatalf("kept = %+v", kept)
 	}
-	if _, err := changeTrafficBlock(kept.View, trafficBlockRequest{On: true, Keep: true}, now.Add(2*time.Second)); !errors.Is(err, errTrafficBlockNoKeep) {
+	if _, err := changeTrafficBlock(kept.View, keep, now.Add(6*time.Second)); !errors.Is(err, errTrafficBlockNoKeep) {
 		t.Fatalf("second keep: %v", err)
 	}
-	if _, err := changeTrafficBlock(armed.View, trafficBlockRequest{On: true, Keep: true}, armed.View.Deadline); !errors.Is(err, errTrafficBlockNoKeep) {
+	if _, err := changeTrafficBlock(armed.View, trafficBlockRequest{On: true, Keep: true}, now.Add(5*time.Second)); !errors.Is(err, errTrafficBlockTrial) {
+		t.Fatalf("keep with no trial: %v", err)
+	}
+	if _, err := changeTrafficBlock(armed.View, trafficBlockRequest{On: true, Keep: true, Trial: armed.View.Trial + 1}, now.Add(5*time.Second)); !errors.Is(err, errTrafficBlockTrial) {
+		t.Fatalf("keep for another trial: %v", err)
+	}
+	if _, err := changeTrafficBlock(armed.View, keep, armed.View.Deadline); !errors.Is(err, errTrafficBlockNoKeep) {
 		t.Fatalf("keep at the deadline: %v", err)
 	}
 }
@@ -69,6 +86,7 @@ func TestTrafficBlockKeepExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	armed = armed.at(now)
 	if _, ok := expireTrafficBlock(armed.View, now.Add(14*time.Second)); ok {
 		t.Fatal("expired inside the window")
 	}
@@ -88,13 +106,21 @@ func TestTrafficBlockKeepReplacedKeepsTheFirstRevert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.View.Record.RevertOn || first.View.Record.RevertLocal {
+	first = first.at(now)
+	if first.View.Record.RevertOn || first.View.Record.RevertLocal || first.View.Trial == 0 {
 		t.Fatalf("first revert = %+v", first.View.Record)
 	}
 	second, err := changeTrafficBlock(first.View, trafficBlockRequest{On: true, LocalNetworks: false, KeepWithinSeconds: 10}, now.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if second.View.Trial == first.View.Trial {
+		t.Fatal("a replacement kept the first trial")
+	}
+	if _, err := changeTrafficBlock(second.at(now.Add(time.Second)).View, trafficBlockRequest{On: true, Keep: true, Trial: first.View.Trial}, now.Add(2*time.Second)); !errors.Is(err, errTrafficBlockTrial) {
+		t.Fatalf("the first trial confirmed the replacement: %v", err)
+	}
+	second = second.at(now.Add(time.Second))
 	if second.View.Record.RevertOn || second.View.Record.RevertLocal || second.View.Local || second.Event.AwaitingKeep != 10 {
 		t.Fatalf("replaced = %+v", second)
 	}
@@ -113,7 +139,8 @@ func TestTrafficBlockTurnOffDoesNotWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	off, err := changeTrafficBlock(armed.View, trafficBlockRequest{On: false, LocalNetworks: true, KeepWithinSeconds: 15}, now.Add(time.Second))
+	armed = armed.at(now)
+	off, err := changeTrafficBlock(armed.View, trafficBlockRequest{On: false, LocalNetworks: true, Keep: true, Trial: armed.View.Trial, KeepWithinSeconds: 15}, now.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +167,7 @@ func TestTrafficBlockRestartRestoresAndReportsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	armed = armed.at(now)
 	stored := decodeTrafficBlockRecord(armed.View.Record.encode())
 	if !stored.Awaiting || !stored.Choice || !stored.Local || stored.RevertOn {
 		t.Fatalf("stored = %+v", stored)
@@ -152,11 +180,18 @@ func TestTrafficBlockRestartRestoresAndReportsOnce(t *testing.T) {
 		t.Fatalf("tombstone = %+v", again)
 	}
 	first, ok := deliverTrafficBlockNotKept(view)
-	if !ok || first.View.Record.Present || !first.Event.NotKept || first.Event.On || !first.Once || first.Kind != trafficBlockDelete {
+	if !ok || !first.View.Record.NotKept || !first.Event.NotKept || first.Event.On || first.Kind != trafficBlockLeave {
 		t.Fatalf("first ask = %+v, %t", first, ok)
 	}
-	if _, ok := deliverTrafficBlockNotKept(first.View); ok {
-		t.Fatal("notKept was reported twice")
+	if again, ok := deliverTrafficBlockNotKept(first.View); !ok || !again.Event.NotKept {
+		t.Fatal("a replay nobody received cleared notKept")
+	}
+	cleared, ok := acknowledgeTrafficBlockNotKept(first.View)
+	if !ok || cleared.View.Record.Present || cleared.View.Record.NotKept || cleared.Kind != trafficBlockDelete {
+		t.Fatalf("acknowledge = %+v, %t", cleared, ok)
+	}
+	if _, ok := deliverTrafficBlockNotKept(cleared.View); ok {
+		t.Fatal("notKept was reported after a client was sent it")
 	}
 
 	keptOn := trafficBlockRecord{Present: true, Choice: true, Local: true, Awaiting: true, RevertOn: true, RevertLocal: true}
@@ -165,16 +200,24 @@ func TestTrafficBlockRestartRestoresAndReportsOnce(t *testing.T) {
 		t.Fatalf("settle on = %+v, %+v, %t", restored, change, ok)
 	}
 	asked, ok := deliverTrafficBlockNotKept(restored)
-	if !ok || !asked.Event.NotKept || !asked.Event.On || !asked.View.On || asked.View.Record.NotKept {
+	if !ok || !asked.Event.NotKept || !asked.Event.On || !asked.View.On || !asked.View.Record.NotKept {
 		t.Fatalf("ask after restore on = %+v, %t", asked, ok)
 	}
-	if _, ok := deliverTrafficBlockNotKept(asked.View); ok {
-		t.Fatal("a restored block reported notKept twice")
+	acked, ok := acknowledgeTrafficBlockNotKept(asked.View)
+	if !ok || !acked.View.On || acked.View.Record.NotKept || acked.Kind != trafficBlockInstall {
+		t.Fatalf("acknowledge after restore on = %+v, %t", acked, ok)
+	}
+	if _, ok := deliverTrafficBlockNotKept(acked.View); ok {
+		t.Fatal("a restored block reported notKept after it was sent")
 	}
 	held := trafficBlockView{Known: true, Record: trafficBlockRecord{Present: true, Choice: true, Local: true, NotKept: true}}
 	left, ok := deliverTrafficBlockNotKept(held)
-	if !ok || left.Kind != trafficBlockLeave || left.Event.On || !left.Event.NotKept || left.View.Record.NotKept {
+	if !ok || left.Kind != trafficBlockLeave || left.Event.On || !left.Event.NotKept || !left.View.Record.NotKept {
 		t.Fatalf("uninstalled choice = %+v, %t", left, ok)
+	}
+	stamped, ok := acknowledgeTrafficBlockNotKept(left.View)
+	if !ok || stamped.Kind != trafficBlockStamp || stamped.View.Record.NotKept || !stamped.View.Record.Choice {
+		t.Fatalf("stamp = %+v, %t", stamped, ok)
 	}
 }
 
@@ -203,6 +246,13 @@ func TestTrafficBlockKeepEventNames(t *testing.T) {
 	}
 	if string(waiting) != `{"on":true,"localNetworks":false,"awaitingKeep":15}` {
 		t.Fatalf("waiting = %s", waiting)
+	}
+	named, err := json.Marshal(trafficBlockEvent{On: true, LocalNetworks: false, AwaitingKeep: 15, Trial: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(named) != `{"on":true,"localNetworks":false,"awaitingKeep":15,"trial":3}` {
+		t.Fatalf("named = %s", named)
 	}
 	missed, err := json.Marshal(trafficBlockEvent{NotKept: true})
 	if err != nil {

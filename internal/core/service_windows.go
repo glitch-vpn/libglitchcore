@@ -98,19 +98,21 @@ func (h *serviceEventHub) removeSubscriber(id int) {
 	}
 }
 
-func (h *serviceEventHub) Publish(msg string) {
-	h.publish(msg, false)
+func (h *serviceEventHub) Publish(msg string) int {
+	return h.publish(msg, false)
 }
 
-func (h *serviceEventHub) publish(msg string, ownTraffic bool) {
+func (h *serviceEventHub) publish(msg string, ownTraffic bool) int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	n := 0
 	for _, subscriber := range h.subscribers {
 		if ownTraffic && !subscriber.ownTraffic {
 			continue
 		}
 		select {
 		case subscriber.messages <- msg:
+			n++
 		default:
 			// Losing an invalidation must tear down the stream, which retires client leases.
 			if ownTraffic {
@@ -118,6 +120,7 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) {
 			}
 		}
 	}
+	return n
 }
 
 // Subscribe ends with the connection: closing it is how a subscriber is
@@ -258,7 +261,9 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		}
 		if b, err := json.Marshal(evt); err == nil {
-			s.hub.Publish(string(b))
+			if s.hub.Publish(string(b)) > 0 && code == TrafficBlockEvent && trafficBlockNoticeHasNotKept(message) {
+				go acknowledgeStoredTrafficBlockNotKept()
+			}
 		}
 	})
 	go maintainTrafficBlock(ctx)

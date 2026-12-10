@@ -16,18 +16,20 @@ var trafficBlockMu sync.Mutex
 // missing or null on is not a turn-off. keepWithinSeconds (1-60) makes a
 // turn-on wait for keep; the same request with keep confirms it.
 type trafficBlockRequest struct {
-	On                bool `json:"on"`
-	LocalNetworks     bool `json:"localNetworks"`
-	Keep              bool `json:"keep"`
-	KeepWithinSeconds int  `json:"keepWithinSeconds,omitempty"`
+	On                bool   `json:"on"`
+	LocalNetworks     bool   `json:"localNetworks"`
+	Keep              bool   `json:"keep"`
+	KeepWithinSeconds int    `json:"keepWithinSeconds,omitempty"`
+	Trial             uint64 `json:"trial,omitempty"`
 }
 
 func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		On                *bool `json:"on"`
-		LocalNetworks     bool  `json:"localNetworks"`
-		Keep              bool  `json:"keep"`
-		KeepWithinSeconds *int  `json:"keepWithinSeconds"`
+		On                *bool  `json:"on"`
+		LocalNetworks     bool   `json:"localNetworks"`
+		Keep              bool   `json:"keep"`
+		KeepWithinSeconds *int   `json:"keepWithinSeconds"`
+		Trial             uint64 `json:"trial,omitempty"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -44,6 +46,7 @@ func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 	r.On = *raw.On
 	r.LocalNetworks = raw.LocalNetworks
 	r.Keep = raw.Keep
+	r.Trial = raw.Trial
 	r.KeepWithinSeconds = 0
 	if raw.KeepWithinSeconds != nil {
 		r.KeepWithinSeconds = *raw.KeepWithinSeconds
@@ -58,14 +61,16 @@ func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 // reports on false unless the block-all filters are already in effect. A
 // successful turn-off echoes the localNetworks the caller sent.
 // awaitingKeep is the seconds left, on the service's clock, while a turn-on
-// waits to be kept. notKept is a turn-on the service put back: on the event
-// for that, and, after a restart, the first time a client asks.
+// waits to be kept, and trial is the id a keep must name. notKept is a
+// turn-on the service put back: on the event for that, and, after a restart,
+// the first time a subscribed client is sent it.
 type trafficBlockEvent struct {
 	On            bool   `json:"on"`
 	LocalNetworks bool   `json:"localNetworks"`
 	Error         string `json:"error,omitempty"`
 	AwaitingKeep  int    `json:"awaitingKeep,omitempty"`
 	NotKept       bool   `json:"notKept,omitempty"`
+	Trial         uint64 `json:"trial,omitempty"`
 }
 
 // Results of SetTrafficBlock. 0 is success and 1 is a change the service
@@ -129,6 +134,14 @@ func (x *CoreController) applyTrafficBlock(request trafficBlockRequest) int32 {
 	return trafficBlockResult(commitTrafficBlock(request))
 }
 
+func trafficBlockNoticeHasNotKept(message string) bool {
+	var event trafficBlockEvent
+	if err := json.Unmarshal([]byte(message), &event); err != nil {
+		return false
+	}
+	return event.NotKept
+}
+
 func trafficBlockResult(err error) int32 {
 	switch {
 	case err == nil:
@@ -137,7 +150,7 @@ func trafficBlockResult(err error) int32 {
 		return trafficBlockNeedsRestart
 	case errors.Is(err, errTrafficBlockNotAutomatic):
 		return trafficBlockNotAutomatic
-	case errors.Is(err, errTrafficBlockNoKeep), errors.Is(err, errTrafficBlockKeepWindow):
+	case errors.Is(err, errTrafficBlockNoKeep), errors.Is(err, errTrafficBlockKeepWindow), errors.Is(err, errTrafficBlockTrial):
 		return trafficBlockBadRequest
 	default:
 		return ResultError
@@ -156,8 +169,9 @@ func publishTrafficBlock(on, local bool, problem error, force bool) {
 func publishTrafficBlockLocked(on, local bool, problem error, force bool) {
 	event := trafficBlockEvent{On: on, LocalNetworks: local}
 	if on {
-		if left := trafficBlockAwaitingSeconds(time.Now()); left > 0 {
+		if left, trial := trafficBlockAwaiting(time.Now()); left > 0 {
 			event.AwaitingKeep = left
+			event.Trial = trial
 		}
 	}
 	publishTrafficBlockNoticeLocked(event, problem, force, false)
