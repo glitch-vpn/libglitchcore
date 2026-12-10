@@ -3,6 +3,9 @@
 package core
 
 import (
+	"context"
+	"net"
+	"net/netip"
 	"runtime"
 	"slices"
 	"testing"
@@ -13,6 +16,39 @@ import (
 )
 
 const tunInboundTestLink = "vless://11111111-1111-1111-1111-111111111111@192.0.2.1:443?type=tcp&security=none#t"
+
+func TestMihomoWindowsTunnelRoutesKeepServerAddresses(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows uses explicit nested TUN routes")
+	}
+	mihomoTestHome(t)
+	previousLookup := lookupIPv4
+	t.Cleanup(func() { lookupIPv4 = previousLookup })
+	var lookups []string
+	lookupIPv4 = func(_ context.Context, host string) ([]net.IP, error) {
+		lookups = append(lookups, host)
+		return []net.IP{net.ParseIP("192.0.2.2")}, nil
+	}
+	links := []string{tunInboundTestLink, "ss://chacha20-ietf-poly1305:pw@proxy.example:8388"}
+	for _, lanDirect := range []bool{false, true} {
+		inbound := mihomoconfig.Inbound{Tun: mihomoTunInbound(dnsconfig.Config{}, -1)}
+		raw, err := buildMihomoRawConfig(links, inbound, mihomoconfig.Options{}, routing.Profile{LocalNetworks: lanDirect})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{"192.0.2.1", "192.0.2.2"} {
+			if longestParkedRoute(raw.Tun.RouteAddress, netip.MustParseAddr(host)) < 0 {
+				t.Errorf("LAN direct %t: TUN routes omit %s", lanDirect, host)
+			}
+		}
+		if got := longestParkedRoute(raw.Tun.RouteAddress, netip.MustParseAddr("192.168.1.1")) >= 0; got == lanDirect {
+			t.Errorf("LAN direct %t: TUN coverage of LAN address is %t", lanDirect, got)
+		}
+	}
+	if len(lookups) != 0 {
+		t.Errorf("building TUN routes performed DNS lookups for %v", lookups)
+	}
+}
 
 // With no fd the core creates the adapter, and the MTU and UDP timeout the app
 // set (SetTun2SocksConfig) reach mihomo's TUN as they reached the bridge.

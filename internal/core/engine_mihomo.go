@@ -19,6 +19,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 	"github.com/metacubex/mihomo/common/observable"
 	"github.com/metacubex/mihomo/component/geodata"
@@ -336,6 +337,17 @@ func mihomoTunInbound(dns dnsconfig.Config, fd int) *mihomoconfig.TunInbound {
 	return tin
 }
 
+func buildMihomoRawConfig(links []string, inbound mihomoconfig.Inbound, opts mihomoconfig.Options, prof routing.Profile) (*mihomoCfg.RawConfig, error) {
+	raw, err := mihomoconfig.BuildRawConfig(links, inbound, opts, prof)
+	if err != nil {
+		return nil, err
+	}
+	if inbound.Tun != nil && len(inbound.Tun.RouteAddress) > 0 {
+		raw.Tun.RouteAddress = parkedRoutes(false, prof.LocalNetworks, nil)
+	}
+	return raw, nil
+}
+
 func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts, mark int64) error {
 	engineStartGate("mihomo", mark)
 	x.coreMutex.Lock()
@@ -406,24 +418,12 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	}
 	startMihomoLogBridge()
 
-	raw, err := mihomoconfig.BuildRawConfig(links, inbound,
+	raw, err := buildMihomoRawConfig(links, inbound,
 		mihomoconfig.Options{Strategy: o.strategy, DisableSniffing: !o.sniffing, ProbeURL: o.probeURL, Fingerprint: o.fingerprint, HopResolver: hopResolver(dns)}, prof)
 	if err != nil {
 		stopMihomoLogBridge()
 		x.releaseDesktopAdapter()
 		return fmt.Errorf("[mihomo] config build: %w", err)
-	}
-	if inbound.Tun != nil && len(inbound.Tun.RouteAddress) > 0 {
-		var hosts []string
-		for _, proxy := range raw.Proxy {
-			if via, _ := proxy["dialer-proxy"].(string); via != "" {
-				continue
-			}
-			if host, ok := proxy["server"].(string); ok {
-				hosts = append(hosts, host)
-			}
-		}
-		raw.Tun.RouteAddress = parkedRoutes(false, prof.LocalNetworks, serverAddresses(hosts, lookupIPv4))
 	}
 	exitNames := mihomoconfig.ProxyNames(links)
 	parse := func() (*mihomoCfg.Config, error) {
