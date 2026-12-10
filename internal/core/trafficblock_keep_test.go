@@ -7,6 +7,18 @@ import (
 	"time"
 )
 
+func TestTrafficBlockTrialDoesNotRestartAtOne(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	fresh, err := changeTrafficBlock(trafficBlockView{}, trafficBlockRequest{On: true, KeepWithinSeconds: 15}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh = fresh.at(now)
+	if _, err := changeTrafficBlock(fresh.View, trafficBlockRequest{On: true, Keep: true, Trial: 1}, now.Add(time.Second)); !errors.Is(err, errTrafficBlockTrial) {
+		t.Fatalf("a keep for trial 1 confirmed a new process's trial %d: %v", fresh.View.Trial, err)
+	}
+}
+
 func TestTrafficBlockKeepWindow(t *testing.T) {
 	var request trafficBlockRequest
 	if err := json.Unmarshal([]byte(`{"on":true,"keepWithinSeconds":15}`), &request); err != nil || !request.On || request.KeepWithinSeconds != 15 || request.Keep {

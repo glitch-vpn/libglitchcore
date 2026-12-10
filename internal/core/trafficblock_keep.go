@@ -1,6 +1,8 @@
 package core
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"time"
 )
@@ -167,8 +169,29 @@ func (c trafficBlockChange) at(committed time.Time) trafficBlockChange {
 	return c
 }
 
+// trafficBlockTrialNonce is the base of the first trial id this process
+// hands out. A counter from 1 would let a keep sent before a restart
+// confirm the new process's first trial.
+var trafficBlockTrialNonce = newTrafficBlockTrialNonce()
+
+func newTrafficBlockTrialNonce() uint64 {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return 0x6c1c7b01794a6e91
+	}
+	n := binary.LittleEndian.Uint64(buf[:])
+	if n == 0 || n == ^uint64(0) {
+		return 0x6c1c7b01794a6e91
+	}
+	return n
+}
+
 func nextTrafficBlockTrial(view trafficBlockView) (trial, next uint64) {
-	trial = view.NextTrial + 1
+	base := view.NextTrial
+	if base == 0 {
+		base = trafficBlockTrialNonce
+	}
+	trial = base + 1
 	if trial == 0 {
 		trial = 1
 	}
