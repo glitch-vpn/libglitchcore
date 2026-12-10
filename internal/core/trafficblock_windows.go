@@ -231,22 +231,12 @@ func refreshInstalledHotspotPermit(direct, tunnel bool) {
 		return
 	}
 	sharing := hotspotSharingOn()
-	luid := uint64(0)
+	listed, listedOK := uint64(0), false
 	if sharing {
-		found, ok := oneUpHotspotLUID()
-		if ok {
-			luid = found
-		} else if direct || tunnel {
-			return
-		} else {
-			luid = trafficBlock.spec.HotspotLUID
-		}
+		listed, listedOK = oneUpHotspotLUID()
 	}
-	next := trafficBlock.spec
-	next.HotspotLUID = luid
-	next.HotspotDirect = direct && luid != 0
-	next.HotspotTunnel = tunnel && luid != 0 && next.TunLUID != 0
-	if next == trafficBlock.spec {
+	next, write := planHotspotPermit(trafficBlock.spec, sharing, listed, listedOK, direct, tunnel)
+	if !write {
 		return
 	}
 	if err := commitTrafficBlockRefresh(next, false, true, nil); err != nil {

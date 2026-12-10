@@ -102,6 +102,28 @@ var outsideTunnelLAN6 = []string{
 	"ff00::/8",
 }
 
+// planHotspotPermit is the hotspot half of a permit refresh. A listing that
+// failed keeps the adapter already known, so a direct permit does not
+// outlive a switch to the tunnel.
+func planHotspotPermit(spec outsideTunnelSpec, sharing bool, listed uint64, listedOK bool, direct, tunnel bool) (outsideTunnelSpec, bool) {
+	luid := uint64(0)
+	if sharing {
+		if listedOK {
+			luid = listed
+		} else {
+			luid = spec.HotspotLUID
+		}
+	}
+	next := spec
+	next.HotspotLUID = luid
+	next.HotspotDirect = direct && luid != 0
+	next.HotspotTunnel = tunnel && luid != 0 && next.TunLUID != 0
+	if next == spec {
+		return spec, false
+	}
+	return next, true
+}
+
 func keptTrafficBlockSpec(remembered outsideTunnelSpec, local bool) outsideTunnelSpec {
 	remembered.LocalNetworks = local
 	return remembered

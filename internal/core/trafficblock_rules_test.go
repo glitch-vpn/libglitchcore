@@ -93,6 +93,14 @@ func TestTrafficBlockFiltersPermitTheServiceAndNotTheServer(t *testing.T) {
 	}
 }
 
+func TestHotspotPermitUsesTheKnownAdapterWhenListingFails(t *testing.T) {
+	spec := outsideTunnelSpec{HotspotLUID: 42, HotspotDirect: true, TunLUID: 9}
+	next, write := planHotspotPermit(spec, true, 0, false, false, true)
+	if !write || next.HotspotLUID != 42 || next.HotspotDirect || !next.HotspotTunnel {
+		t.Fatalf("permit = %+v, write %t", next, write)
+	}
+}
+
 func TestTrafficBlockFiltersOmitWhatTheSpecDoesNotAsk(t *testing.T) {
 	filters := outsideTunnelFilters(outsideTunnelSpec{})
 	for _, filter := range filters {
