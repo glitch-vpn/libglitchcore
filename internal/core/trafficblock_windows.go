@@ -909,11 +909,11 @@ func trafficBlockProviderBytes(provider uintptr) ([]byte, error) {
 // of them BFE has marked disabled. A disabled filter is present and not in effect.
 func readPersistentBlockAll(engine windows.Handle) (present int, disabled int, err error) {
 	for i := 0; i < outsideTunnelFilterCap; i++ {
-		found, flags, weight, action, readErr := readFilterByKey(engine, trafficBlockFilterGUID(trafficBlockGUIDPersistent, i))
+		found, flags, weightType, weight, action, readErr := readFilterByKey(engine, trafficBlockFilterGUID(trafficBlockGUIDPersistent, i))
 		if readErr != nil {
 			return 0, 0, readErr
 		}
-		if !found || weight != 0 || action != fwpActionBlock {
+		if !found || !filterWeightIsBlockAll(weightType, weight) || action != fwpActionBlock {
 			continue
 		}
 		present++
@@ -924,7 +924,7 @@ func readPersistentBlockAll(engine windows.Handle) (present int, disabled int, e
 	return present, disabled, nil
 }
 
-func readFilterByKey(engine windows.Handle, key windows.GUID) (found bool, flags uint32, weight uint64, action uint32, err error) {
+func readFilterByKey(engine windows.Handle, key windows.GUID) (found bool, flags uint32, weightType uint32, weight uint64, action uint32, err error) {
 	var filter uintptr
 	result, _, _ := procFwpmFilterGetByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&filter)))
 	if filter != 0 {
@@ -932,28 +932,38 @@ func readFilterByKey(engine windows.Handle, key windows.GUID) (found bool, flags
 	}
 	switch fwpmStatus(result) {
 	case fwpEFilterNotFound, fwpENotFound:
-		return false, 0, 0, 0, nil
+		return false, 0, 0, 0, 0, nil
 	case 0:
 		if filter == 0 {
-			return false, 0, 0, 0, errors.New("FwpmFilterGetByKey0 returned no filter")
+			return false, 0, 0, 0, 0, errors.New("FwpmFilterGetByKey0 returned no filter")
 		}
 		var layout fwpmFilter
 		flags, err = wfpUint32(filter, unsafe.Offsetof(layout.Flags))
 		if err != nil {
-			return false, 0, 0, 0, err
+			return false, 0, 0, 0, 0, err
+		}
+		weightType, err = wfpUint32(filter, unsafe.Offsetof(layout.WeightType))
+		if err != nil {
+			return false, 0, 0, 0, 0, err
 		}
 		weight, err = wfpUint64(filter, unsafe.Offsetof(layout.WeightValue))
 		if err != nil {
-			return false, 0, 0, 0, err
+			return false, 0, 0, 0, 0, err
 		}
 		action, err = wfpUint32(filter, unsafe.Offsetof(layout.ActionType))
 		if err != nil {
-			return false, 0, 0, 0, err
+			return false, 0, 0, 0, 0, err
 		}
-		return true, flags, weight, action, nil
+		return true, flags, weightType, weight, action, nil
 	default:
-		return false, 0, 0, 0, fwpmError("FwpmFilterGetByKey0", result)
+		return false, 0, 0, 0, 0, fwpmError("FwpmFilterGetByKey0", result)
 	}
+}
+
+// filterWeightIsBlockAll is a weight of 0 stored as FWP_UINT8. That value
+// sits in the low byte; the other seven bytes of the union are not the weight.
+func filterWeightIsBlockAll(weightType uint32, weight uint64) bool {
+	return weightType == fwpUint8Type && uint8(weight) == 0
 }
 
 func wfpUint32(src uintptr, offset uintptr) (uint32, error) {
