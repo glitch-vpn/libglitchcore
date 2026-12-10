@@ -138,9 +138,7 @@ func publishMissingServiceSID(requestedLocal bool) {
 		publishTrafficBlock(false, requestedLocal, errTrafficBlockNeedsRestart)
 		return
 	}
-	spec := trafficBlock.spec
-	spec.LocalNetworks = local
-	trafficBlock.spec = spec
+	trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, local)
 	trafficBlock.on = true
 	trafficBlock.local = local
 	trafficBlock.known = true
@@ -307,10 +305,19 @@ func syncTrafficBlock() error {
 		return nil
 	}
 	if err := applyTrafficBlockLocked(local); err != nil {
+		// The last committed transaction is still installed. Remember the
+		// spec the next install must use, or that install drops the LAN
+		// choice and, with an empty SID, the service's own permit.
+		trafficBlock.spec = keptTrafficBlockSpec(trafficBlock.spec, local)
 		trafficBlock.on = true
 		trafficBlock.local = local
 		trafficBlock.known = true
 		publishTrafficBlock(true, local, err)
+		// The SID appears only in a new process. Retrying this one cannot
+		// install a permit, and would report the same failure on a timer.
+		if errors.Is(err, errTrafficBlockNeedsRestart) {
+			return nil
+		}
 		return err
 	}
 	publishTrafficBlock(true, local, nil)
@@ -447,6 +454,17 @@ func deleteTrafficBlock() error {
 }
 
 func installTrafficBlock(spec outsideTunnelSpec) error {
+	sid, err := currentServiceSID()
+	if err != nil || sid == "" {
+		if err == nil {
+			err = errTrafficBlockNeedsRestart
+		}
+		return err
+	}
+	// The permit is this process's SID. A spec remembered without one must
+	// not install a block the service cannot pass, and a missing SID returns
+	// before the transaction so the last committed set stays.
+	spec = liveServiceSpec(spec, sid)
 	persistent := outsideTunnelFilters(spec)
 	boot := outsideTunnelBootFilters(spec)
 	if len(persistent) > outsideTunnelFilterCap || len(boot) > outsideTunnelFilterCap {

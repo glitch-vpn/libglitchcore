@@ -88,6 +88,16 @@ var outsideTunnelLAN6 = []string{
 	"ff00::/8",
 }
 
+func keptTrafficBlockSpec(remembered outsideTunnelSpec, local bool) outsideTunnelSpec {
+	remembered.LocalNetworks = local
+	return remembered
+}
+
+func liveServiceSpec(spec outsideTunnelSpec, sid string) outsideTunnelSpec {
+	spec.ServiceSID = sid
+	return spec
+}
+
 // outsideTunnelFilters is the persistent set: the service at 15, the tunnel
 // at 14, loopback at 13, remote port 53 blocked at 12, DHCP and NDP at 11,
 // LAN and the hotspot's DHCP and DNS to the PC at 10 when asked, and a block

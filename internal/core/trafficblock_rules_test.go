@@ -159,6 +159,37 @@ func TestTrafficBlockDecidesTheFlowsThePlanNames(t *testing.T) {
 	}
 }
 
+func TestFailedReinstallKeepsTheLANChoiceAndTheServicePermit(t *testing.T) {
+	const sid = "S-1-5-80-1-2-3-4-5"
+	remembered := outsideTunnelSpec{TunLUID: 42, HotspotLUID: 7}
+	kept := keptTrafficBlockSpec(remembered, true)
+	if kept.TunLUID != 42 || kept.HotspotLUID != 7 || !kept.LocalNetworks || kept.ServiceSID != "" {
+		t.Fatalf("kept = %+v", kept)
+	}
+	filters := outsideTunnelFilters(liveServiceSpec(kept, sid))
+	if !hasLayer(filters, "permit service", outsideTunnelConnect4) || !conditionText(findNamed(t, filters, "permit service"), "user", sid) {
+		t.Fatal("the service permit followed the empty stored sid")
+	}
+	if !hasWeight(filters, outsideTunnelWeightLAN) {
+		t.Fatal("the user's LAN choice was dropped")
+	}
+	for _, filter := range outsideTunnelFilters(kept) {
+		if filter.Name == "permit service" {
+			t.Fatal("a spec with no sid permitted the service")
+		}
+	}
+
+	last := outsideTunnelSpec{ServiceSID: "S-1-5-80-9", TunLUID: 7, LocalNetworks: false, HotspotLUID: 3}
+	kept = keptTrafficBlockSpec(last, true)
+	if kept.TunLUID != 7 || kept.HotspotLUID != 3 || !kept.LocalNetworks {
+		t.Fatalf("last good spec = %+v", kept)
+	}
+	installed := liveServiceSpec(kept, sid)
+	if installed.ServiceSID != sid {
+		t.Fatalf("permit sid = %s", installed.ServiceSID)
+	}
+}
+
 func TestEngineStartIgnoresTheRetiredBlockKey(t *testing.T) {
 	if _, err := optsFromRequest(EngineStartRequest{Opts: map[string]string{"blockOutsideTunnel": "1"}}, "xray"); err != nil {
 		t.Fatal(err)
