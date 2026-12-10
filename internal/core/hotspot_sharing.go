@@ -384,9 +384,7 @@ func (h *hotspotSharing) reconcile() (appliedOn bool, generation uint64) {
 		event.Error = errors.Join(problems...).Error()
 	}
 	h.publish(event, publishNext)
-	_, tunnelPresent := h.os.TunnelIndex()
-	direct, tunnel := hotspotGuestForward(request.On, h.wishFor(request, phase, tunnelPresent))
-	refreshTrafficBlockHotspot(direct, tunnel)
+	refreshTrafficBlockHotspot()
 	return request.On, generation
 }
 
@@ -464,27 +462,8 @@ func (h *hotspotSharing) wishFor(request hotspotSharingRequest, phase tunnelPhas
 	return wishWiFi
 }
 
-// hotspotGuestForward is the forward permit the block may install. direct is
-// guests leaving by the physical share. tunnel is a reply from the tunnel
-// back out the hotspot. Sharing that is on while the hotspot's own switch
-// holds guests is neither: a share ICS left behind is not permitted.
-func hotspotGuestForward(sharingOn bool, wish hotspotWish) (direct, tunnel bool) {
-	if !sharingOn {
-		return false, false
-	}
-	switch wish {
-	case wishWiFi:
-		return true, false
-	case wishTunnel:
-		return false, true
-	default:
-		return false, false
-	}
-}
-
-// refreshTrafficBlockHotspot is what reconcile tells the block. Both false
-// permits no guest forward. A test replaces it and must not open the engine.
-var refreshTrafficBlockHotspot = func(bool, bool) {}
+// A test replaces this hook so a reconcile never opens the filtering engine.
+var refreshTrafficBlockHotspot = func() {}
 
 func (h *hotspotSharing) apply(request hotspotSharingRequest, clients []net.HardwareAddr, phase tunnelPhase, again bool) (event hotspotSharingEvent, problems []error) {
 	hotspot, found, problem := h.findHotspot(true)

@@ -101,11 +101,13 @@ func performTrafficBlockChangeLocked(change trafficBlockChange) error {
 		}
 		spec = trafficBlock.spec
 	case trafficBlockDelete:
+		blockAdapter.pause()
 		if err := deleteTrafficBlock(); err != nil {
 			publishTrafficBlockLocked(heldOn(), heldLocal(), err, change.Force)
 			return err
 		}
 	case trafficBlockTombstone:
+		blockAdapter.pause()
 		if err := installTrafficBlockTombstone(change.View.Record); err != nil {
 			publishTrafficBlockLocked(heldOn(), heldLocal(), err, change.Force)
 			return err
@@ -128,13 +130,13 @@ func performTrafficBlockChangeLocked(change trafficBlockChange) error {
 	trafficBlock.record = change.View.Record
 	trafficBlock.deadline = change.View.Deadline
 	trafficBlock.trial = change.View.Trial
-	if change.View.NextTrial > trafficBlock.nextTrial {
+	if change.View.NextTrial != 0 {
 		trafficBlock.nextTrial = change.View.NextTrial
 	}
 	switch change.Kind {
 	case trafficBlockInstall:
 		trafficBlock.spec = spec
-	case trafficBlockLeave:
+	case trafficBlockLeave, trafficBlockStamp:
 	default:
 		trafficBlock.spec = outsideTunnelSpec{}
 	}
@@ -207,9 +209,6 @@ func adoptTrafficBlockViewLocked(view trafficBlockView, spec outsideTunnelSpec) 
 	trafficBlock.record = view.Record
 	trafficBlock.deadline = time.Time{}
 	trafficBlock.trial = view.Trial
-	if view.NextTrial > trafficBlock.nextTrial {
-		trafficBlock.nextTrial = view.NextTrial
-	}
 	trafficBlock.spec = spec
 }
 
@@ -286,6 +285,7 @@ func revertStoredTrafficBlockLocked(rec trafficBlockRecord) error {
 	var view trafficBlockView
 	var spec outsideTunnelSpec
 	var did bool
+	blockAdapter.pause()
 	err = wfpTxn(engine, func() error {
 		current, readErr := readTrafficBlockState(engine)
 		if readErr != nil {
@@ -313,6 +313,7 @@ func revertStoredTrafficBlockLocked(rec trafficBlockRecord) error {
 		return err
 	}
 	if did {
+		blockAdapter.rulesReady = view.On
 		adoptTrafficBlockViewLocked(view, spec)
 	}
 	return nil

@@ -203,8 +203,9 @@ func (o *windowsHotspotOS) IsPhysical(index uint32) bool {
 		return false
 	}
 	tunnel := adapterGUID(desktopAdapterName).String()
+	sink := adapterGUID(trafficBlockSinkName).String()
 	adapter, ok := findAdapter(func(adapter *winipcfg.IPAdapterAddresses) bool { return adapter.IfIndex == index })
-	return ok && adapter.IfType != winipcfg.IfTypeSoftwareLoopback && !strings.EqualFold(adapter.AdapterName(), tunnel)
+	return ok && adapter.IfType != winipcfg.IfTypeSoftwareLoopback && !strings.EqualFold(adapter.AdapterName(), tunnel) && !strings.EqualFold(adapter.AdapterName(), sink)
 }
 
 func (o *windowsHotspotOS) IsUp(index uint32) bool {

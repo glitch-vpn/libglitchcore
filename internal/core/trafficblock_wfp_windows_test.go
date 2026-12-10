@@ -4,12 +4,82 @@ package core
 
 import (
 	"encoding/binary"
+	"errors"
 	"runtime"
 	"testing"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestWFPFrameFiltersAndDynamicOwnership(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("needs an elevated process")
+	}
+	observer, err := openStaticWFP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer procFwpmEngineClose.Call(uintptr(observer))
+
+	session := fwpmSession{Flags: fwpmSessionFlagDynamic}
+	var owner windows.Handle
+	result, _, _ := procFwpmEngineOpen.Call(0, rpcAuthnWinNT, 0, uintptr(unsafe.Pointer(&session)), uintptr(unsafe.Pointer(&owner)))
+	if err := fwpmError("FwpmEngineOpen0", result); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if owner != 0 {
+			procFwpmEngineClose.Call(uintptr(owner))
+		}
+	}()
+	layerKey, err := windows.GenerateGUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, _ := windows.UTF16PtrFromString("Glitch test frame sublayer")
+	layer := fwpmSubLayer{SubLayerKey: layerKey, DisplayData: fwpmDisplayData{Name: name}, Weight: 1}
+	result, _, _ = procFwpmSubLayerAdd.Call(uintptr(owner), uintptr(unsafe.Pointer(&layer)), 0)
+	runtime.KeepAlive(layer)
+	if err := fwpmError("FwpmSubLayerAdd0", result); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restrict every filter to an unused, randomly generated interface MAC.
+	mac := [6]byte{0x02, byte(layerKey.Data1), byte(layerKey.Data1 >> 8),
+		byte(layerKey.Data1 >> 16), byte(layerKey.Data2), byte(layerKey.Data3)}
+	scope := outsideTunnelCondition{Field: "interfaceMAC", Raw: mac[:]}
+	for _, filter := range outsideTunnelFrameFilters(outsideTunnelSpec{}, true) {
+		key, err := windows.GenerateGUID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		filter.Conditions = append(filter.Conditions, scope)
+		if err := addTrafficBlockFilter(owner, key, layerKey, filter, 0, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	permitKey, err := windows.GenerateGUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	permit := trafficBlockFramePermit()
+	permit.Conditions = append(permit.Conditions, scope)
+	if err := addTrafficBlockFilter(owner, permitKey, layerKey, permit, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteTrafficBlockFramePermit(observer, permitKey); !errors.Is(err, errTrafficBlockPermitOwned) {
+		t.Fatalf("deleting another session's filter: %v", err)
+	}
+	result, _, _ = procFwpmEngineClose.Call(uintptr(owner))
+	if err := fwpmError("FwpmEngineClose0", result); err != nil {
+		t.Fatal(err)
+	}
+	owner = 0
+	if err := deleteTrafficBlockFramePermit(observer, permitKey); err != nil {
+		t.Fatalf("filter survived its session: %v", err)
+	}
+}
 
 // A permit for 192.0.2.1 on its own provider. It is not the outside-tunnel
 // block: a block-all is never installed here. Cleanup runs even when the test

@@ -350,7 +350,7 @@ func (s *glitchService) Run() error {
 // it does not mark the block as something a later change cannot remove.
 func maintainTrafficBlock(ctx context.Context) {
 	delay := time.Second
-	for {
+	for ctx.Err() == nil {
 		if err := performTrafficBlockSync(); err == nil {
 			return
 		}
@@ -401,7 +401,25 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			s.hub.Publish(string(b))
 		}
 	})
-	go maintainTrafficBlock(ctx)
+	trafficBlockMu.Lock()
+	blockAdapter.os = serviceTrafficBlockAdapterOS()
+	trafficBlockMu.Unlock()
+	trafficBlockDone := make(chan struct{})
+	go func() {
+		defer close(trafficBlockDone)
+		watchTrafficBlock(ctx, maintainTrafficBlock)
+	}()
+	defer func() {
+		cancel()
+		<-trafficBlockDone
+		trafficBlockMu.Lock()
+		disarmTrafficBlockWaitLocked()
+		if err := blockAdapter.unpark(); err != nil {
+			logfmt.Errorf("[traffic] close kill switch adapter: %v", err)
+		}
+		blockAdapter = trafficBlockAdapter{}
+		trafficBlockMu.Unlock()
+	}()
 
 	// A service without a folder of its own answers every start with a
 	// refusal, and still serves the rest.

@@ -24,14 +24,12 @@ const (
 )
 
 // ALE layers the block is installed on, IPv4 and IPv6, connect and recv-accept.
-// The forward layers see traffic Windows forwards, which the ALE layers do not.
 const (
 	outsideTunnelConnect4 = "connect4"
 	outsideTunnelAccept4  = "accept4"
 	outsideTunnelConnect6 = "connect6"
 	outsideTunnelAccept6  = "accept6"
-	outsideTunnelForward4 = "forward4"
-	outsideTunnelForward6 = "forward6"
+	outsideTunnelFrame    = "inbound ethernet"
 )
 
 // outsideTunnelSpec is everything the filter list is built from. The server's
@@ -43,12 +41,8 @@ type outsideTunnelSpec struct {
 	TunLUID       uint64
 	LocalNetworks bool
 	HotspotLUID   uint64
-	// HotspotDirect permits guests to leave by whatever egress ICS chose.
-	// HotspotTunnel permits only a reply that arrived on the tunnel and
-	// leaves by the hotspot. Neither is set while the hotspot's own switch
-	// is holding guests, so a share ICS left behind is not a permit.
-	HotspotDirect bool
-	HotspotTunnel bool
+	HotspotMAC    [6]byte
+	UplinkMACs    [][6]byte
 }
 
 // outsideTunnelCondition is one match. The same Field repeated on one filter
@@ -81,11 +75,6 @@ var outsideTunnelLayers = []string{
 	outsideTunnelAccept6,
 }
 
-var outsideTunnelForwardLayers = []string{
-	outsideTunnelForward4,
-	outsideTunnelForward6,
-}
-
 // Private ranges the LAN permit covers. 100.64/10 is not one of them.
 var outsideTunnelLAN4 = []string{
 	"10.0.0.0/8",
@@ -102,28 +91,6 @@ var outsideTunnelLAN6 = []string{
 	"ff00::/8",
 }
 
-// planHotspotPermit is the hotspot half of a permit refresh. A listing that
-// failed keeps the adapter already known, so a direct permit does not
-// outlive a switch to the tunnel.
-func planHotspotPermit(spec outsideTunnelSpec, sharing bool, listed uint64, listedOK bool, direct, tunnel bool) (outsideTunnelSpec, bool) {
-	luid := uint64(0)
-	if sharing {
-		if listedOK {
-			luid = listed
-		} else {
-			luid = spec.HotspotLUID
-		}
-	}
-	next := spec
-	next.HotspotLUID = luid
-	next.HotspotDirect = direct && luid != 0
-	next.HotspotTunnel = tunnel && luid != 0 && next.TunLUID != 0
-	if next == spec {
-		return spec, false
-	}
-	return next, true
-}
-
 func keptTrafficBlockSpec(remembered outsideTunnelSpec, local bool) outsideTunnelSpec {
 	remembered.LocalNetworks = local
 	return remembered
@@ -133,8 +100,7 @@ func keptTrafficBlockSpec(remembered outsideTunnelSpec, local bool) outsideTunne
 // Stored is the user's choice, which a service start installs again. A wait
 // and a notKept tombstone are not that choice: Record carries them.
 // Enforcing is the choice actually dropping traffic: one block-all on every
-// ALE layer and every IP-forward layer, none with FWPM_FILTER_FLAG_DISABLED.
-// ALE block-alls alone are not enforcing: forwarded traffic would still leave.
+// ALE layer and both Ethernet frame blocks, all enabled.
 type trafficBlockSnapshot struct {
 	Stored    bool
 	Local     bool
@@ -143,7 +109,7 @@ type trafficBlockSnapshot struct {
 }
 
 func trafficBlockEnforcing(blockAll, disabled int) bool {
-	return blockAll >= len(outsideTunnelLayers)+len(outsideTunnelForwardLayers) && disabled == 0
+	return blockAll >= len(outsideTunnelLayers)+2 && disabled == 0
 }
 
 // trafficBlockAfterSync is the block a service start reports. A provider that
@@ -167,7 +133,7 @@ func liveServiceSpec(spec outsideTunnelSpec, sid string) outsideTunnelSpec {
 // outsideTunnelFilters is the persistent set: the service at 15, the tunnel
 // at 14, loopback at 13, remote port 53 blocked at 12, DHCP and NDP at 11,
 // LAN and the hotspot at 10 when asked, and a block of everything else at 0,
-// on the ALE layers and the IP-forward layers.
+// on the ALE layers, with a separate Ethernet frame set.
 func outsideTunnelFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
 	var filters []outsideTunnelFilter
 	if spec.ServiceSID != "" {
@@ -184,19 +150,44 @@ func outsideTunnelFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
 	if spec.HotspotLUID != 0 {
 		filters = append(filters, hotspotToPCFilters(spec.HotspotLUID)...)
 	}
-	filters = append(filters, outsideTunnelForwardFilters(spec, false)...)
+	return append(filters, outsideTunnelFrameFilters(spec, false)...)
+}
+
+func outsideTunnelBootFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
+	return append(outsideTunnelBaseFilters(spec), outsideTunnelFrameFilters(spec, true)...)
+}
+
+func outsideTunnelFrameFilters(spec outsideTunnelSpec, boot bool) []outsideTunnelFilter {
+	var filters []outsideTunnelFilter
+	permit := func(name string, mac [6]byte) {
+		filters = append(filters, outsideTunnelFilter{
+			Name: name, Layer: outsideTunnelFrame, Weight: 15, Permit: true,
+			Conditions: []outsideTunnelCondition{{Field: "interfaceMAC", Raw: mac[:]}},
+		})
+	}
+	for _, mac := range spec.UplinkMACs {
+		permit("permit uplink frames", mac)
+	}
+	if !boot && spec.HotspotMAC != ([6]byte{}) {
+		permit("permit hotspot frames", spec.HotspotMAC)
+	}
+	for _, etherType := range []string{"0x0800", "0x86dd"} {
+		filters = append(filters, outsideTunnelFilter{
+			Name: "block virtual frames", Layer: outsideTunnelFrame, Weight: outsideTunnelWeightBlock,
+			Conditions: []outsideTunnelCondition{
+				{Field: "etherType", Text: etherType},
+				{Field: "connectorless"},
+			},
+		})
+	}
 	return filters
 }
 
-// outsideTunnelBootFilters is the set tcpip.sys enforces from boot until BFE
-// starts. It is the persistent set without the service, the tunnel or the
-// hotspot, none of which exist yet, on the ALE layers and the IP-forward
-// layers. Both forward layers take a boot-time filter. The port-53 block
-// stays on the ALE layers; the forward layers have no port field, so a LAN
-// permit there is the whole prefix.
-func outsideTunnelBootFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
-	filters := outsideTunnelBaseFilters(spec)
-	return append(filters, outsideTunnelForwardFilters(spec, true)...)
+func trafficBlockFramePermit() outsideTunnelFilter {
+	return outsideTunnelFilter{
+		Name: "permit virtual frames while parked", Layer: outsideTunnelFrame, Weight: 14, Permit: true,
+		Conditions: []outsideTunnelCondition{{Field: "connectorless"}},
+	}
 }
 
 func outsideTunnelBaseFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
@@ -389,99 +380,6 @@ func lanFilters() []outsideTunnelFilter {
 		filters = append(filters, onLayers("permit lan", outsideTunnelWeightLAN, []string{outsideTunnelConnect6, outsideTunnelAccept6}, []outsideTunnelCondition{
 			{Field: "remoteAddr", Text: prefix},
 		})...)
-	}
-	return filters
-}
-
-// outsideTunnelForwardFilters blocks packets Windows forwards, except those
-// sent out the tunnel, those to the LAN when that is on, and hotspot guests
-// only while they may leave directly. A tunneled hotspot permits the reply
-// from the tunnel back out the hotspot, not a guest leaving by any egress.
-// boot drops the tunnel and the hotspot, which do not exist yet.
-// IP_LOCAL_INTERFACE is the arrival interface and IP_FORWARD_INTERFACE the
-// egress. The layer has no port field, so the port-53 block is not repeated
-// here.
-func outsideTunnelForwardFilters(spec outsideTunnelSpec, boot bool) []outsideTunnelFilter {
-	var filters []outsideTunnelFilter
-	if !boot && spec.TunLUID != 0 {
-		filters = append(filters, onForwardLayers("permit forward tunnel", outsideTunnelWeightTun, true, []outsideTunnelCondition{
-			{Field: "forwardInterface", LUID: spec.TunLUID},
-		})...)
-	}
-	if spec.LocalNetworks {
-		filters = append(filters, forwardLANFilters()...)
-	}
-	if !boot && spec.HotspotDirect && spec.HotspotLUID != 0 {
-		// Hotspot clients are IPv4 only, as on the ALE layers. Arrival on the
-		// hotspot with any egress is the physical share. The reverse is a
-		// reply leaving by the hotspot.
-		filters = append(filters, outsideTunnelFilter{
-			Name:   "permit forward hotspot",
-			Layer:  outsideTunnelForward4,
-			Weight: outsideTunnelWeightLAN,
-			Permit: true,
-			Conditions: []outsideTunnelCondition{
-				{Field: "interface", LUID: spec.HotspotLUID},
-			},
-		}, outsideTunnelFilter{
-			Name:   "permit forward hotspot",
-			Layer:  outsideTunnelForward4,
-			Weight: outsideTunnelWeightLAN,
-			Permit: true,
-			Conditions: []outsideTunnelCondition{
-				{Field: "forwardInterface", LUID: spec.HotspotLUID},
-			},
-		})
-	}
-	if !boot && spec.HotspotTunnel && spec.HotspotLUID != 0 && spec.TunLUID != 0 {
-		filters = append(filters, outsideTunnelFilter{
-			Name:   "permit forward hotspot",
-			Layer:  outsideTunnelForward4,
-			Weight: outsideTunnelWeightLAN,
-			Permit: true,
-			Conditions: []outsideTunnelCondition{
-				{Field: "interface", LUID: spec.TunLUID},
-				{Field: "forwardInterface", LUID: spec.HotspotLUID},
-			},
-		})
-	}
-	filters = append(filters, onForwardLayers("block all", outsideTunnelWeightBlock, false, nil)...)
-	return filters
-}
-
-func forwardLANFilters() []outsideTunnelFilter {
-	var filters []outsideTunnelFilter
-	for _, prefix := range outsideTunnelLAN4 {
-		filters = append(filters, outsideTunnelFilter{
-			Name:       "permit forward lan",
-			Layer:      outsideTunnelForward4,
-			Weight:     outsideTunnelWeightLAN,
-			Permit:     true,
-			Conditions: []outsideTunnelCondition{{Field: "destAddr", Text: prefix}},
-		})
-	}
-	for _, prefix := range outsideTunnelLAN6 {
-		filters = append(filters, outsideTunnelFilter{
-			Name:       "permit forward lan",
-			Layer:      outsideTunnelForward6,
-			Weight:     outsideTunnelWeightLAN,
-			Permit:     true,
-			Conditions: []outsideTunnelCondition{{Field: "destAddr", Text: prefix}},
-		})
-	}
-	return filters
-}
-
-func onForwardLayers(name string, weight uint8, permit bool, conditions []outsideTunnelCondition) []outsideTunnelFilter {
-	filters := make([]outsideTunnelFilter, 0, len(outsideTunnelForwardLayers))
-	for _, layer := range outsideTunnelForwardLayers {
-		filters = append(filters, outsideTunnelFilter{
-			Name:       name,
-			Layer:      layer,
-			Weight:     weight,
-			Permit:     permit,
-			Conditions: conditions,
-		})
 	}
 	return filters
 }

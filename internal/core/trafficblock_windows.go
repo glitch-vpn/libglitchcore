@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
 	"time"
 	"unsafe"
@@ -37,9 +38,10 @@ const trafficBlockServiceName = "GlitchVpnCore"
 // The keep provider is unreferenced. The filters and the sublayer name the
 // choice provider, which is how BFE ties the persistent filters to the service.
 const (
-	trafficBlockGUIDLegacy     = 0x77
-	trafficBlockGUIDPersistent = 0x10
-	trafficBlockGUIDBoot       = 0x11
+	trafficBlockGUIDLegacy      = 0x77
+	trafficBlockGUIDPersistent  = 0x10
+	trafficBlockGUIDBoot        = 0x11
+	trafficBlockGUIDFramePermit = 0x12
 )
 
 var (
@@ -190,13 +192,10 @@ func trafficBlockSpec(sid string, local bool) outsideTunnelSpec {
 		spec.TunLUID = luid
 	}
 	if hotspotSharingOn() {
-		if luid, ok := oneUpHotspotLUID(); ok {
-			spec.HotspotLUID = luid
-		}
-		direct, tunnel := currentHotspotGuestForward()
-		spec.HotspotDirect = direct && spec.HotspotLUID != 0
-		spec.HotspotTunnel = tunnel && spec.HotspotLUID != 0 && spec.TunLUID != 0
+		spec.HotspotLUID, _ = oneUpHotspotLUID()
+		spec.HotspotMAC = trafficBlockInterfaceMAC(winipcfg.LUID(spec.HotspotLUID))
 	}
+	spec.UplinkMACs, _ = trafficBlockUplinkMACs()
 	return spec
 }
 
@@ -227,19 +226,28 @@ func init() {
 	refreshTrafficBlockHotspot = refreshInstalledHotspotPermit
 }
 
-func refreshInstalledHotspotPermit(direct, tunnel bool) {
+func refreshInstalledHotspotPermit() {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
-	if !trafficBlock.on {
+	refreshTrafficBlockInterfacesLocked()
+}
+
+func refreshTrafficBlockInterfacesLocked() {
+	if !heldOn() {
 		return
 	}
-	sharing := hotspotSharingOn()
-	listed, listedOK := uint64(0), false
-	if sharing {
-		listed, listedOK = oneUpHotspotLUID()
+	next := trafficBlock.spec
+	if !hotspotSharingOn() {
+		next.HotspotLUID, next.HotspotMAC = 0, [6]byte{}
+	} else if luid, ok := oneUpHotspotLUID(); ok {
+		next.HotspotLUID = luid
+		next.HotspotMAC = trafficBlockInterfaceMAC(winipcfg.LUID(luid))
 	}
-	next, write := planHotspotPermit(trafficBlock.spec, sharing, listed, listedOK, direct, tunnel)
-	if !write {
+	if uplinks, err := trafficBlockUplinkMACs(); err == nil {
+		next.UplinkMACs = uplinks
+	}
+	if next.HotspotLUID == trafficBlock.spec.HotspotLUID && next.HotspotMAC == trafficBlock.spec.HotspotMAC &&
+		slices.Equal(next.UplinkMACs, trafficBlock.spec.UplinkMACs) {
 		return
 	}
 	if err := commitTrafficBlockRefresh(next, false, true, nil); err != nil {
@@ -258,6 +266,9 @@ func commitTrafficBlockRefresh(next outsideTunnelSpec, unchanged, ready bool, no
 	}
 	defer procFwpmEngineClose.Call(uintptr(engine))
 
+	if !unchanged && ready {
+		blockAdapter.pause()
+	}
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	users := map[string]*userSD{}
@@ -311,8 +322,10 @@ func commitTrafficBlockRefresh(next outsideTunnelSpec, unchanged, ready bool, no
 		publishTrafficBlockLocked(true, trafficBlock.local, txErr, false)
 		return txErr
 	}
+	blockAdapter.rulesReady = true
 	trafficBlock.spec = written
 	trafficBlock.record = preservedTrafficBlockRecord(written.LocalNetworks)
+	publishTrafficBlockLocked(true, trafficBlock.local, nil, false)
 	return nil
 }
 
@@ -352,6 +365,7 @@ func syncTrafficBlock() error {
 	reverted := false
 	var settled trafficBlockView
 	var settledEvent trafficBlockEvent
+	blockAdapter.pause()
 	txErr := wfpTxn(engine, func() error {
 		var readErr error
 		snap, readErr = readTrafficBlockSnapshot(engine)
@@ -419,6 +433,7 @@ func syncTrafficBlock() error {
 			}
 			return txErr
 		}
+		blockAdapter.rulesReady = true
 		trafficBlock.spec = installed
 		publishTrafficBlockLocked(true, trafficBlock.local, nil, false)
 		return nil
@@ -441,6 +456,7 @@ func syncTrafficBlock() error {
 			return txErr
 		}
 		if reverted {
+			blockAdapter.rulesReady = settled.On
 			adoptTrafficBlockViewLocked(settled, installed)
 			publishTrafficBlockNoticeLocked(settledEvent, nil, false, false)
 		}
@@ -466,6 +482,7 @@ func syncTrafficBlock() error {
 	}
 	on, local := trafficBlockAfterSync(snap, txErr != nil)
 	if txErr == nil {
+		blockAdapter.rulesReady = true
 		trafficBlock.spec = installed
 		trafficBlock.record = trafficBlockRecord{Present: true, Choice: true, Local: snap.Local, NotKept: snap.Record.NotKept}
 	} else {
@@ -581,23 +598,6 @@ func desktopTunLUID() (uint64, error) {
 	return uint64(luid), nil
 }
 
-func currentHotspotGuestForward() (bool, bool) {
-	ctl := globalController.Load()
-	if ctl == nil {
-		return false, false
-	}
-	sharing := ctl.hotspot.Load()
-	if sharing == nil {
-		return false, false
-	}
-	sharing.mu.Lock()
-	request := sharing.request
-	phase := sharing.phase
-	sharing.mu.Unlock()
-	_, present := sharing.os.TunnelIndex()
-	return hotspotGuestForward(request.On, sharing.wishFor(request, phase, present))
-}
-
 func hotspotSharingOn() bool {
 	ctl := globalController.Load()
 	if ctl == nil {
@@ -676,7 +676,15 @@ var errTrafficBlockProviderRemains = errors.New("the traffic block provider is s
 // read shows both providers gone, then tells a running service to read again.
 func repairTrafficBlock() error {
 	if err := deleteInstalledTrafficBlock(); err != nil {
-		return err
+		if !errors.Is(err, errTrafficBlockPermitOwned) {
+			return err
+		}
+		if err := stopServiceForTrafficBlockRepair(); err != nil {
+			return err
+		}
+		if err := deleteInstalledTrafficBlock(); err != nil {
+			return err
+		}
 	}
 	present, err := trafficBlockProviderPresent()
 	if err != nil {
@@ -743,10 +751,14 @@ func installTrafficBlock(spec outsideTunnelSpec, rec trafficBlockRecord) error {
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	users := map[string]*userSD{}
+	blockAdapter.pause()
 	err = wfpTxn(engine, func() error {
 		return writeTrafficBlock(engine, spec, rec, users, &pin)
 	})
 	runtime.KeepAlive(users)
+	if err == nil {
+		blockAdapter.rulesReady = true
+	}
 	return err
 }
 
@@ -873,7 +885,24 @@ func trafficBlockWFPSubLayer(name *uint16) fwpmSubLayer {
 	}
 }
 
+var errTrafficBlockPermitOwned = errors.New("the service holds the dynamic traffic block permit")
+
+func deleteTrafficBlockFramePermit(engine windows.Handle, key windows.GUID) error {
+	result, _, _ := procFwpmFilterDeleteByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)))
+	switch fwpmStatus(result) {
+	case 0, fwpEFilterNotFound, fwpENotFound:
+		return nil
+	case fwpEWrongSession:
+		return errTrafficBlockPermitOwned
+	default:
+		return fwpmError("FwpmFilterDeleteByKey0", result)
+	}
+}
+
 func deleteTrafficBlockFilters(engine windows.Handle) error {
+	if err := deleteTrafficBlockFramePermit(engine, trafficBlockFilterGUID(trafficBlockGUIDFramePermit, 0)); err != nil {
+		return err
+	}
 	for _, kind := range []byte{trafficBlockGUIDLegacy, trafficBlockGUIDPersistent, trafficBlockGUIDBoot} {
 		for i := 0; i < outsideTunnelFilterCap; i++ {
 			key := trafficBlockFilterGUID(kind, i)
@@ -1039,55 +1068,75 @@ func trafficBlockProviderBytes(provider uintptr) ([]byte, error) {
 // readPersistentBlockAll counts the persistent block-all filters and how many
 // of them BFE has marked disabled. A disabled filter is present and not in effect.
 func readPersistentBlockAll(engine windows.Handle) (present int, disabled int, err error) {
+	counts := map[uint32]int{
+		layerALEAuthConnectV4.Data1: 0, layerALEAuthRecvAcceptV4.Data1: 0,
+		layerALEAuthConnectV6.Data1: 0, layerALEAuthRecvAcceptV6.Data1: 0,
+		layerInboundMACFrameEthernet.Data1: 0,
+	}
 	for i := 0; i < outsideTunnelFilterCap; i++ {
-		found, flags, weightType, weight, action, readErr := readFilterByKey(engine, trafficBlockFilterGUID(trafficBlockGUIDPersistent, i))
-		if readErr != nil {
-			return 0, 0, readErr
+		filter, err := readFilterByKey(engine, trafficBlockFilterGUID(trafficBlockGUIDPersistent, i))
+		if err != nil {
+			return 0, 0, err
 		}
-		if !found || !filterWeightIsBlockAll(weightType, weight) || action != fwpActionBlock {
+		if !filterWeightIsBlockAll(filter.WeightType, filter.WeightValue) || filter.ActionType != fwpActionBlock {
 			continue
 		}
-		present++
-		if flags&fwpmFilterFlagDisabled != 0 {
+		if _, known := counts[filter.LayerKey.Data1]; !known {
+			continue
+		}
+		counts[filter.LayerKey.Data1]++
+		if filter.Flags&fwpmFilterFlagDisabled != 0 {
 			disabled++
+		}
+	}
+	for layer, count := range counts {
+		if layer == layerInboundMACFrameEthernet.Data1 {
+			present += min(count, 2)
+		} else if count != 0 {
+			present++
 		}
 	}
 	return present, disabled, nil
 }
 
-func readFilterByKey(engine windows.Handle, key windows.GUID) (found bool, flags uint32, weightType uint32, weight uint64, action uint32, err error) {
+func readFilterByKey(engine windows.Handle, key windows.GUID) (fwpmFilter, error) {
 	var filter uintptr
 	result, _, _ := procFwpmFilterGetByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&filter)))
 	if filter != 0 {
 		defer procFwpmFreeMemory.Call(uintptr(unsafe.Pointer(&filter)))
 	}
+	var data fwpmFilter
 	switch fwpmStatus(result) {
 	case fwpEFilterNotFound, fwpENotFound:
-		return false, 0, 0, 0, 0, nil
+		return data, nil
 	case 0:
 		if filter == 0 {
-			return false, 0, 0, 0, 0, errors.New("FwpmFilterGetByKey0 returned no filter")
+			return data, errors.New("FwpmFilterGetByKey0 returned no filter")
 		}
-		var layout fwpmFilter
-		flags, err = wfpUint32(filter, unsafe.Offsetof(layout.Flags))
+		flags, err := wfpUint32(filter, unsafe.Offsetof(data.Flags))
 		if err != nil {
-			return false, 0, 0, 0, 0, err
+			return data, err
 		}
-		weightType, err = wfpUint32(filter, unsafe.Offsetof(layout.WeightType))
+		layer, err := wfpUint32(filter, unsafe.Offsetof(data.LayerKey))
 		if err != nil {
-			return false, 0, 0, 0, 0, err
+			return data, err
 		}
-		weight, err = wfpUint64(filter, unsafe.Offsetof(layout.WeightValue))
+		weightType, err := wfpUint32(filter, unsafe.Offsetof(data.WeightType))
 		if err != nil {
-			return false, 0, 0, 0, 0, err
+			return data, err
 		}
-		action, err = wfpUint32(filter, unsafe.Offsetof(layout.ActionType))
+		weight, err := wfpUint64(filter, unsafe.Offsetof(data.WeightValue))
 		if err != nil {
-			return false, 0, 0, 0, 0, err
+			return data, err
 		}
-		return true, flags, weightType, weight, action, nil
+		action, err := wfpUint32(filter, unsafe.Offsetof(data.ActionType))
+		if err != nil {
+			return data, err
+		}
+		data.Flags, data.LayerKey.Data1, data.WeightType, data.WeightValue, data.ActionType = flags, layer, weightType, weight, action
+		return data, nil
 	default:
-		return false, 0, 0, 0, 0, fwpmError("FwpmFilterGetByKey0", result)
+		return data, fwpmError("FwpmFilterGetByKey0", result)
 	}
 }
 
@@ -1199,7 +1248,13 @@ func addTrafficBlockFilters(engine windows.Handle, filters []outsideTunnelFilter
 		kind = trafficBlockGUIDBoot
 	}
 	for i, filter := range filters {
-		if err := addTrafficBlockFilter(engine, trafficBlockFilterGUID(kind, i), filter, boot, users, pin); err != nil {
+		flags := uint32(fwpmFilterFlagPersistent)
+		if boot {
+			flags = fwpmFilterFlagBoottime
+		} else if filter.Hard {
+			flags |= fwpmFilterFlagClearActionRight
+		}
+		if err := addTrafficBlockFilter(engine, trafficBlockFilterGUID(kind, i), outsideTunnelSublayer, filter, flags, users, pin); err != nil {
 			return err
 		}
 	}
@@ -1217,7 +1272,7 @@ type filterMem struct {
 	keep  []any
 }
 
-func addTrafficBlockFilter(engine windows.Handle, key windows.GUID, filter outsideTunnelFilter, boot bool, users map[string]*userSD, pin *runtime.Pinner) error {
+func addTrafficBlockFilter(engine windows.Handle, key, sublayer windows.GUID, filter outsideTunnelFilter, flags uint32, users map[string]*userSD, pin *runtime.Pinner) error {
 	mem := &filterMem{}
 	defer mem.pin.Unpin()
 	for _, condition := range filter.Conditions {
@@ -1233,18 +1288,12 @@ func addTrafficBlockFilter(engine windows.Handle, key windows.GUID, filter outsi
 	if filter.Permit {
 		action = fwpActionPermit
 	}
-	flags := uint32(fwpmFilterFlagPersistent)
-	if boot {
-		flags = fwpmFilterFlagBoottime
-	}
-	if filter.Hard && !boot {
-		flags |= fwpmFilterFlagClearActionRight
-	}
 	layer, err := outsideTunnelLayer(filter.Layer)
 	if err != nil {
 		return err
 	}
 	built := trafficBlockWFPFilter(key, name, flags, layer, filter.Weight, action)
+	built.SubLayerKey = sublayer
 	fw := &built
 	if len(mem.conds) > 0 {
 		fw.NumFilterConditions = uint32(len(mem.conds))
@@ -1258,17 +1307,20 @@ func addTrafficBlockFilter(engine windows.Handle, key windows.GUID, filter outsi
 }
 
 func trafficBlockWFPFilter(key windows.GUID, name *uint16, flags uint32, layer windows.GUID, weight uint8, action uint32) fwpmFilter {
-	return fwpmFilter{
+	filter := fwpmFilter{
 		FilterKey:   key,
 		DisplayData: fwpmDisplayData{Name: name},
 		Flags:       flags,
-		ProviderKey: &outsideTunnelProvider,
 		LayerKey:    layer,
 		SubLayerKey: outsideTunnelSublayer,
 		WeightType:  fwpUint8Type,
 		WeightValue: uint64(weight),
 		ActionType:  action,
 	}
+	if flags != 0 {
+		filter.ProviderKey = &outsideTunnelProvider
+	}
+	return filter
 }
 
 func outsideTunnelLayer(name string) (windows.GUID, error) {
@@ -1281,10 +1333,8 @@ func outsideTunnelLayer(name string) (windows.GUID, error) {
 		return layerALEAuthConnectV6, nil
 	case outsideTunnelAccept6:
 		return layerALEAuthRecvAcceptV6, nil
-	case outsideTunnelForward4:
-		return layerIPForwardV4, nil
-	case outsideTunnelForward6:
-		return layerIPForwardV6, nil
+	case outsideTunnelFrame:
+		return layerInboundMACFrameEthernet, nil
 	default:
 		return windows.GUID{}, fmt.Errorf("unknown layer %q", name)
 	}
@@ -1311,12 +1361,21 @@ func (m *filterMem) add(c outsideTunnelCondition, users map[string]*userSD, pin 
 		luid := new(uint64)
 		*luid = c.LUID
 		m.point(conditionIPLocalInterface, fwpMatchEqual, fwpUint64Type, unsafe.Pointer(luid), luid)
-	case "forwardInterface":
-		luid := new(uint64)
-		*luid = c.LUID
-		m.point(conditionIPForwardInterface, fwpMatchEqual, fwpUint64Type, unsafe.Pointer(luid), luid)
-	case "destAddr":
-		return m.addrCond(conditionIPDestinationAddress, c.Text)
+	case "connectorless":
+		m.inlineCond(conditionL2Flags, fwpMatchFlagsNoneSet, fwpUint32Type, fwpL2ConnectorPresent)
+	case "etherType":
+		value, err := strconv.ParseUint(c.Text, 0, 16)
+		if err != nil {
+			return err
+		}
+		m.inlineCond(conditionEtherType, fwpMatchEqual, fwpUint16Type, uint32(value))
+	case "interfaceMAC":
+		if len(c.Raw) != 6 {
+			return errors.New("the frame permit requires a six-byte interface MAC address")
+		}
+		mac := new([6]byte)
+		copy(mac[:], c.Raw)
+		m.point(conditionInterfaceMACAddress, fwpMatchEqual, fwpByteArray6Type, unsafe.Pointer(mac), mac)
 	case "loopback":
 		m.inlineCond(conditionFlags, fwpMatchFlagsAllSet, fwpUint32Type, fwpConditionFlagIsLoopback)
 	case "protocol":

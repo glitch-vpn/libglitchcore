@@ -15,12 +15,11 @@ import (
 func TestWFPKeysMatchTheHeaders(t *testing.T) {
 	for name, got := range map[string][2]string{
 		"FWPM_LAYER_INBOUND_MAC_FRAME_ETHERNET": {layerInboundMACFrameEthernet.String(), "{EFFB7EDB-0055-4F9A-A231-4FF8131AD191}"},
-		"FWPM_LAYER_IPFORWARD_V4":               {layerIPForwardV4.String(), "{A82ACC24-4EE1-4EE1-B465-FD1D25CB10A4}"},
-		"FWPM_LAYER_IPFORWARD_V6":               {layerIPForwardV6.String(), "{7B964818-19C7-493A-B71F-832C3684D28C}"},
+		"FWPM_CONDITION_INTERFACE_MAC_ADDRESS":  {conditionInterfaceMACAddress.String(), "{F6E63DCE-1F4B-4C6B-B6EF-1165E71F8EE7}"},
+		"FWPM_CONDITION_ETHER_TYPE":             {conditionEtherType.String(), "{FD08948D-A219-4D52-BB98-1A5540EE7B4E}"},
+		"FWPM_CONDITION_L2_FLAGS":               {conditionL2Flags.String(), "{7BC43CBF-37BA-45F1-B74A-82FF518EEB10}"},
 		"FWPM_CONDITION_INTERFACE_INDEX":        {conditionInterfaceIndex.String(), "{667FD755-D695-434A-8AF5-D3835A1259BC}"},
 		"FWPM_CONDITION_MAC_REMOTE_ADDRESS":     {conditionMACRemoteAddress.String(), "{408F2ED4-3A70-4B4D-92A6-415AC20E2F12}"},
-		"FWPM_CONDITION_IP_FORWARD_INTERFACE":   {conditionIPForwardInterface.String(), "{1076B8A5-6323-4C5E-9810-E8D3FC9E6136}"},
-		"FWPM_CONDITION_IP_DESTINATION_ADDRESS": {conditionIPDestinationAddress.String(), "{2D79133B-B390-45C6-8699-ACACEAAFED33}"},
 	} {
 		if got[0] != got[1] {
 			t.Errorf("%s = %s, fwpmu.h says %s", name, got[0], got[1])
@@ -229,21 +228,21 @@ func TestAnIdleKeptAdapterIsNotATunnel(t *testing.T) {
 	}
 }
 
-// IsPhysical says that an interface exists and is neither the tunnel's nor a
-// loopback; whether it is up is not its question.
-func TestIsPhysicalIsExistsAndNotTheTunnelOrALoopback(t *testing.T) {
+// IsPhysical excludes both Wintun devices and loopback interfaces.
+func TestIsPhysicalExcludesWintunAndLoopback(t *testing.T) {
 	adapters, err := allAdapters()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tunnel := adapterGUID(desktopAdapterName).String()
+	sink := adapterGUID(trafficBlockSinkName).String()
 	os := &windowsHotspotOS{}
 	sawLoopback, sawDown := false, false
 	for _, adapter := range adapters {
 		if adapter.IfIndex == 0 {
 			continue
 		}
-		want := adapter.IfType != winipcfg.IfTypeSoftwareLoopback && !strings.EqualFold(adapter.AdapterName(), tunnel)
+		want := adapter.IfType != winipcfg.IfTypeSoftwareLoopback && !strings.EqualFold(adapter.AdapterName(), tunnel) && !strings.EqualFold(adapter.AdapterName(), sink)
 		if got := os.IsPhysical(adapter.IfIndex); got != want {
 			t.Errorf("IsPhysical(%d, %s, type %d) = %t, want %t", adapter.IfIndex, adapter.AdapterName(), adapter.IfType, got, want)
 		}

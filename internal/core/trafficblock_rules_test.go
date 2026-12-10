@@ -2,6 +2,7 @@ package core
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -93,20 +94,12 @@ func TestTrafficBlockFiltersPermitTheServiceAndNotTheServer(t *testing.T) {
 	}
 }
 
-func TestHotspotPermitUsesTheKnownAdapterWhenListingFails(t *testing.T) {
-	spec := outsideTunnelSpec{HotspotLUID: 42, HotspotDirect: true, TunLUID: 9}
-	next, write := planHotspotPermit(spec, true, 0, false, false, true)
-	if !write || next.HotspotLUID != 42 || next.HotspotDirect || !next.HotspotTunnel {
-		t.Fatalf("permit = %+v, write %t", next, write)
-	}
-}
-
 func TestTrafficBlockFiltersOmitWhatTheSpecDoesNotAsk(t *testing.T) {
 	filters := outsideTunnelFilters(outsideTunnelSpec{})
 	for _, filter := range filters {
 		switch filter.Name {
 		case "permit service", "permit lan", "permit hotspot dhcp", "permit hotspot dns", "permit tunnel",
-			"permit forward tunnel", "permit forward lan", "permit forward hotspot":
+			"permit uplink frames", "permit hotspot frames":
 			t.Errorf("unexpected %s", filter.Name)
 		}
 		for _, condition := range filter.Conditions {
@@ -129,15 +122,9 @@ func TestTrafficBlockBootSetHasNoServiceTunnelOrHotspot(t *testing.T) {
 	for _, filter := range filters {
 		switch filter.Name {
 		case "permit service", "permit tunnel", "permit hotspot dhcp", "permit hotspot dns",
-			"permit forward tunnel", "permit forward hotspot":
+			"permit hotspot frames":
 			t.Errorf("boot set has %s", filter.Name)
 		}
-	}
-	if hasLayer(filters, "permit own virtual", outsideTunnelConnect4) || !hasLayer(filters, "block all", outsideTunnelForward4) || !hasLayer(filters, "block all", outsideTunnelForward6) {
-		t.Fatal("boot set kept a virtual-adapter permit or dropped a forward block")
-	}
-	if !hasLayer(filters, "permit forward lan", outsideTunnelForward4) {
-		t.Fatal("boot set dropped forwarded LAN while local networks are on")
 	}
 	if !hasWeight(filters, outsideTunnelWeightLoopback) || !hasWeight(filters, outsideTunnelWeightDHCP) || !hasWeight(filters, outsideTunnelWeightDNS) || !hasWeight(filters, outsideTunnelWeightBlock) {
 		t.Fatal("boot set is missing loopback, dhcp, the dns block or the block")
@@ -148,10 +135,6 @@ func TestTrafficBlockBootSetHasNoServiceTunnelOrHotspot(t *testing.T) {
 	off := outsideTunnelBootFilters(outsideTunnelSpec{})
 	if hasWeight(off, outsideTunnelWeightLAN) {
 		t.Fatal("boot set permitted LAN with local networks off")
-	}
-	forwarded := blockFlow{name: "boot forward", layer: outsideTunnelForward4, iface: 4, egress: 5, remote: "1.1.1.1", want: false}
-	if permit, by := blockDecide(filters, forwarded); permit {
-		t.Fatalf("boot forwarded internet permitted by %s", by)
 	}
 	for _, filters := range [][]outsideTunnelFilter{off, outsideTunnelFilters(outsideTunnelSpec{})} {
 		renewal := blockFlow{layer: outsideTunnelConnect4, remote: "203.0.113.5", proto: "udp", lport: 68, rport: 67}
@@ -255,7 +238,7 @@ func TestFailedReinstallKeepsTheLANChoiceAndTheServicePermit(t *testing.T) {
 }
 
 func TestDisabledBlockAllIsNotOn(t *testing.T) {
-	layers := len(outsideTunnelLayers) + len(outsideTunnelForwardLayers)
+	layers := len(outsideTunnelLayers) + 2
 	if trafficBlockEnforcing(layers, 1) {
 		t.Fatal("a disabled block-all counted as on")
 	}
@@ -292,84 +275,58 @@ func TestEngineStartIgnoresTheRetiredBlockKey(t *testing.T) {
 	}
 }
 
-func TestForwardedFlows(t *testing.T) {
-	const tun, phys, hot, wsl = uint64(0x1111), uint64(0x2222), uint64(0x3333), uint64(0x4444)
-	full := outsideTunnelSpec{ServiceSID: "S-1-5-80-1", TunLUID: tun, LocalNetworks: true, HotspotLUID: hot}
-	lanOff := full
-	lanOff.LocalNetworks = false
-	direct := lanOff
-	direct.HotspotDirect = true
-	held := lanOff
-	viaTunnel := full
-	viaTunnel.HotspotTunnel = true
-	noHot := lanOff
-	noHot.HotspotLUID = 0
-	filters := outsideTunnelFilters(full)
-	if len(filters) > outsideTunnelFilterCap {
-		t.Fatalf("filter count = %d", len(filters))
-	}
-	for _, filter := range filters {
-		if filter.Layer != outsideTunnelForward4 && filter.Layer != outsideTunnelForward6 {
-			continue
+func TestTrafficBlockFrameSets(t *testing.T) {
+	uplink, hotspot := [6]byte{2, 1}, [6]byte{2, 2}
+	spec := outsideTunnelSpec{UplinkMACs: [][6]byte{uplink}, HotspotMAC: hotspot}
+	for _, boot := range []bool{false, true} {
+		filters := outsideTunnelFilters(spec)
+		if boot {
+			filters = outsideTunnelBootFilters(spec)
 		}
-		for _, condition := range filter.Conditions {
-			switch condition.Field {
-			case "user", "app", "remotePort", "localPort", "protocol":
-				t.Errorf("%s on %s matches %s", filter.Name, filter.Layer, condition.Field)
+		var frames, blocks int
+		types := map[string]bool{}
+		for _, filter := range filters {
+			if filter.Layer != outsideTunnelFrame {
+				if !slices.Contains(outsideTunnelLayers, filter.Layer) {
+					t.Errorf("unexpected layer %s", filter.Layer)
+				}
+				continue
 			}
+			frames++
+			if filter.Permit {
+				want := uplink
+				if filter.Name == "permit hotspot frames" {
+					want = hotspot
+					if boot {
+						t.Error("boot set permits the hotspot")
+					}
+				}
+				if filter.Weight != 15 || filter.Hard || len(filter.Conditions) != 1 ||
+					filter.Conditions[0].Field != "interfaceMAC" || !slices.Equal(filter.Conditions[0].Raw, want[:]) {
+					t.Errorf("bad frame permit: %+v", filter)
+				}
+				continue
+			}
+			blocks++
+			if filter.Weight != 0 || len(filter.Conditions) != 2 || filter.Conditions[0].Field != "etherType" ||
+				filter.Conditions[1].Field != "connectorless" {
+				t.Errorf("bad frame block: %+v", filter)
+				continue
+			}
+			types[filter.Conditions[0].Text] = true
+		}
+		want := 4
+		if boot {
+			want = 3
+		}
+		if frames != want || blocks != 2 || !types["0x0800"] || !types["0x86dd"] {
+			t.Errorf("boot %t: %d frame filters, %d blocks, types %v", boot, frames, blocks, types)
 		}
 	}
-	for _, layer := range outsideTunnelForwardLayers {
-		if !hasLayer(filters, "block all", layer) || !hasLayer(outsideTunnelFilters(lanOff), "block all", layer) {
-			t.Errorf("forward layer %s has no block", layer)
-		}
-	}
-	cases := []struct {
-		spec outsideTunnelSpec
-		flow blockFlow
-	}{
-		{full, blockFlow{name: "wsl to the internet", layer: outsideTunnelForward4, iface: wsl, egress: phys, remote: "1.1.1.1", want: false}},
-		{full, blockFlow{name: "wsl out the tunnel", layer: outsideTunnelForward4, iface: wsl, egress: tun, remote: "1.1.1.1", want: true}},
-		{full, blockFlow{name: "wsl to the lan", layer: outsideTunnelForward4, iface: wsl, egress: phys, remote: "192.168.1.10", want: true}},
-		{lanOff, blockFlow{name: "wsl to the lan, local networks off", layer: outsideTunnelForward4, iface: wsl, egress: phys, remote: "192.168.1.10", want: false}},
-		{full, blockFlow{name: "wsl to cgnat", layer: outsideTunnelForward4, iface: wsl, egress: phys, remote: "100.64.1.1", want: false}},
-		{full, blockFlow{name: "reply from the tunnel to wsl", layer: outsideTunnelForward4, iface: tun, egress: wsl, remote: "172.28.0.2", want: true}},
-		{lanOff, blockFlow{name: "reply from the tunnel to wsl, local networks off", layer: outsideTunnelForward4, iface: tun, egress: wsl, remote: "172.28.0.2", want: false}},
-		{lanOff, blockFlow{name: "reply from the physical nic to wsl", layer: outsideTunnelForward4, iface: phys, egress: wsl, remote: "172.28.0.2", want: false}},
-		{full, blockFlow{name: "tunnel arrival forwarded out the physical nic", layer: outsideTunnelForward4, iface: tun, egress: phys, remote: "1.1.1.1", want: false}},
-		{direct, blockFlow{name: "hotspot guest to the internet", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: true}},
-		{direct, blockFlow{name: "reply out the hotspot", layer: outsideTunnelForward4, iface: phys, egress: hot, remote: "192.168.137.20", want: true}},
-		{held, blockFlow{name: "hotspot guest while the switch holds", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: false}},
-		{viaTunnel, blockFlow{name: "hotspot guest out a physical nic while tunneled", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: false}},
-		{viaTunnel, blockFlow{name: "hotspot guest out the tunnel", layer: outsideTunnelForward4, iface: hot, egress: tun, remote: "8.8.8.8", want: true}},
-		{viaTunnel, blockFlow{name: "reply from the tunnel to the hotspot", layer: outsideTunnelForward4, iface: tun, egress: hot, remote: "8.8.8.8", want: true}},
-		{noHot, blockFlow{name: "hotspot guest with sharing off", layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8", want: false}},
-		{lanOff, blockFlow{name: "hotspot guest ipv6", layer: outsideTunnelForward6, iface: hot, egress: phys, remote: "2001:db8::1", want: false}},
-		{full, blockFlow{name: "forwarded ipv6 to the lan", layer: outsideTunnelForward6, iface: wsl, egress: phys, remote: "fe80::1", want: true}},
-		{lanOff, blockFlow{name: "forwarded ipv6 to the internet", layer: outsideTunnelForward6, iface: wsl, egress: phys, remote: "2001:db8::1", want: false}},
-		{full, blockFlow{name: "neither tunnel nor lan nor hotspot", layer: outsideTunnelForward4, iface: phys, egress: phys, remote: "9.9.9.9", want: false}},
-		{full, blockFlow{name: "pc to wsl", layer: outsideTunnelConnect4, iface: wsl, remote: "172.28.0.2", proto: "tcp", rport: 22, want: true}},
-		{lanOff, blockFlow{name: "pc to wsl, local networks off", layer: outsideTunnelConnect4, iface: wsl, remote: "172.28.0.2", proto: "tcp", rport: 22, want: false}},
-		{full, blockFlow{name: "wsl to a pc service", layer: outsideTunnelAccept4, iface: wsl, remote: "172.28.0.1", proto: "tcp", lport: 22, rport: 40000, want: true}},
-		{lanOff, blockFlow{name: "pc to the internet on a private adapter", layer: outsideTunnelConnect4, iface: wsl, remote: "1.1.1.1", proto: "tcp", rport: 443, want: false}},
-		{lanOff, blockFlow{name: "pc to wsl on the physical adapter", layer: outsideTunnelConnect4, iface: phys, remote: "172.28.0.2", proto: "tcp", rport: 22, want: false}},
-		{lanOff, blockFlow{name: "pc to the lan with local networks off", layer: outsideTunnelConnect4, iface: phys, remote: "192.168.1.10", proto: "tcp", rport: 445, want: false}},
-	}
-	for _, c := range cases {
-		got, by := blockDecide(outsideTunnelFilters(c.spec), c.flow)
-		if got != c.flow.want {
-			t.Errorf("%s: permit=%v by %s, want %v", c.flow.name, got, by, c.flow.want)
-		}
-	}
-	boot := outsideTunnelBootFilters(lanOff)
-	guest := blockFlow{layer: outsideTunnelForward4, iface: hot, egress: phys, remote: "8.8.8.8"}
-	if permit, by := blockDecide(boot, guest); permit {
-		t.Fatalf("boot set permitted a hotspot guest by %s", by)
-	}
-	for _, filter := range outsideTunnelFilters(full) {
-		if filter.Name == "permit own virtual" {
-			t.Fatal("a virtual-adapter permit was installed")
-		}
+	permit := trafficBlockFramePermit()
+	if !permit.Permit || permit.Hard || permit.Weight != 14 || permit.Layer != outsideTunnelFrame ||
+		len(permit.Conditions) != 1 || permit.Conditions[0].Field != "connectorless" {
+		t.Errorf("bad dynamic permit: %+v", permit)
 	}
 }
 
@@ -378,7 +335,6 @@ type blockFlow struct {
 	layer    string
 	service  bool
 	iface    uint64
-	egress   uint64
 	remote   string
 	proto    string
 	lport    int
@@ -419,8 +375,6 @@ func blockMatch(filter outsideTunnelFilter, flow blockFlow) bool {
 				any = flow.service && condition.Text != ""
 			case "interface":
 				any = any || condition.LUID == flow.iface
-			case "forwardInterface":
-				any = any || condition.LUID == flow.egress
 			case "loopback":
 				any = flow.loopback
 			case "protocol":
@@ -429,7 +383,7 @@ func blockMatch(filter outsideTunnelFilter, flow blockFlow) bool {
 				any = any || condition.Text == strconv.Itoa(flow.lport)
 			case "remotePort", "icmpCode":
 				any = any || condition.Text == strconv.Itoa(flow.rport)
-			case "remoteAddr", "destAddr":
+			case "remoteAddr":
 				prefix, err := netip.ParsePrefix(condition.Text)
 				addr, err2 := netip.ParseAddr(flow.remote)
 				any = any || (err == nil && err2 == nil && prefix.Contains(addr))
