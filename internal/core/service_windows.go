@@ -130,9 +130,9 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) int {
 
 // push queues msg. A traffic-block event replaces an older one still queued
 // and keeps notKept from the one it replaces, so that notice is still sent.
-// A full queue gives up some other frame before it gives up a 601, so a
-// slow client reads the block as it is. An own-traffic invalidation that does
-// not fit cancels the subscriber: losing it must tear the stream down.
+// A full queue drops the oldest frame that is neither an own-traffic
+// invalidation nor a 601. If every frame is one of those, the subscriber is
+// cancelled: losing an invalidation must tear the stream down.
 func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,10 +147,9 @@ func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
 				return true
 			}
 		}
-		if len(s.queue) >= serviceEventQueueCap {
-			s.queue = append(s.queue[1:], msg)
-			s.notify()
-			return true
+		if len(s.queue) >= serviceEventQueueCap && !s.dropOldestOrdinaryFrame() {
+			s.cancel()
+			return false
 		}
 	}
 	if len(s.queue) >= serviceEventQueueCap {
@@ -162,6 +161,17 @@ func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
 	s.queue = append(s.queue, msg)
 	s.notify()
 	return true
+}
+
+func (s *serviceEventSubscriber) dropOldestOrdinaryFrame() bool {
+	for i, queued := range s.queue {
+		if queued == ownTrafficInvalidationFrame || serviceEventIsTrafficBlock(queued) {
+			continue
+		}
+		s.queue = append(s.queue[:i], s.queue[i+1:]...)
+		return true
+	}
+	return false
 }
 
 func (s *serviceEventSubscriber) notify() {

@@ -327,6 +327,42 @@ func TestReplacingATrafficBlockKeepsNotKept(t *testing.T) {
 	}
 }
 
+func TestFullQueueDoesNotDropTheOwnTrafficInvalidation(t *testing.T) {
+	cancelled := false
+	sub := &serviceEventSubscriber{
+		wake:   make(chan struct{}, 1),
+		queue:  []string{ownTrafficInvalidationFrame},
+		cancel: func() { cancelled = true },
+	}
+	for range serviceEventQueueCap - 1 {
+		if !sub.push(`{"type":"status","code":300}`, false) {
+			t.Fatal("the queue did not fill")
+		}
+	}
+	const block = `{"type":"status","code":601,"message":"{\"on\":true}"}`
+	if !sub.push(block, false) {
+		t.Fatal("the traffic block was not queued")
+	}
+	if cancelled || len(sub.queue) != serviceEventQueueCap || sub.queue[0] != ownTrafficInvalidationFrame || !slices.Contains(sub.queue, block) {
+		t.Fatalf("cancelled=%t queue=%q", cancelled, sub.queue[:2])
+	}
+}
+
+func TestFullQueueOfProtectedFramesCancelsTheSubscriber(t *testing.T) {
+	cancelled := false
+	sub := &serviceEventSubscriber{
+		wake:   make(chan struct{}, 1),
+		cancel: func() { cancelled = true },
+	}
+	for range serviceEventQueueCap {
+		sub.queue = append(sub.queue, ownTrafficInvalidationFrame)
+	}
+	const block = `{"type":"status","code":601,"message":"{\"on\":true}"}`
+	if sub.push(block, false) || !cancelled || len(sub.queue) != serviceEventQueueCap || sub.queue[0] != ownTrafficInvalidationFrame {
+		t.Fatalf("cancelled=%t accepted a 601 by dropping a protected frame, queue=%d", cancelled, len(sub.queue))
+	}
+}
+
 func TestNotKeptIsAckedAfterTheWrite(t *testing.T) {
 	acked := make(chan struct{}, 1)
 	previous := ackStoredTrafficBlockNotKept
