@@ -219,8 +219,18 @@ provider is gone, and tells a running service to read the block again. If BFE
 does not start after a boot, the boot-time filters hold and neither the app
 nor `repair` can open a WFP session until it does. Off
 Windows it answers 3.
-A server given by name does not resolve while the block is on until the
-service resolves the first hop itself.
+With the native TUN build, the service keeps a separate **Glitch Kill Switch**
+adapter up while the switch is on. It drops forwarded public traffic that
+reaches it. A connected VPN tunnel takes priority, and the sink leaves private
+ranges available to the LAN policy. Hotspot guests' public traffic follows
+the same routes. Ethernet frame filters hold connectorless virtual adapters
+at boot and when the service loses the sink. The tun2socks build uses those
+filters without a sink, so WSL has no network while the switch is on.
+
+Event 601 can report an adapter error with `on:true` because the frame
+filters are active. Repair may stop the service to release its dynamic frame
+permit. Xray resolves first-hop names through the physical interface's DNS
+servers while the switch is on. Trial IDs fit in a JSON safe integer.
 
 Registering a status port over a live engine replays the current state —
 connected status, server, external IP, stats — so a restarted UI restores

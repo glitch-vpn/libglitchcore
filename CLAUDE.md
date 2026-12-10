@@ -128,6 +128,28 @@ Adding a code means: const in `controller.go`, the same value in the plugin's
 subtest. Payload fields are add-only — the plugin parses leniently but renames
 break it.
 
+### Traffic block (Windows)
+
+A kept block installs persistent and boot-time ALE and inbound Ethernet frame
+filters. Connectorless IPv4 and IPv6 frames are held when the service is
+absent. A connectorless adapter with a gateway-backed default route is
+permitted by its interface MAC. The persistent set also permits the hotspot's
+interface while the service shares it.
+
+The service keeps a separate Wintun adapter, Glitch Kill Switch, up while
+the block is on. It drains public traffic that reaches it. The route list
+leaves the private ranges to the LAN. Both native tunnels install equal or
+more specific routes at a lower metric. The service's frame permit lives in a
+dynamic WFP session and requires the sink and all its routes. The service
+closes that permit before replacing the static filters or removing the sink.
+If parking fails, event 601 carries the error and the frame block stays in
+effect. The tun2socks variant has no sink or dynamic frame permit. WSL loses
+network access while the traffic block is on in that variant.
+
+When the block is on, xray resolves first-hop names on the physical default
+interface using that interface's DNS servers. It retries truncated UDP
+answers over TCP on the same interface.
+
 ### Hotspot sharing (Windows)
 
 `PrepareHotspot()` and `SetHotspotSharing(json)` (`{"on","blockWhileTunnelDown","blockedClients":[MAC…]}`,
