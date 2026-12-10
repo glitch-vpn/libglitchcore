@@ -215,7 +215,9 @@ when the block-all filters are missing or disabled and true when they are in
 effect. The installer sets the service SID type, auto-start and the BFE
 dependency; the core does not change them. The service binary run elevated
 as `repair` deletes the filters with no service and no network, confirms the
-provider is gone, and tells a running service to read the block again. Off
+provider is gone, and tells a running service to read the block again. If BFE
+does not start after a boot, the boot-time filters hold and neither the app
+nor `repair` can open a WFP session until it does. Off
 Windows it answers 3.
 A server given by name does not resolve while the block is on until the
 service resolves the first hop itself.
