@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 )
 
 // A ping run over thousands of gRPC servers that accept and hold leaves no
@@ -15,13 +17,14 @@ import (
 //
 //	go test -tags with_gvisor -run '^$' -bench ProbeRun -benchtime 1x ./internal/pinger
 //
-// It reports the run's time, the most goroutines it held, and the clients and
-// connections still there ten seconds after it.
+// It reports the run's time, the most goroutines it held, and the clients,
+// map entries and connections still there twenty seconds after it, which is
+// longer than the sweep keeps a closed instance in view.
 func BenchmarkProbeRunLeavesNoGRPCClients(b *testing.B) {
 	const (
 		probes      = 4000
 		concurrency = 256
-		rest        = 10 * time.Second
+		rest        = 20 * time.Second
 	)
 	for range b.N {
 		var dials, closed []*atomic.Int32
@@ -63,13 +66,15 @@ func BenchmarkProbeRunLeavesNoGRPCClients(b *testing.B) {
 			open += dials[i].Load() - closed[i].Load()
 		}
 		clients := grpcClientGoroutines()
+		pinned := xraydialer.PinnedClients()
 		b.ReportMetric(elapsed.Seconds(), "run-s")
 		b.ReportMetric(float64(peak.Load()), "peak-goroutines")
 		b.ReportMetric(float64(clients), "clients-left")
+		b.ReportMetric(float64(pinned), "map-entries-left")
 		b.ReportMetric(float64(open), "connections-left")
-		b.Logf("run %.2fs, peak goroutines %d, %d gRPC clients and %d connections left %v after", elapsed.Seconds(), peak.Load(), clients, open, rest)
-		if clients != 0 || open != 0 {
-			b.Fatal("a gRPC client or a connection outlived the run")
+		b.Logf("run %.2fs, peak goroutines %d, %d gRPC clients, %d map entries and %d connections left %v after", elapsed.Seconds(), peak.Load(), clients, pinned, open, rest)
+		if clients != 0 || pinned != 0 || open != 0 {
+			b.Fatal("a gRPC client, a map entry or a connection outlived the run")
 		}
 	}
 }

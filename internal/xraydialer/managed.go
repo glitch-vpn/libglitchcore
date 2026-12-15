@@ -59,8 +59,8 @@ func EnableManagedSockets() {
 type managedSystemDialer struct{ internet.DefaultSystemDialer }
 
 func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
-	if strings.HasPrefix(opts.GetInterface(), sessionSocketPrefix) {
-		return d.dialSession(ctx, src, dst, opts)
+	if strings.HasPrefix(opts.GetInterface(), instanceSocketPrefix) {
+		return d.dialInstance(ctx, src, dst, opts)
 	}
 	if opts == nil || !strings.HasPrefix(opts.Interface, managedSocketPrefix) {
 		return d.DefaultSystemDialer.Dial(ctx, src, dst, opts)

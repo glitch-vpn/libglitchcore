@@ -18,7 +18,7 @@ type xrayState struct {
 	xrayLife       context.Context
 	xrayLifeCancel context.CancelFunc
 	xrayManaged    *xrayManagedSession
-	xraySockets    *xraydialer.SessionSockets
+	xraySockets    *xraydialer.InstanceSockets
 	// Read without coreMutex, which a start or a stop holds for its whole run;
 	// the manager's counters are atomics.
 	xrayTraffic atomic.Pointer[xrayTrafficSource]

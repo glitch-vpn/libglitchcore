@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/splithttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
@@ -51,9 +51,9 @@ func holdListener(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// dialingInstance starts a probe instance and dials through it, so the
-// transport it uses opens a client.
-func dialingInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *internet.MemoryStreamConfig) {
+// startedInstance starts a probe instance toward a server that holds its
+// connections.
+func startedInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *internet.MemoryStreamConfig) {
 	t.Helper()
 	link := fmt.Sprintf(linkFormat, holdListener(t))
 	res, err := xrayconfig.BuildProbeConfig(t.Context(), link)
@@ -76,6 +76,10 @@ func dialingInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *inte
 	if len(streams) != 1 {
 		t.Fatalf("instance has %d stream settings", len(streams))
 	}
+	return inst, streams[0]
+}
+
+func dialInBackground(inst *xrayCore.Instance) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -83,7 +87,15 @@ func dialingInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *inte
 			_ = conn.Close()
 		}
 	}()
-	return inst, streams[0]
+}
+
+// dialingInstance starts a probe instance and dials through it, so the
+// transport it uses opens a client.
+func dialingInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *internet.MemoryStreamConfig) {
+	t.Helper()
+	inst, stream := startedInstance(t, linkFormat)
+	dialInBackground(inst)
+	return inst, stream
 }
 
 func hasGRPCClient(stream *internet.MemoryStreamConfig) *connectivity.State {
@@ -132,6 +144,77 @@ func TestLinkedMapsSeeDials(t *testing.T) {
 	waitFor(t, "an XHTTP client in the linked map", 3*time.Second, func() bool { return hasXHTTPClient(xhttpStream) })
 }
 
+// A dial delayed until after the instance closed, and past the sweep's
+// attention, builds a client that is refused and then closed, not one that
+// redials for ever.
+func TestLateClientOfAClosedInstanceIsClosed(t *testing.T) {
+	t.Parallel()
+	inst, stream := startedInstance(t, grpcLinkFormat)
+	globalDialerAccess.Lock()
+	dialInBackground(inst)
+	time.Sleep(200 * time.Millisecond)
+	// Close without handing the stream settings to the sweep.
+	sockets, _ := probeSockets.LoadAndDelete(inst)
+	sockets.(*InstanceSockets).Close()
+	if err := inst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	globalDialerAccess.Unlock()
+	waitFor(t, "the late client to be closed", 4*time.Second, func() bool { return hasGRPCClient(stream) == nil })
+	time.Sleep(2 * time.Second)
+	if state := hasGRPCClient(stream); state != nil {
+		t.Fatalf("a client is back in the map: %v", *state)
+	}
+}
+
+// The sweep edits xray's maps under the mutexes xray itself holds. A renamed
+// mutex still links, to a private one that guards nothing, so the test holds
+// each linked mutex and checks that xray's dial waits for it.
+func TestLinkedMutexesGuardXraysMaps(t *testing.T) {
+	cases := []struct {
+		name   string
+		format string
+		mutex  *sync.Mutex
+		has    func(*internet.MemoryStreamConfig) bool
+	}{
+		{"grpc", grpcLinkFormat, &globalDialerAccess, func(stream *internet.MemoryStreamConfig) bool {
+			for key := range globalDialerMap {
+				if key.MemoryStreamConfig == stream {
+					return true
+				}
+			}
+			return false
+		}},
+		{"xhttp", xhttpLinkFormat, &xhttpDialerAccess, func(stream *internet.MemoryStreamConfig) bool {
+			for key := range xhttpDialerMap {
+				if key.MemoryStreamConfig == stream {
+					return true
+				}
+			}
+			return false
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			inst, stream := startedInstance(t, c.format)
+			defer Close(inst)
+			c.mutex.Lock()
+			dialInBackground(inst)
+			time.Sleep(300 * time.Millisecond)
+			during := c.has(stream)
+			c.mutex.Unlock()
+			if during {
+				t.Fatal("xray changed its map while the linked mutex was held")
+			}
+			waitFor(t, "xray's dial to continue once the mutex is released", 3*time.Second, func() bool {
+				c.mutex.Lock()
+				defer c.mutex.Unlock()
+				return c.has(stream)
+			})
+		})
+	}
+}
+
 // The sweep takes the clients of a closed instance and leaves another
 // instance's alone.
 func TestSweepTakesAClosedInstancesClientsOnly(t *testing.T) {
@@ -167,7 +250,6 @@ func TestPointerLeavesTheSweepAfterAQuietPeriod(t *testing.T) {
 		lastSeen: map[*internet.MemoryStreamConfig]time.Time{stream: time.Now().Add(-quietPeriod - time.Second)},
 		running:  true,
 	}
-	held := map[*internet.MemoryStreamConfig][]*splithttp.XmuxClient{}
 	entry := func() *grpc.ClientConn {
 		globalDialerAccess.Lock()
 		defer globalDialerAccess.Unlock()
@@ -186,7 +268,7 @@ func TestPointerLeavesTheSweepAfterAQuietPeriod(t *testing.T) {
 	globalDialerMap[key] = conn
 	globalDialerAccess.Unlock()
 
-	if !sweeper.sweepOnce(held) {
+	if !sweeper.sweepOnce() {
 		t.Fatal("a pointer with a client left the sweep")
 	}
 	if state := conn.GetState(); state != connectivity.Shutdown {
@@ -195,11 +277,11 @@ func TestPointerLeavesTheSweepAfterAQuietPeriod(t *testing.T) {
 	if got := entry(); !sweeper.standIn.is(got) || got.GetState() == connectivity.Shutdown {
 		t.Fatalf("the map holds %v after the sweep, want the live stand-in", got)
 	}
-	if !sweeper.sweepOnce(held) {
+	if !sweeper.sweepOnce() {
 		t.Fatal("a pointer left the sweep right after its last client")
 	}
 	sweeper.lastSeen[stream] = time.Now().Add(-quietPeriod)
-	if sweeper.sweepOnce(held) {
+	if sweeper.sweepOnce() {
 		t.Fatal("a pointer stayed in the sweep after a quiet period")
 	}
 	if entry() != nil {

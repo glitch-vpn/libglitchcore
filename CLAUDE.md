@@ -88,7 +88,7 @@ internal/
   linkrelay/               # OpenLinkRelay/CloseLinkRelay: a loopback SOCKS5 listener over that dial, no session
   linkcheck/               # CheckLinks: offline per-engine link checks
   linkverdict/             # refusal codes and safe verdict details
-  xraydialer/              # xray system dialer, session-owned server sockets, sweep of a closed instance's gRPC/XHTTP clients
+  xraydialer/              # xray system dialer, sockets each instance dials under a tag of its own (closed with it), sweep of its gRPC/XHTTP map entries
   xraydialer/instance/     # xray instance construction and outbound checks
   liveness/                # up/down debounce tracker
   smoke/                   # end-to-end self-verification (integration tag)

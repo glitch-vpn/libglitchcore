@@ -17,6 +17,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,7 +37,7 @@ func TestProbeClosesTheHTTP2ConnectionsOfAnXHTTPServer(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(target.Close)
-	serverSecurity, linkQuery := pinnedTLS(t)
+	serverSecurity, linkQuery := pinnedTLS(t, "h2")
 	frontPort, open := countOpenConnections(t, startXHTTPServer(t, serverSecurity))
 
 	link := fmt.Sprintf("vless://%s@127.0.0.1:%d?type=xhttp&path=/x&mode=packet-up&%s", xhttpTestID, frontPort, linkQuery)
@@ -43,9 +45,70 @@ func TestProbeClosesTheHTTP2ConnectionsOfAnXHTTPServer(t *testing.T) {
 	if len(results) != 1 || !results[0].Alive {
 		t.Fatalf("probe = %+v", results)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	waitForNoOpenConnections(t, open)
+}
+
+// An HTTP/1.1 upload connection that xray parks in a pool, and a TLS handshake
+// a peer never answers, are both closed with the probe that opened them.
+func TestProbeClosesTheHTTP1UploadConnectionsOfAnXHTTPServer(t *testing.T) {
+	t.Parallel()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(target.Close)
+	serverSecurity, linkQuery := pinnedTLS(t, "http/1.1")
+	frontPort, open := countOpenConnections(t, startXHTTPServer(t, serverSecurity))
+
+	link := fmt.Sprintf("vless://%s@127.0.0.1:%d?type=xhttp&path=/x&mode=packet-up&%s", xhttpTestID, frontPort, linkQuery)
+	results := Measure(Request{Engine: "xray", Links: []string{link}, ProbeURL: target.URL, TimeoutMs: 5000})
+	if len(results) != 1 || !results[0].Alive {
+		t.Fatalf("probe = %+v", results)
+	}
+	waitForNoOpenConnections(t, open)
+}
+
+func TestProbeClosesTheCleartextHTTP1ConnectionsOfAnXHTTPServer(t *testing.T) {
+	t.Parallel()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(target.Close)
+	frontPort, open := countOpenConnections(t, startXHTTPServer(t, `"security":"none"`))
+
+	link := fmt.Sprintf("vless://%s@127.0.0.1:%d?type=xhttp&path=/x&mode=packet-up&security=none", xhttpTestID, frontPort)
+	results := Measure(Request{Engine: "xray", Links: []string{link}, ProbeURL: target.URL, TimeoutMs: 5000})
+	if len(results) != 1 || !results[0].Alive {
+		t.Fatalf("probe = %+v", results)
+	}
+	waitForNoOpenConnections(t, open)
+}
+
+func TestProbeClosesAnXHTTPTLSHandshakeThePeerNeverAnswers(t *testing.T) {
+	t.Parallel()
+	dials, closed, port := acceptAndHold(t)
+	link := fmt.Sprintf("vless://%s@127.0.0.1:%d?type=xhttp&path=/x&mode=packet-up&security=tls&alpn=h2&sni=entry.test&pcs=%s",
+		xhttpTestID, port, strings.Repeat("ab", 32))
+	results := Measure(Request{Engine: "xray", Links: []string{link}, ProbeURL: "http://127.0.0.1:1/", TimeoutMs: 1000})
+	if len(results) != 1 || results[0].Alive {
+		t.Fatalf("probe = %+v", results)
+	}
+	if dials.Load() == 0 {
+		t.Fatal("the probe never dialed the server")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for dials.Load() != closed.Load() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if left := dials.Load() - closed.Load(); left != 0 {
+		t.Fatalf("%d connections to the silent server still open after the probe", left)
+	}
+}
+
+func waitForNoOpenConnections(t *testing.T, open *atomic.Int32) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
 	for open.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 	if n := open.Load(); n != 0 {
 		t.Fatalf("%d connections to the server still open after the probe", n)
@@ -96,7 +159,7 @@ func startXHTTPServer(t *testing.T, security string) int {
 }
 
 // pinnedTLS gives the server a self-signed certificate and the link its pin.
-func pinnedTLS(t *testing.T) (string, string) {
+func pinnedTLS(t *testing.T, alpn string) (string, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -122,8 +185,8 @@ func pinnedTLS(t *testing.T) (string, string) {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 	sum := sha256.Sum256(der)
-	server := fmt.Sprintf(`"security":"tls","tlsSettings":{"alpn":["h2"],"certificates":[{"certificate":[%q],"key":[%q]}]}`, certPEM, keyPEM)
-	return server, fmt.Sprintf("security=tls&alpn=h2&sni=entry.test&pcs=%s", hex.EncodeToString(sum[:]))
+	server := fmt.Sprintf(`"security":"tls","tlsSettings":{"alpn":[%q],"certificates":[{"certificate":[%q],"key":[%q]}]}`, alpn, certPEM, keyPEM)
+	return server, fmt.Sprintf("security=tls&alpn=%s&sni=entry.test&pcs=%s", url.QueryEscape(alpn), hex.EncodeToString(sum[:]))
 }
 
 // countOpenConnections forwards to the server and counts the connections

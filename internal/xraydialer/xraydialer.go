@@ -9,10 +9,13 @@ package xraydialer
 
 import (
 	"context"
+	"sync"
 
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 	xrayCore "github.com/xtls/xray-core/core"
 )
+
+var probeSockets sync.Map
 
 // NewSession builds the session's instance, which keeps the system dialer
 // until EndSession.
@@ -27,9 +30,19 @@ func EndSession(inst *xrayCore.Instance) {
 
 // NewProbe builds an instance whose outbounds resolve nothing through the
 // system dialer and use no dialer proxy, as a ping's do, and gives the dialer
-// back to the running session.
+// back to the running session. Every socket it dials is closed by Close.
 func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
-	return instance.NewProbe(cfg)
+	sockets, err := bindProbeSockets(cfg)
+	if err != nil {
+		return nil, err
+	}
+	inst, err := instance.NewProbe(cfg)
+	if err != nil {
+		sockets.Close()
+		return nil, err
+	}
+	probeSockets.Store(inst, sockets)
+	return inst, nil
 }
 
 // Release lets go of the last instance's DNS client and outbound manager, and

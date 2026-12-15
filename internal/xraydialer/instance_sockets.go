@@ -21,17 +21,18 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const sessionSocketPrefix = "glitch-server-socket:"
+const instanceSocketPrefix = "glitch-server-socket:"
 
-var sessionSocketDials sync.Map
+var instanceSocketDials sync.Map
 
-type sessionSocketDial struct {
-	session       *SessionSockets
+type instanceSocketDial struct {
+	sockets       *InstanceSockets
 	interfaceName string
 	hasOptions    bool
 }
 
-type SessionSockets struct {
+// InstanceSockets holds the sockets one xray instance dials under its own tags.
+type InstanceSockets struct {
 	mu          sync.Mutex
 	dials       context.Context
 	cancelDials context.CancelFunc
@@ -41,19 +42,41 @@ type SessionSockets struct {
 	managed     []*managedSocket
 }
 
-func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*SessionSockets, error) {
-	s := &SessionSockets{conns: make(map[uint64]func())}
+// BindSessionSockets marks the sockets of the session's server dials, and of
+// the outbounds that carry the app's own traffic, as the session's.
+func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*InstanceSockets, error) {
+	return bindSockets(cfg, func(tag string) bool {
+		_, managed := res.ServerDials[tag]
+		return managed || slices.Contains(res.TrafficTags, tag)
+	})
+}
+
+// bindProbeSockets marks every outbound's sockets as the instance's own.
+func bindProbeSockets(cfg *xrayCore.Config) (*InstanceSockets, error) {
+	return bindSockets(cfg, func(string) bool { return true })
+}
+
+// bindSockets gives the sockets of the outbounds that include accepts a tag
+// of the instance built from cfg. Closing the returned value retires the tag:
+// a dial under it, from a retry loop that outlives the instance, is refused
+// before it reaches the network.
+func bindSockets(cfg *xrayCore.Config, include func(tag string) bool) (*InstanceSockets, error) {
+	InstallManagedDialer()
+	s := &InstanceSockets{conns: make(map[uint64]func())}
 	s.dials, s.cancelDials = context.WithCancel(context.Background())
 	for _, ob := range cfg.Outbound {
-		if _, managed := res.ServerDials[ob.Tag]; !managed && !slices.Contains(res.TrafficTags, ob.Tag) {
+		if !include(ob.Tag) {
 			continue
 		}
-		msg, err := ob.SenderSettings.GetInstance()
-		if err != nil {
-			s.Close()
-			return nil, err
+		sender := &proxyman.SenderConfig{}
+		if ob.SenderSettings != nil {
+			msg, err := ob.SenderSettings.GetInstance()
+			if err != nil {
+				s.Close()
+				return nil, err
+			}
+			sender = msg.(*proxyman.SenderConfig)
 		}
-		sender := msg.(*proxyman.SenderConfig)
 		if sender.StreamSettings == nil {
 			sender.StreamSettings = &internet.StreamConfig{}
 		}
@@ -66,14 +89,14 @@ func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*Ses
 	return s, nil
 }
 
-func (s *SessionSockets) markStream(stream *internet.StreamConfig) error {
+func (s *InstanceSockets) markStream(stream *internet.StreamConfig) error {
 	opts := stream.SocketSettings
 	if entry, ok := managedSockets.Load(opts.GetInterface()); ok {
 		s.managed = append(s.managed, entry.(*managedSocket))
 	} else {
 		// A stream's options also reach transport redials with detached contexts.
-		marker := sessionSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
-		sessionSocketDials.Store(marker, sessionSocketDial{s, opts.GetInterface(), opts != nil})
+		marker := instanceSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
+		instanceSocketDials.Store(marker, instanceSocketDial{s, opts.GetInterface(), opts != nil})
 		s.markers = append(s.markers, marker)
 		if opts == nil {
 			opts = &internet.SocketConfig{}
@@ -100,21 +123,23 @@ func (s *SessionSockets) markStream(stream *internet.StreamConfig) error {
 	return nil
 }
 
-func (s *SessionSockets) Reset() {
+func (s *InstanceSockets) Reset() {
 	s.closeSockets(false)
 	for _, managed := range s.managed {
 		managed.reset()
 	}
 }
 
-func (s *SessionSockets) Close() {
+// Close retires the tags and closes every socket still open under them, one
+// after another.
+func (s *InstanceSockets) Close() {
 	for _, marker := range s.markers {
-		sessionSocketDials.Delete(marker)
+		instanceSocketDials.Delete(marker)
 	}
 	s.closeSockets(true)
 }
 
-func (s *SessionSockets) closeSockets(final bool) {
+func (s *InstanceSockets) closeSockets(final bool) {
 	s.mu.Lock()
 	if s.conns == nil {
 		s.mu.Unlock()
@@ -133,19 +158,20 @@ func (s *SessionSockets) closeSockets(final bool) {
 	}
 }
 
-func (d *managedSystemDialer) dialSession(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
-	entry, ok := sessionSocketDials.Load(opts.Interface)
+func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	entry, ok := instanceSocketDials.Load(opts.Interface)
 	if !ok {
+		sweep.refused(opts.Interface)
 		return nil, net.ErrClosed
 	}
-	marked := entry.(sessionSocketDial)
+	marked := entry.(instanceSocketDial)
 	if marked.hasOptions {
 		opts = proto.CloneOf(opts)
 		opts.Interface = marked.interfaceName
 	} else {
 		opts = nil
 	}
-	s := marked.session
+	s := marked.sockets
 	s.mu.Lock()
 	dials := s.dials
 	s.mu.Unlock()
@@ -176,7 +202,7 @@ func (d *managedSystemDialer) dialSession(ctx context.Context, src xrayNet.Addre
 }
 
 // Track the socket itself so QUIC and Vision retain its native interfaces.
-func rememberSocket[T any](s *SessionSockets, socket *T, closeSocket func(*T) error) {
+func rememberSocket[T any](s *InstanceSockets, socket *T, closeSocket func(*T) error) {
 	ref := weak.Make(socket)
 	s.next++
 	key := s.next

@@ -6,13 +6,11 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"reflect"
 	"sync"
 	"time"
 	"unsafe"
 
-	"github.com/xtls/xray-core/common"
 	xnet "github.com/xtls/xray-core/common/net"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/outbound"
@@ -27,11 +25,14 @@ type dialerConf struct {
 	*internet.MemoryStreamConfig
 }
 
-// Closing an instance does not close the gRPC or XHTTP clients it dialed.
-// xray keeps each in a process-wide map, keyed by destination and the stream
-// settings pointer, and a gRPC client whose server never answered redials
-// for ever. The names are xray's. A rename still links and leaves the map
-// in this file empty; TestLinkedMapsSeeDials is what fails.
+// Closing an instance does not remove the gRPC or XHTTP clients it dialed
+// from xray's maps. xray keeps each in a process-wide map, keyed by
+// destination and the stream settings pointer, and a gRPC client whose
+// server never answered redials for ever. The sockets are closed by
+// InstanceSockets; the sweep ends the clients that wrap them and empties the
+// maps. The names are xray's. A rename still links and leaves the map in
+// this file empty; TestLinkedMapsSeeDials is what fails, and
+// TestLinkedMutexesGuardXraysMaps for a mutex.
 //
 //go:linkname globalDialerMap github.com/xtls/xray-core/transport/internet/grpc.globalDialerMap
 var globalDialerMap map[dialerConf]*grpc.ClientConn
@@ -63,13 +64,17 @@ const (
 	quietPeriod = 2 * retryLoopBound
 )
 
-// Close closes the instance and hands the clients it dialed to the sweep.
-// It takes none of xray's locks, so a run of thousands of probes closes
-// without queueing on them. A client another instance dialed is not touched:
-// each is keyed by its own instance's stream settings.
+// Close closes the instance, every socket it dialed and, through the sweep,
+// the clients it left in xray's maps. The sockets close first, outside any of
+// xray's locks, so a dial a transport's retry loop makes afterwards is refused
+// and a handshake a silent peer holds ends. A client another instance dialed
+// is not touched: each is keyed by its own instance's stream settings.
 func Close(inst *xrayCore.Instance) error {
 	if inst == nil {
 		return nil
+	}
+	if sockets, ok := probeSockets.LoadAndDelete(inst); ok {
+		sockets.(*InstanceSockets).Close()
 	}
 	streams := streamSettings(inst)
 	err := inst.Close()
@@ -77,11 +82,27 @@ func Close(inst *xrayCore.Instance) error {
 	return err
 }
 
+// PinnedClients counts the entries xray's gRPC and XHTTP client maps hold,
+// stand-ins included, for tests of a whole run.
+func PinnedClients() int {
+	globalDialerAccess.Lock()
+	grpcEntries := len(globalDialerMap)
+	globalDialerAccess.Unlock()
+	xhttpDialerAccess.Lock()
+	defer xhttpDialerAccess.Unlock()
+	return grpcEntries + len(xhttpDialerMap)
+}
+
 type clientSweep struct {
 	mu       sync.Mutex
 	lastSeen map[*internet.MemoryStreamConfig]time.Time
 	running  bool
 	standIn  closedClient
+
+	// late holds the retired tags a dial was refused under, until the scan
+	// that takes their clients has run.
+	late     map[string]struct{}
+	scanning bool
 }
 
 var sweep clientSweep
@@ -111,9 +132,8 @@ func (s *clientSweep) watch(streams []*internet.MemoryStreamConfig) {
 func (s *clientSweep) run() {
 	ticker := time.NewTicker(sweepTick)
 	defer ticker.Stop()
-	held := make(map[*internet.MemoryStreamConfig][]*splithttp.XmuxClient)
 	for range ticker.C {
-		if !s.sweepOnce(held) {
+		if !s.sweepOnce() {
 			return
 		}
 	}
@@ -121,7 +141,7 @@ func (s *clientSweep) run() {
 
 // sweepOnce takes each of xray's locks once, then closes what it found
 // outside them, one client after another.
-func (s *clientSweep) sweepOnce(held map[*internet.MemoryStreamConfig][]*splithttp.XmuxClient) bool {
+func (s *clientSweep) sweepOnce() bool {
 	now := time.Now()
 	streams := make(map[*internet.MemoryStreamConfig]struct{})
 	expired := make(map[*internet.MemoryStreamConfig]struct{})
@@ -138,12 +158,7 @@ func (s *clientSweep) sweepOnce(held map[*internet.MemoryStreamConfig][]*splitht
 	for _, conn := range s.takeGRPCClients(streams, expired, seen) {
 		_ = conn.Close()
 	}
-	takeXHTTPClients(streams, seen, held)
-	for _, clients := range held {
-		for _, client := range clients {
-			closeXHTTPClient(client)
-		}
-	}
+	takeXHTTPClients(streams, seen)
 
 	now = time.Now()
 	s.mu.Lock()
@@ -154,7 +169,6 @@ func (s *clientSweep) sweepOnce(held map[*internet.MemoryStreamConfig][]*splitht
 	for stream := range expired {
 		if _, ok := seen[stream]; !ok {
 			delete(s.lastSeen, stream)
-			delete(held, stream)
 		}
 	}
 	s.running = len(s.lastSeen) > 0
@@ -162,6 +176,79 @@ func (s *clientSweep) sweepOnce(held map[*internet.MemoryStreamConfig][]*splitht
 		s.standIn.release()
 	}
 	return s.running
+}
+
+// lateScanDelay batches the refusals of a retry loop into one scan of xray's
+// maps.
+const lateScanDelay = 100 * time.Millisecond
+
+// refused is called when a dial under a retired tag is refused. A client that
+// reaches xray's map after the sweep stopped watching its instance, because
+// its dial was delayed past the quiet period, dials once and is refused here;
+// the scan this starts puts its pointer back under the sweep, which closes the
+// client and empties the map entry as it does for any other.
+func (s *clientSweep) refused(tag string) {
+	s.mu.Lock()
+	if s.late == nil {
+		s.late = make(map[string]struct{})
+	}
+	s.late[tag] = struct{}{}
+	start := !s.scanning
+	s.scanning = true
+	s.mu.Unlock()
+	if start {
+		go s.scanLate()
+	}
+}
+
+func (s *clientSweep) scanLate() {
+	for {
+		time.Sleep(lateScanDelay)
+		s.mu.Lock()
+		tags := s.late
+		s.late = nil
+		if len(tags) == 0 {
+			s.scanning = false
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+		s.watch(streamsDialingUnder(tags))
+	}
+}
+
+// streamsDialingUnder reads the keys of xray's maps, one lock at a time.
+func streamsDialingUnder(tags map[string]struct{}) []*internet.MemoryStreamConfig {
+	found := make(map[*internet.MemoryStreamConfig]struct{})
+	globalDialerAccess.Lock()
+	for key := range globalDialerMap {
+		if dialsUnder(key.MemoryStreamConfig, tags) {
+			found[key.MemoryStreamConfig] = struct{}{}
+		}
+	}
+	globalDialerAccess.Unlock()
+	xhttpDialerAccess.Lock()
+	for key := range xhttpDialerMap {
+		if dialsUnder(key.MemoryStreamConfig, tags) {
+			found[key.MemoryStreamConfig] = struct{}{}
+		}
+	}
+	xhttpDialerAccess.Unlock()
+	streams := make([]*internet.MemoryStreamConfig, 0, len(found))
+	for stream := range found {
+		streams = append(streams, stream)
+	}
+	return streams
+}
+
+func dialsUnder(stream *internet.MemoryStreamConfig, tags map[string]struct{}) bool {
+	if stream == nil {
+		return false
+	}
+	if _, ok := tags[stream.SocketSettings.GetInterface()]; ok {
+		return true
+	}
+	return dialsUnder(stream.DownloadSettings, tags)
 }
 
 var errClientClosed = errors.New("the instance that dialed this client is closed")
@@ -239,9 +326,9 @@ func (s *clientSweep) takeGRPCClients(streams, expired, seen map[*internet.Memor
 	return conns
 }
 
-// An evicted XHTTP manager keeps its clients in held, so a connection still
-// carrying a stream when it is first closed is closed again on a later tick.
-func takeXHTTPClients(streams, seen map[*internet.MemoryStreamConfig]struct{}, held map[*internet.MemoryStreamConfig][]*splithttp.XmuxClient) {
+// takeXHTTPClients drops the managers of the pointers in streams from xray's
+// map. Their connections are the instance's sockets, which Close has closed.
+func takeXHTTPClients(streams, seen map[*internet.MemoryStreamConfig]struct{}) {
 	xhttpDialerAccess.Lock()
 	defer xhttpDialerAccess.Unlock()
 	owners := make(map[*internet.MemoryStreamConfig]*internet.MemoryStreamConfig, len(streams))
@@ -252,53 +339,14 @@ func takeXHTTPClients(streams, seen map[*internet.MemoryStreamConfig]struct{}, h
 			owners[stream.DownloadSettings] = stream
 		}
 	}
-	for key, manager := range xhttpDialerMap {
+	for key := range xhttpDialerMap {
 		owner, ok := owners[key.MemoryStreamConfig]
 		if !ok {
 			continue
 		}
 		delete(xhttpDialerMap, key)
 		seen[owner] = struct{}{}
-		if manager != nil {
-			held[owner] = append(held[owner], xmuxClientsOf(manager)...)
-		}
 	}
-}
-
-// Idle HTTP/2 connections and an HTTP/3 transport close here. A connection
-// still waiting for a peer that accepted and never answered is inside
-// net/http's dial, and an HTTP/1.1 upload connection sits in a sync.Pool
-// that only the goroutine which put it there is sure to find: a closed
-// instance reaches neither, and they close when the garbage collector
-// reaches them.
-func closeXHTTPClient(client *splithttp.XmuxClient) {
-	conn := client.XmuxConn
-	common.Close(conn)
-	dialer, ok := conn.(*splithttp.DefaultDialerClient)
-	if !ok {
-		return
-	}
-	if httpClient := fieldOf[http.Client](dialer, "client"); httpClient != nil {
-		httpClient.CloseIdleConnections()
-	}
-}
-
-func xmuxClientsOf(manager *splithttp.XmuxManager) []*splithttp.XmuxClient {
-	field := reflect.ValueOf(manager).Elem().FieldByName("xmuxClients")
-	if !field.IsValid() || field.Kind() != reflect.Slice || field.Len() == 0 {
-		return nil
-	}
-	if field.Type().Elem() != reflect.TypeFor[*splithttp.XmuxClient]() {
-		return nil
-	}
-	clients := unsafe.Slice((**splithttp.XmuxClient)(field.UnsafePointer()), field.Len())
-	out := make([]*splithttp.XmuxClient, 0, len(clients))
-	for _, client := range clients {
-		if client != nil && client.XmuxConn != nil {
-			out = append(out, client)
-		}
-	}
-	return out
 }
 
 // fieldOf reads a pointer field of one of xray's structs, by name and type.
