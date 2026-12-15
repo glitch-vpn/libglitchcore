@@ -63,16 +63,13 @@ func grpcClientGoroutines() int {
 }
 
 // A probe of another server, and the sweep that closes its clients, leave a
-// live session's client open.
+// live session's client open: the session's server is still dialed after the
+// probe's is not.
 func TestProbeLeavesALiveGRPCSessionDialing(t *testing.T) {
 	session, sessionPort := acceptAndDrop(t)
 	probe, probePort := acceptAndDrop(t)
-	before := grpcClientGoroutines()
 	startGRPCSession(t, sessionPort)
 	waitForDials(t, session, "session")
-	if grpcClientGoroutines() == before {
-		t.Fatal("the session never opened a gRPC client")
-	}
 
 	link := fmt.Sprintf("vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:%d?security=none&type=grpc&serviceName=svc", probePort)
 	results := pinger.Measure(pinger.Request{
@@ -86,11 +83,18 @@ func TestProbeLeavesALiveGRPCSessionDialing(t *testing.T) {
 	}
 	waitForDials(t, probe, "probe")
 
-	// Two sweep ticks after the probe, its clients are closed; the session's
-	// reconnecting client is not, and is still the one dialing.
-	time.Sleep(3 * time.Second)
-	if grpcClientGoroutines() == before {
-		t.Fatal("the probe's sweep closed the session's gRPC client")
+	// The probe's clients are closed within two sweep ticks and a retry
+	// loop's length; after that the session's client is the only one dialing.
+	if extra := dialsDuring(probe, 4*time.Second, 2*time.Second); extra != 0 {
+		t.Fatalf("the probe's server was dialed %d more times", extra)
+	}
+	base := session.Load()
+	deadline := time.Now().Add(20 * time.Second)
+	for session.Load() == base && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if session.Load() == base {
+		t.Fatal("the session's client stopped dialing its server after the probe's sweep")
 	}
 }
 
