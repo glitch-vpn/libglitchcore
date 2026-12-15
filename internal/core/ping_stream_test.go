@@ -40,8 +40,20 @@ func TestMeasurePingsJSONStreamsResults(t *testing.T) {
 		return nil, errors.New("failed to open trojan://password@hidden.example:443")
 	})
 	events := make(chan string, 4)
+	holdPost := make(chan struct{})
+	slowPosting := make(chan struct{})
+	markPosting := sync.OnceFunc(func() { close(slowPosting) })
+	finishPost := make(chan struct{})
+	allowPost := sync.OnceFunc(func() { close(finishPost) })
+	defer allowPost()
 	setStatusSink(func(code int32, message string) {
 		if code == PingResultEvent {
+			select {
+			case <-holdPost:
+				markPosting()
+				<-finishPost
+			default:
+			}
 			events <- message
 		}
 	})
@@ -55,44 +67,55 @@ func TestMeasurePingsJSONStreamsResults(t *testing.T) {
 		wire, err := MeasurePingsJSON([]byte(`{"runId":"test-run","engine":"xray","concurrency":2,"probeUrl":"http://probe.invalid/","links":["slow","fast"]}`))
 		done <- reply{wire, err}
 	}()
-	readEvent := func(index int) pingResultEvent {
+	readEvent := func(wire string, index int) pingResultEvent {
 		t.Helper()
-		select {
-		case wire := <-events:
-			var event pingResultEvent
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(wire), &event); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(wire), &fields); err != nil {
-				t.Fatal(err)
-			}
-			if event.RunID != "test-run" || event.Index != index || event.Engine != "xray" {
-				t.Fatalf("unexpected event %s", wire)
-			}
-			if index == 1 && (len(fields) != 5 || !event.Alive || event.Error != "") {
-				t.Fatalf("unexpected live result %s", wire)
-			}
-			if index == 0 && (len(fields) != 6 || event.Alive || event.DelayMs != 0 || event.Error == "") {
-				t.Fatalf("unexpected event %s", wire)
-			}
-			if strings.Contains(wire, "password") || strings.Contains(wire, "hidden.example") {
-				t.Fatalf("event leaked link content: %s", wire)
-			}
-			return event
-		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for ping result event")
-			return pingResultEvent{}
+		var event pingResultEvent
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(wire), &event); err != nil {
+			t.Fatal(err)
 		}
+		if err := json.Unmarshal([]byte(wire), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if event.RunID != "test-run" || event.Index != index || event.Engine != "xray" {
+			t.Fatalf("unexpected event %s", wire)
+		}
+		if index == 1 && (len(fields) != 5 || !event.Alive || event.Error != "") {
+			t.Fatalf("unexpected live result %s", wire)
+		}
+		if index == 0 && (len(fields) != 6 || event.Alive || event.DelayMs != 0 || event.Error == "") {
+			t.Fatalf("unexpected event %s", wire)
+		}
+		if strings.Contains(wire, "password") || strings.Contains(wire, "hidden.example") {
+			t.Fatalf("event leaked link content: %s", wire)
+		}
+		return event
 	}
-	fast := readEvent(1)
+	var fast pingResultEvent
+	select {
+	case wire := <-events:
+		fast = readEvent(wire, 1)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the fast ping result")
+	}
 	select {
 	case <-done:
 		t.Fatal("batch answered before the slow link finished")
 	default:
 	}
+	close(holdPost)
 	unblock()
-	slow := readEvent(0)
+	select {
+	case <-slowPosting:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the slow result never reached the sink")
+	}
+	select {
+	case <-done:
+		t.Fatal("batch answered while its last result was still posting")
+	case <-time.After(50 * time.Millisecond):
+	}
+	allowPost()
 	select {
 	case reply := <-done:
 		if reply.err != nil {
@@ -101,6 +124,13 @@ func TestMeasurePingsJSONStreamsResults(t *testing.T) {
 		var results []pinger.Result
 		if err := json.Unmarshal(reply.wire, &results); err != nil {
 			t.Fatal(err)
+		}
+		var slow pingResultEvent
+		select {
+		case wire := <-events:
+			slow = readEvent(wire, 0)
+		default:
+			t.Fatal("last ping result was missing when the batch answered")
 		}
 		if len(results) != 2 || results[0] != slow.Result || results[1] != fast.Result {
 			t.Fatalf("batch results = %+v, want both streamed results in input order", results)
