@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The keeper refuses the start before mihomo can build a config or open a TUN.
+// The EngineError status text identifies the held adapter as the reason for refusal.
 func TestMihomoStart_AHeldAdapterNameStopsTheStartWithTheReason(t *testing.T) {
 	k := startAdapterKeeper(&desktopAdapterGate, func() (keptAdapter, error) { return nil, errAdapterHeld })
 	<-k.done
