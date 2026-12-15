@@ -20,9 +20,12 @@ type memoryStatusEx struct {
 	availExtendedVirtual uint64
 }
 
-func availableMemoryBytes() (uint64, bool) {
+func physicalMemoryBytes() (available, total uint64, okAvailable, okTotal bool) {
 	var status memoryStatusEx
 	status.length = uint32(unsafe.Sizeof(status))
 	ok, _, _ := globalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status)))
-	return status.availPhys, ok != 0
+	if ok == 0 {
+		return 0, 0, false, false
+	}
+	return status.availPhys, status.totalPhys, true, true
 }

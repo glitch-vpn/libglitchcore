@@ -6,8 +6,16 @@ import (
 )
 
 func parseMemAvailable(meminfo string) (uint64, bool) {
+	return parseMemKB(meminfo, "MemAvailable:")
+}
+
+func parseMemTotal(meminfo string) (uint64, bool) {
+	return parseMemKB(meminfo, "MemTotal:")
+}
+
+func parseMemKB(meminfo, prefix string) (uint64, bool) {
 	for line := range strings.Lines(meminfo) {
-		value, found := strings.CutPrefix(line, "MemAvailable:")
+		value, found := strings.CutPrefix(line, prefix)
 		if !found {
 			continue
 		}

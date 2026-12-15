@@ -2,10 +2,13 @@ package pinger
 
 import "os"
 
-func availableMemoryBytes() (uint64, bool) {
+func physicalMemoryBytes() (available, total uint64, okAvailable, okTotal bool) {
 	data, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
-		return 0, false
+		return 0, 0, false, false
 	}
-	return parseMemAvailable(string(data))
+	text := string(data)
+	available, okAvailable = parseMemAvailable(text)
+	total, okTotal = parseMemTotal(text)
+	return available, total, okAvailable, okTotal
 }

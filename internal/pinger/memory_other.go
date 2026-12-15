@@ -2,4 +2,4 @@
 
 package pinger
 
-func availableMemoryBytes() (uint64, bool) { return 0, false }
+func physicalMemoryBytes() (uint64, uint64, bool, bool) { return 0, 0, false, false }

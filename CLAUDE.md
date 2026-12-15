@@ -134,10 +134,12 @@ break it.
 `MeasurePings` accepts `links`, `engine`, `probeUrl`, `timeoutMs`, `concurrency`,
 `ownTraffic` and `runId`. The default timeout is 5 000 ms per link. Each probe
 takes three samples and reports the lowest successful delay. Omitted or zero
-`concurrency` uses one slot per MiB of a quarter of available physical memory,
-with a minimum of 8, a maximum of 256, and a cap at the number of links. If the
-memory reading is unavailable, the core uses up to 64 slots. A positive
-`concurrency` sets the caller's limit.
+`concurrency` uses one slot per MiB of the smaller of a quarter of the
+available physical memory and a fifth of the total physical memory, with a
+minimum of 8, a maximum of 256, and a cap at the number of links. When only
+the available memory is known, that quarter is the budget. Without a reading
+of the available memory, the core uses up to 64 slots. A positive `concurrency` sets the
+caller's limit.
 
 A nonempty `runId` enables event 305 in the calling process. The batch reply is
 an array in input order. Each result identifies its original zero-based `index`
