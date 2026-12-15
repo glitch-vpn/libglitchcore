@@ -36,6 +36,7 @@ type Request struct {
 	ProbeURL    string          `json:"probeUrl"`
 	TimeoutMs   int             `json:"timeoutMs"`
 	Concurrency int             `json:"concurrency"`
+	RunID       string          `json:"runId,omitempty"`
 	OwnTraffic  json.RawMessage `json:"ownTraffic,omitempty"`
 }
 
@@ -169,7 +170,13 @@ func Measure(req Request) []Result {
 	return MeasureWithManagedLinks(req, nil)
 }
 
-func MeasureWithManagedLinks(req Request, open func(context.Context, string, string) (*Dialer, error)) []Result {
+type managedLinkOpener = func(context.Context, string, string) (*Dialer, error)
+
+func MeasureWithManagedLinks(req Request, open managedLinkOpener) []Result {
+	return MeasureWithResults(context.Background(), req, open, nil)
+}
+
+func MeasureWithResults(parent context.Context, req Request, open managedLinkOpener, onResult func(Result)) []Result {
 	probeURL := strings.TrimSpace(req.ProbeURL)
 	if probeURL == "" {
 		probeURL = defaultProbeURL
@@ -189,50 +196,59 @@ func MeasureWithManagedLinks(req Request, open func(context.Context, string, str
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
 
-			var engine string
-			var dial dialFunc
-			var release func()
-			var err error
-			if !req.HasOwnTraffic() {
-				engine, dial, release, err = dialFor(req.Engine, link, false)
-			} else {
-				engine = strings.TrimSpace(req.Engine)
-				if engine == "" {
-					if chosen := lookup(link); chosen != nil {
-						engine = chosen.engine
-					}
-				}
-				if open == nil || engine == "" {
-					err = owntraffic.Unsupported
-				} else {
-					var managed *Dialer
-					managed, err = open(ctx, engine, link)
-					if err == nil {
-						dial, release = managed.Dial, managed.Release
-					}
-				}
+			result := measureLink(ctx, req, i, link, probeURL, open)
+			results[i] = result
+			if onResult != nil {
+				onResult(result)
 			}
-			results[i] = Result{Index: i, Engine: engine}
-			var delay time.Duration
-			if err == nil {
-				defer release()
-				delay, err = probe(ctx, probeURL, dial)
-			}
-			if err != nil {
-				// A parse error quotes the link it rejected.
-				results[i].Error = logfmt.Scrub(err.Error())
-				return
-			}
-			results[i].Alive = true
-			results[i].DelayMs = delay.Milliseconds()
 		}(i, link)
 	}
 
 	wg.Wait()
 	return results
+}
+
+func measureLink(ctx context.Context, req Request, index int, link, probeURL string, open managedLinkOpener) Result {
+	var engine string
+	var dial dialFunc
+	var release func()
+	var err error
+	if !req.HasOwnTraffic() {
+		engine, dial, release, err = dialFor(req.Engine, link, false)
+	} else {
+		engine = strings.TrimSpace(req.Engine)
+		if engine == "" {
+			if chosen := lookup(link); chosen != nil {
+				engine = chosen.engine
+			}
+		}
+		if open == nil || engine == "" {
+			err = owntraffic.Unsupported
+		} else {
+			var managed *Dialer
+			managed, err = open(ctx, engine, link)
+			if err == nil {
+				dial, release = managed.Dial, managed.Release
+			}
+		}
+	}
+	result := Result{Index: index, Engine: engine}
+	var delay time.Duration
+	if err == nil {
+		defer release()
+		delay, err = probe(ctx, probeURL, dial)
+	}
+	if err != nil {
+		// A parse error quotes the link it rejected.
+		result.Error = logfmt.Scrub(err.Error())
+		return result
+	}
+	result.Alive = true
+	result.DelayMs = delay.Milliseconds()
+	return result
 }
 
 func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, error) {

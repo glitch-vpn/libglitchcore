@@ -58,7 +58,6 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/core"
 	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
-	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
 
 // Injected via -ldflags "-X main.built*"; forwarded to core in init.
@@ -79,6 +78,7 @@ func RegisterStatusPort(port C.int64_t) {
 		core.SetStatusSink(nil)
 		return
 	}
+	// The status port also carries MeasurePings results (PingResultEvent, 305).
 	core.SetStatusSink(func(code int32, message string) {
 		cMsg := C.CString(message)
 		ok := bool(C.post_status_to_port(C.int32_t(code), cMsg))
@@ -116,11 +116,7 @@ func errorResult(err error) *C.char {
 //export MeasurePings
 func MeasurePings(cRequestJSON *C.char) *C.char {
 	// Caller frees via FreeStatusMessage.
-	var req pinger.Request
-	if err := json.Unmarshal([]byte(C.GoString(cRequestJSON)), &req); err != nil {
-		return errorResult(err)
-	}
-	data, err := json.Marshal(core.MeasurePings(req))
+	data, err := core.MeasurePingsJSON([]byte(C.GoString(cRequestJSON)))
 	if err != nil {
 		return errorResult(err)
 	}

@@ -179,9 +179,43 @@ func (r ownTrafficRoute) open(ctx context.Context) (owntraffic.Path, error) {
 	return r.backend.Open(ctx, r.session, r.policy)
 }
 
+type pingResultEvent struct {
+	RunID string `json:"runId"`
+	pinger.Result
+}
+
+var measurePingLinks = pinger.MeasureWithResults
+
+func MeasurePingsJSON(request []byte) ([]byte, error) {
+	var req pinger.Request
+	if err := json.Unmarshal(request, &req); err != nil {
+		return nil, err
+	}
+	return json.Marshal(MeasurePings(req))
+}
+
 func MeasurePings(req pinger.Request) []pinger.Result {
+	var onResult func(pinger.Result)
+	if req.RunID != "" {
+		onResult = func(result pinger.Result) {
+			wire, _ := json.Marshal(pingResultEvent{RunID: req.RunID, Result: result})
+			postStatus(PingResultEvent, string(wire))
+		}
+	}
+	results := measurePings(req, onResult)
+	if onResult != nil && len(results) != 0 {
+		// Post the last event before the FFI reply can close the stream.
+		posted := make(chan struct{})
+		deferredStatus.offer(statusEvent{callback: func(int32, string) { close(posted) }, code: PingResultEvent}, true)
+		<-posted
+	}
+	return results
+}
+
+func measurePings(req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
+	ctx := context.Background()
 	if !req.HasOwnTraffic() || !ownTrafficEnabled() {
-		return pinger.Measure(req)
+		return measurePingLinks(ctx, req, nil, onResult)
 	}
 	policy, err := owntraffic.DecodePolicy(req.OwnTraffic)
 	var route ownTrafficRoute
@@ -191,7 +225,7 @@ func MeasurePings(req pinger.Request) []pinger.Result {
 		route = ownTrafficRoute{appTraffic.backend, appTraffic.session, policy}
 		appTraffic.mu.Unlock()
 	}
-	return pinger.MeasureWithManagedLinks(req, func(_ context.Context, engine, link string) (*pinger.Dialer, error) {
+	return measurePingLinks(ctx, req, func(_ context.Context, engine, link string) (*pinger.Dialer, error) {
 		if err != nil {
 			return nil, owntraffic.Reason(err)
 		}
@@ -200,7 +234,7 @@ func MeasurePings(req pinger.Request) []pinger.Result {
 			return nil, owntraffic.Unsupported
 		}
 		return adapter.probe(route, link)
-	})
+	}, onResult)
 }
 
 func (b *ownTrafficBroker) admitLocked(p owntraffic.Policy, install bool) error {

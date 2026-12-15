@@ -52,6 +52,7 @@ const (
 	// JSON externalIPState: the addresses observed through the tunnel.
 	IPEvent         = 303
 	OwnTrafficEvent = 304
+	PingResultEvent = 305
 	LogEvent        = 400
 	LogError        = 401
 	ConnEvent       = 402
@@ -177,6 +178,10 @@ func (x *CoreController) emitStatus(code int32, message string) {
 	if carriesErrorText(code) {
 		message = logfmt.Scrub(message)
 	}
+	postStatus(code, message)
+}
+
+func postStatus(code int32, message string) {
 	if !statusCallbackRegistered.Load() {
 		return
 	}
@@ -185,7 +190,7 @@ func (x *CoreController) emitStatus(code int32, message string) {
 	if callback == nil {
 		return
 	}
-	if deferredStatus.offer(statusEvent{callback, code, message}, inFFICall.Load() != 0 || code == OwnTrafficEvent) {
+	if deferredStatus.offer(statusEvent{callback, code, message}, inFFICall.Load() != 0 || code == OwnTrafficEvent || code == PingResultEvent) {
 		return
 	}
 	callback(code, message)
