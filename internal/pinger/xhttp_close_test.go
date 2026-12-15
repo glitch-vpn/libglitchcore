@@ -32,7 +32,6 @@ const xhttpTestID = "b831381d-6324-4d53-ad4f-8cda48b30811"
 // server: xray keeps its HTTP client in a process-wide map, and an idle
 // connection stays in that client for minutes.
 func TestProbeClosesTheHTTP2ConnectionsOfAnXHTTPServer(t *testing.T) {
-	t.Parallel()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -51,7 +50,6 @@ func TestProbeClosesTheHTTP2ConnectionsOfAnXHTTPServer(t *testing.T) {
 // An HTTP/1.1 upload connection that xray parks in a pool, and a TLS handshake
 // a peer never answers, are both closed with the probe that opened them.
 func TestProbeClosesTheHTTP1UploadConnectionsOfAnXHTTPServer(t *testing.T) {
-	t.Parallel()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -68,7 +66,6 @@ func TestProbeClosesTheHTTP1UploadConnectionsOfAnXHTTPServer(t *testing.T) {
 }
 
 func TestProbeClosesTheCleartextHTTP1ConnectionsOfAnXHTTPServer(t *testing.T) {
-	t.Parallel()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -138,6 +135,10 @@ func TestProbeStopsDialingAHeldXHTTPQUICServer(t *testing.T) {
 	}
 }
 
+// An xray XHTTP server on loopback. A test that starts one is not parallel:
+// building any xray instance writes the process-wide system dialer that the
+// probes of the parallel tests read, and a test that is not parallel runs
+// before those resume.
 func startXHTTPServer(t *testing.T, security string) int {
 	t.Helper()
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
