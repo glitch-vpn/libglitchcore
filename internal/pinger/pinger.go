@@ -19,9 +19,8 @@ import (
 )
 
 const (
-	defaultProbeURL    = "https://www.gstatic.com/generate_204"
-	defaultTimeoutMs   = 5000
-	defaultConcurrency = 8
+	defaultProbeURL  = "https://www.gstatic.com/generate_204"
+	defaultTimeoutMs = 5000
 
 	// Probe this many times on a keep-alive transport and report the min: the
 	// first sample pays the handshake, later ones reuse the warm transport.
@@ -179,13 +178,8 @@ func MeasureWithManagedLinks(req Request, open func(context.Context, string, str
 	if req.TimeoutMs <= 0 {
 		timeout = defaultTimeoutMs * time.Millisecond
 	}
-	concurrency := req.Concurrency
-	if concurrency <= 0 {
-		concurrency = defaultConcurrency
-	}
-
 	results := make([]Result, len(req.Links))
-	sem := make(chan struct{}, concurrency)
+	sem := make(chan struct{}, min(pingConcurrency(req.Concurrency, len(req.Links)), len(req.Links)))
 	var wg sync.WaitGroup
 
 	for i, link := range req.Links {
