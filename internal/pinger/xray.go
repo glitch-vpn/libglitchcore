@@ -36,18 +36,13 @@ func init() {
 //
 // xray connects on the first byte written, so a server that cannot be reached
 // shows as a closed connection, not as a failed dial.
-func openXrayDialer(link string, resolveAtDial bool) (dialFunc, func(), error) {
+func openXrayDialer(ctx context.Context, link string, resolveAtDial bool) (dialFunc, func(), error) {
 	var res *xrayconfig.BuildResult
 	var err error
 	if resolveAtDial {
 		res, err = xrayconfig.BuildConfigResolvingAtDial(link)
 	} else {
-		res, err = xrayconfig.BuildConfig(
-			[]string{link},
-			xrayconfig.BalancerOptions{},
-			xrayconfig.RoutingProfile{},
-			"none",
-		)
+		res, err = xrayconfig.BuildProbeConfig(ctx, link)
 	}
 	if err != nil {
 		var lacking xrayconfig.NotCarriedError

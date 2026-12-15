@@ -186,6 +186,11 @@ type pingResultEvent struct {
 
 var measurePingLinks = pinger.MeasureWithResults
 
+var pingRuns = struct {
+	sync.Mutex
+	cancel map[string]context.CancelFunc
+}{cancel: make(map[string]context.CancelFunc)}
+
 func MeasurePingsJSON(request []byte) ([]byte, error) {
 	var req pinger.Request
 	if err := json.Unmarshal(request, &req); err != nil {
@@ -195,14 +200,41 @@ func MeasurePingsJSON(request []byte) ([]byte, error) {
 }
 
 func MeasurePings(req pinger.Request) []pinger.Result {
+	if req.Cancel != "" {
+		pingRuns.Lock()
+		cancel := pingRuns.cancel[req.Cancel]
+		pingRuns.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return []pinger.Result{}
+	}
+
+	ctx := context.Background()
 	var onResult func(pinger.Result)
 	if req.RunID != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		pingRuns.Lock()
+		if _, exists := pingRuns.cancel[req.RunID]; exists {
+			pingRuns.Unlock()
+			return []pinger.Result{}
+		}
+		pingRuns.cancel[req.RunID] = cancel
+		pingRuns.Unlock()
+		defer func() {
+			pingRuns.Lock()
+			delete(pingRuns.cancel, req.RunID)
+			pingRuns.Unlock()
+		}()
+
 		onResult = func(result pinger.Result) {
 			wire, _ := json.Marshal(pingResultEvent{RunID: req.RunID, Result: result})
 			postStatus(PingResultEvent, string(wire))
 		}
 	}
-	results := measurePings(req, onResult)
+	results := measurePings(ctx, req, onResult)
 	if onResult != nil && len(results) != 0 {
 		// Post the last event before the FFI reply can close the stream.
 		posted := make(chan struct{})
@@ -212,8 +244,7 @@ func MeasurePings(req pinger.Request) []pinger.Result {
 	return results
 }
 
-func measurePings(req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
-	ctx := context.Background()
+func measurePings(ctx context.Context, req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
 	if !req.HasOwnTraffic() || !ownTrafficEnabled() {
 		return measurePingLinks(ctx, req, nil, onResult)
 	}

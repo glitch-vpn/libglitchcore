@@ -16,7 +16,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 )
 
-func openMihomoDialer(link string, _ bool) (dialFunc, func(), error) {
+func openMihomoDialer(_ context.Context, link string, _ bool) (dialFunc, func(), error) {
 	proxy, err := mihomoconfig.OpenProxy(link)
 	if err != nil {
 		return nil, nil, err

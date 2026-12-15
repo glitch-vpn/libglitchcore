@@ -37,6 +37,7 @@ type Request struct {
 	TimeoutMs   int             `json:"timeoutMs"`
 	Concurrency int             `json:"concurrency"`
 	RunID       string          `json:"runId,omitempty"`
+	Cancel      string          `json:"cancel,omitempty"`
 	OwnTraffic  json.RawMessage `json:"ownTraffic,omitempty"`
 }
 
@@ -60,7 +61,7 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 // with the call that ends it. resolveAtDial leaves the server's name for each
 // dial to resolve, where an engine would otherwise resolve it once on opening;
 // mihomo always does.
-type dialOpener func(link string, resolveAtDial bool) (dial dialFunc, release func(), err error)
+type dialOpener func(ctx context.Context, link string, resolveAtDial bool) (dial dialFunc, release func(), err error)
 
 type linkEngine struct {
 	engine string
@@ -125,7 +126,7 @@ var (
 // dialFor opens a dial through link on the pinned engine alone, or on the
 // link's own with the fallback for a capability it lacks. The engine's name
 // comes back with a refusal too.
-func dialFor(pinned, link string, resolveAtDial bool) (engine string, dial dialFunc, release func(), err error) {
+func dialFor(ctx context.Context, pinned, link string, resolveAtDial bool) (engine string, dial dialFunc, release func(), err error) {
 	pinned = strings.TrimSpace(pinned)
 	var chosen *linkEngine
 	if pinned != "" {
@@ -136,12 +137,12 @@ func dialFor(pinned, link string, resolveAtDial bool) (engine string, dial dialF
 		return "", nil, nil, errUnsupportedLink
 	}
 
-	dial, release, err = chosen.open(link, resolveAtDial)
+	dial, release, err = chosen.open(ctx, link, resolveAtDial)
 	var refused fallsBack
 	if trimmed := strings.TrimSpace(link); errors.As(err, &refused) && pinned == "" && fallback != nil &&
 		fallback.match(trimmed, strings.ToLower(trimmed)) {
 		chosen = fallback
-		dial, release, err = chosen.open(link, resolveAtDial)
+		dial, release, err = chosen.open(ctx, link, resolveAtDial)
 	}
 	return chosen.engine, dial, release, err
 }
@@ -158,7 +159,7 @@ type Dialer struct {
 // dial, not once, since the address it got at the start can stop being that
 // server's (a tunnel's fake-ip pool restarts).
 func NewDialer(pinned, link string) (*Dialer, error) {
-	engine, dial, release, err := dialFor(pinned, link, true)
+	engine, dial, release, err := dialFor(context.Background(), pinned, link, true)
 	if err != nil {
 		return nil, err
 	}
@@ -186,21 +187,34 @@ func MeasureWithResults(parent context.Context, req Request, open managedLinkOpe
 		timeout = defaultTimeoutMs * time.Millisecond
 	}
 	results := make([]Result, len(req.Links))
+	measured := make([]bool, len(req.Links))
 	sem := make(chan struct{}, min(pingConcurrency(req.Concurrency, len(req.Links)), len(req.Links)))
 	var wg sync.WaitGroup
 
+schedule:
 	for i, link := range req.Links {
+		select {
+		case <-parent.Done():
+			break schedule
+		case sem <- struct{}{}:
+		}
+		if parent.Err() != nil {
+			break
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(i int, link string) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
+			if parent.Err() != nil {
+				return
+			}
 			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
 
 			result := measureLink(ctx, req, i, link, probeURL, open)
 			results[i] = result
+			measured[i] = true
 			if onResult != nil {
 				onResult(result)
 			}
@@ -208,6 +222,15 @@ func MeasureWithResults(parent context.Context, req Request, open managedLinkOpe
 	}
 
 	wg.Wait()
+	if parent.Err() != nil {
+		finished := results[:0]
+		for i, result := range results {
+			if measured[i] {
+				finished = append(finished, result)
+			}
+		}
+		return finished
+	}
 	return results
 }
 
@@ -217,7 +240,7 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 	var release func()
 	var err error
 	if !req.HasOwnTraffic() {
-		engine, dial, release, err = dialFor(req.Engine, link, false)
+		engine, dial, release, err = dialFor(ctx, req.Engine, link, false)
 	} else {
 		engine = strings.TrimSpace(req.Engine)
 		if engine == "" {
@@ -252,7 +275,10 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 }
 
 func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, error) {
-	transport := &http.Transport{DialContext: dial}
+	transport := &http.Transport{DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+		// Transport detaches dials from the request's cancellation for connection reuse.
+		return dial(ctx, network, addr)
+	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 
@@ -276,6 +302,10 @@ func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, 
 	got := false
 	var lastErr error
 	for i := 0; i < probeSamples; i++ {
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			break
+		}
 		d, err := sample()
 		if err != nil {
 			lastErr = err

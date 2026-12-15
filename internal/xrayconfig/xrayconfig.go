@@ -105,13 +105,20 @@ func BuildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 	return buildConfig(links, opts, routing, xrayLogLevel, preResolveIPv4)
 }
 
+func BuildProbeConfig(ctx context.Context, link string) (*BuildResult, error) {
+	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(host string) (string, error) {
+		address, _ := resolveServerIPv4(ctx, host, lookupIPv4)
+		return address, ctx.Err()
+	})
+}
+
 var errPhysicalLookup = errors.New("resolve server on the physical interface")
 
 // BuildConfigWithServerIPv4Lookup uses the caller's bound resolver for first
 // hops and keeps the default pool's resolvable links.
 func BuildConfigWithServerIPv4Lookup(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string, lookup func(context.Context, string) ([]net.IP, error)) (*BuildResult, error) {
 	return buildConfig(links, opts, routing, logLevel, func(host string) (string, error) {
-		address, err := resolveServerIPv4(host, lookup)
+		address, err := resolveServerIPv4(context.Background(), host, lookup)
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", errPhysicalLookup, err)
 		}
@@ -499,15 +506,15 @@ var lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
 // dial address, leaving TLS SNI / WS Host as the original domain. Returns host
 // unchanged if it is already an IP or resolution fails.
 func preResolveIPv4(host string) (string, error) {
-	address, _ := resolveServerIPv4(host, lookupIPv4)
+	address, _ := resolveServerIPv4(context.Background(), host, lookupIPv4)
 	return address, nil
 }
 
-func resolveServerIPv4(host string, lookup func(context.Context, string) ([]net.IP, error)) (string, error) {
+func resolveServerIPv4(ctx context.Context, host string, lookup func(context.Context, string) ([]net.IP, error)) (string, error) {
 	if net.ParseIP(host) != nil {
 		return host, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	ips, err := lookup(ctx, host)
 	if err != nil {
