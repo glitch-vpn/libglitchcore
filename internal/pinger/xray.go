@@ -104,7 +104,7 @@ func openXrayConfig(res *xrayconfig.BuildResult) (dialFunc, func(), error) {
 		return nil, nil, fmt.Errorf("new instance: %w", err)
 	}
 	if err := inst.Start(); err != nil {
-		_ = inst.Close()
+		_ = xraydialer.Close(inst)
 		return nil, nil, fmt.Errorf("start instance: %w", err)
 	}
 
@@ -114,5 +114,5 @@ func openXrayConfig(res *xrayconfig.BuildResult) (dialFunc, func(), error) {
 		}
 		return xraydialer.DialTCP(dialCtx, inst, "", addr)
 	}
-	return dial, func() { _ = inst.Close() }, nil
+	return dial, func() { _ = xraydialer.Close(inst) }, nil
 }
