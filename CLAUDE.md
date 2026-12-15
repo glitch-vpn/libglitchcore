@@ -116,6 +116,7 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 302 | ServerEvent | `serverinfo.Selection` JSON — connected server + pool; re-emitted on change and on replay |
 | 303 | IPEvent | `{"ipv4","ipv6","ipv4Error","ipv6Error","ipv4Country","ipv6Country","ipv6Verdict"}` — external IPs fetched through the tunnel, each with the country Cloudflare's trace (`https://1.1.1.1/cdn-cgi/trace`, `https://[2606:4700:4700::1111]/cdn-cgi/trace`) names for it: two upper-case letters, absent when the trace names none (`XX`, `T1`) or failed and ipify answered instead. `ipv6Verdict` is always present: `absent` when the exit's IPv6 decision reads absent (IPv6 flows through it are reset), `unknown` otherwise |
 | 304 | OwnTrafficEvent | `{"revision","generation","phase"[,"reason"]}` — app-owned traffic path state, replayed on reattach |
+| 305 | PingResultEvent | `{"runId","index","engine","alive","delayMs"[,"error"]}` — one result as each link probe finishes |
 | 400/401 | LogEvent/LogError | logfmt JSON `{ts,level,component,message}`; 401 is level error or fatal; the only codes gated by verbosity |
 | 402 | ConnEvent | connection inspector record |
 | 500–507 | Engine lifecycle | text; `[<engine>] <what>` |
@@ -127,6 +128,25 @@ Adding a code means: const in `controller.go`, the same value in the plugin's
 `GlitchVpnCoreFfiEventCode`, payload struct with json tags, and a smoke
 subtest. Payload fields are add-only — the plugin parses leniently but renames
 break it.
+
+### Link pings
+
+`MeasurePings` accepts `links`, `engine`, `probeUrl`, `timeoutMs`, `concurrency`,
+`ownTraffic` and `runId`. The default timeout is 5 000 ms per link. Each probe
+takes three samples and reports the lowest successful delay. Omitted or zero
+`concurrency` uses one slot per MiB of a quarter of available physical memory,
+with a minimum of 8, a maximum of 256, and a cap at the number of links. If the
+memory reading is unavailable, the core uses up to 64 slots. A positive
+`concurrency` sets the caller's limit.
+
+A nonempty `runId` enables event 305 in the calling process. The batch reply is
+an array in input order. Each result identifies its original zero-based `index`
+and reports `engine`, `alive`, `delayMs` and `error` when present. Use a unique
+`runId` for every active run. A request that repeats an active ID returns `[]`.
+
+`{"cancel":"<runId>"}` returns `[]` immediately and cancels that run's in-flight
+probes. The original run's reply includes results from probes that started,
+including any canceled in flight. An unknown or finished ID is a no-op.
 
 ### Traffic block (Windows)
 
