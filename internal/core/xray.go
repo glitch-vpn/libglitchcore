@@ -500,11 +500,12 @@ func (x *CoreController) xrayStopLocked() {
 	x.releaseXrayManaged()
 
 	if x.xraySession.running.Load() {
-		xraydialer.EndSession(x.xrayCoreInstance)
+		stopping := x.xrayCoreInstance
+		xraydialer.EndSession(stopping)
 		done := make(chan struct{})
 		closeStarted := time.Now()
 		go func() {
-			if cerr := xraydialer.Close(x.xrayCoreInstance); cerr != nil {
+			if cerr := xraydialer.Close(stopping); cerr != nil {
 				logfmt.Errorf("[Xray] Core shutdown error: %v", cerr)
 			}
 			close(done)
