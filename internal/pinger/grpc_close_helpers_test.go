@@ -12,7 +12,7 @@ func grpcLink(port int) string {
 	return fmt.Sprintf("vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:%d?security=none&type=grpc&serviceName=svc", port)
 }
 
-func acceptAndDrop(t *testing.T) (*atomic.Int32, int) {
+func acceptAndDrop(t testing.TB) (*atomic.Int32, int) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -34,7 +34,7 @@ func acceptAndDrop(t *testing.T) (*atomic.Int32, int) {
 }
 
 // acceptAndHold accepts and leaves each connection open until the client closes it.
-func acceptAndHold(t *testing.T) (dials, closed *atomic.Int32, port int) {
+func acceptAndHold(t testing.TB) (dials, closed *atomic.Int32, port int) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

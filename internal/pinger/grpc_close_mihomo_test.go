@@ -10,6 +10,7 @@ import (
 // Mihomo's gRPC transport dials per attempt. A probe that has returned
 // leaves no client retrying the server.
 func TestMihomoProbeStopsDialingAGRPCServer(t *testing.T) {
+	t.Parallel()
 	dials, port := acceptAndDrop(t)
 	results := Measure(Request{
 		Engine:    "mihomo",

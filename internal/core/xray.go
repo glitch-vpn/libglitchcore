@@ -482,7 +482,7 @@ func (x *CoreController) xrayRollback() {
 	x.releaseXrayManaged()
 	if x.xrayCoreInstance != nil {
 		xraydialer.EndSession(x.xrayCoreInstance)
-		_ = xraydialer.CloseAfterRetries(x.xrayCoreInstance)
+		_ = xraydialer.Close(x.xrayCoreInstance)
 		x.xrayCoreInstance = nil
 	}
 	registerCoreLogHandler()
@@ -504,7 +504,7 @@ func (x *CoreController) xrayStopLocked() {
 		done := make(chan struct{})
 		closeStarted := time.Now()
 		go func() {
-			if cerr := xraydialer.CloseAfterRetries(x.xrayCoreInstance); cerr != nil {
+			if cerr := xraydialer.Close(x.xrayCoreInstance); cerr != nil {
 				logfmt.Errorf("[Xray] Core shutdown error: %v", cerr)
 			}
 			close(done)

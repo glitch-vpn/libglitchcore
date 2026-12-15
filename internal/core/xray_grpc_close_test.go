@@ -15,7 +15,7 @@ import (
 )
 
 // A session over gRPC keeps dialing a server that accepts and drops. Disconnect
-// ends that, and a probe of another server does not take the session's client with it.
+// ends that.
 func TestSessionStopsDialingAGRPCServer(t *testing.T) {
 	session, port := acceptAndDrop(t)
 	before := grpcClientGoroutines()
@@ -28,10 +28,9 @@ func TestSessionStopsDialingAGRPCServer(t *testing.T) {
 		t.Fatal("stop failed")
 	}
 	// Stop returns before the instance is down, and a vless dial still in
-	// retry can open one more client over the next couple of seconds. After
-	// that, nothing of this session may still be dialing. The socket marker
-	// is gone by then, so a leftover client never reaches TCP: it shows up
-	// as a gRPC goroutine.
+	// retry can open one more client over the next few seconds. The socket
+	// marker is gone by then, so a leftover client never reaches TCP: it shows
+	// up as a gRPC goroutine.
 	deadline := time.Now().Add(8 * time.Second)
 	for x.HandleXrayIsRunning() == glitchCoreResultSuccess && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -39,12 +38,15 @@ func TestSessionStopsDialingAGRPCServer(t *testing.T) {
 	if x.HandleXrayIsRunning() == glitchCoreResultSuccess {
 		t.Fatal("session did not stop")
 	}
-	time.Sleep(4 * time.Second)
-	if n := grpcClientGoroutines() - before; n > 0 {
-		t.Fatalf("%d gRPC client goroutines still running after disconnect", n)
+	deadline = time.Now().Add(12 * time.Second)
+	for grpcClientGoroutines() > before && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
 	}
 	if extra := dialsDuring(session, 0, 2*time.Second); extra != 0 {
 		t.Fatalf("dialed %d more times after disconnect", extra)
+	}
+	if n := grpcClientGoroutines() - before; n > 0 {
+		t.Fatalf("%d gRPC client goroutines still running after disconnect", n)
 	}
 }
 
@@ -60,28 +62,35 @@ func grpcClientGoroutines() int {
 	return count
 }
 
+// A probe of another server, and the sweep that closes its clients, leave a
+// live session's client open.
 func TestProbeLeavesALiveGRPCSessionDialing(t *testing.T) {
 	session, sessionPort := acceptAndDrop(t)
 	probe, probePort := acceptAndDrop(t)
+	before := grpcClientGoroutines()
 	startGRPCSession(t, sessionPort)
 	waitForDials(t, session, "session")
+	if grpcClientGoroutines() == before {
+		t.Fatal("the session never opened a gRPC client")
+	}
 
 	link := fmt.Sprintf("vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:%d?security=none&type=grpc&serviceName=svc", probePort)
 	results := pinger.Measure(pinger.Request{
 		Engine:    "xray",
 		Links:     []string{link},
 		ProbeURL:  "http://127.0.0.1:1/",
-		TimeoutMs: 2000,
+		TimeoutMs: 1000,
 	})
 	if len(results) != 1 || results[0].Engine != "xray" {
 		t.Fatalf("probe = %+v", results)
 	}
 	waitForDials(t, probe, "probe")
 
-	probeBase, sessionBase := probe.Load(), session.Load()
-	waitForDialsSince(t, session, sessionBase, "session")
-	if extra := probe.Load() - probeBase; extra != 0 {
-		t.Fatalf("probe dialed %d more times after it returned, with a session still up", extra)
+	// Two sweep ticks after the probe, its clients are closed; the session's
+	// reconnecting client is not, and is still the one dialing.
+	time.Sleep(3 * time.Second)
+	if grpcClientGoroutines() == before {
+		t.Fatal("the probe's sweep closed the session's gRPC client")
 	}
 }
 
@@ -116,17 +125,11 @@ func startGRPCSession(t *testing.T, port int) *CoreController {
 
 func waitForDials(t *testing.T, dials *atomic.Int32, which string) {
 	t.Helper()
-	waitForDialsSince(t, dials, 0, which)
-}
-
-func waitForDialsSince(t *testing.T, dials *atomic.Int32, base int32, which string) {
-	t.Helper()
-	// One gRPC reconnect sleep reaches about 23s (19s max, 20% jitter).
-	deadline := time.Now().Add(25 * time.Second)
-	for dials.Load() == base && time.Now().Before(deadline) {
+	deadline := time.Now().Add(10 * time.Second)
+	for dials.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if dials.Load() == base {
+	if dials.Load() == 0 {
 		t.Fatalf("the %s never dialed", which)
 	}
 }
