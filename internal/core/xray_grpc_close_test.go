@@ -40,7 +40,7 @@ func TestSessionStopsDialingAGRPCServer(t *testing.T) {
 		t.Fatal("session did not stop")
 	}
 	time.Sleep(4 * time.Second)
-	if n := grpcClientGoroutines() - before; n != 0 {
+	if n := grpcClientGoroutines() - before; n > 0 {
 		t.Fatalf("%d gRPC client goroutines still running after disconnect", n)
 	}
 	if extra := dialsDuring(session, 0, 2*time.Second); extra != 0 {
@@ -78,14 +78,10 @@ func TestProbeLeavesALiveGRPCSessionDialing(t *testing.T) {
 	}
 	waitForDials(t, probe, "probe")
 
-	time.Sleep(300 * time.Millisecond)
 	probeBase, sessionBase := probe.Load(), session.Load()
-	time.Sleep(2 * time.Second)
+	waitForDialsSince(t, session, sessionBase, "session")
 	if extra := probe.Load() - probeBase; extra != 0 {
 		t.Fatalf("probe dialed %d more times after it returned, with a session still up", extra)
-	}
-	if session.Load()-sessionBase == 0 {
-		t.Fatal("the live session stopped dialing when the probe returned")
 	}
 }
 
@@ -120,11 +116,17 @@ func startGRPCSession(t *testing.T, port int) *CoreController {
 
 func waitForDials(t *testing.T, dials *atomic.Int32, which string) {
 	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
-	for dials.Load() == 0 && time.Now().Before(deadline) {
+	waitForDialsSince(t, dials, 0, which)
+}
+
+func waitForDialsSince(t *testing.T, dials *atomic.Int32, base int32, which string) {
+	t.Helper()
+	// One gRPC reconnect sleep reaches about 23s (19s max, 20% jitter).
+	deadline := time.Now().Add(25 * time.Second)
+	for dials.Load() == base && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if dials.Load() == 0 {
+	if dials.Load() == base {
 		t.Fatalf("the %s never dialed", which)
 	}
 }

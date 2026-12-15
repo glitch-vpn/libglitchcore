@@ -33,6 +33,38 @@ func acceptAndDrop(t *testing.T) (*atomic.Int32, int) {
 	return &dials, ln.Addr().(*net.TCPAddr).Port
 }
 
+// acceptAndHold accepts and leaves each connection open until the client closes it.
+func acceptAndHold(t *testing.T) (dials, closed *atomic.Int32, port int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	dials = &atomic.Int32{}
+	closed = &atomic.Int32{}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			go func() {
+				defer conn.Close()
+				buf := make([]byte, 1)
+				for {
+					if _, err := conn.Read(buf); err != nil {
+						closed.Add(1)
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return dials, closed, ln.Addr().(*net.TCPAddr).Port
+}
+
 // dialsDuring waits out connections already in flight, then counts new ones.
 func dialsDuring(dials *atomic.Int32, settle, window time.Duration) int32 {
 	time.Sleep(settle)
