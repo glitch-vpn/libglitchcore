@@ -175,6 +175,9 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 	s.mu.Lock()
 	dials := s.dials
 	s.mu.Unlock()
+	if dials.Err() != nil {
+		return nil, net.ErrClosed
+	}
 	dial, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(dials, cancel)
 	conn, err := d.DefaultSystemDialer.Dial(dial, src, dst, opts)

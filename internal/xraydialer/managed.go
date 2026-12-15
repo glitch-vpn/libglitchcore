@@ -67,6 +67,7 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 	}
 	socket, ok := managedSockets.Load(opts.Interface)
 	if !ok {
+		sweep.refused(opts.Interface)
 		return nil, owntraffic.Stale
 	}
 	if dst.Network != xrayNet.Network_TCP && dst.Network != xrayNet.Network_UDP {

@@ -167,7 +167,8 @@ func (s *clientSweep) sweepOnce() bool {
 		s.lastSeen[stream] = now
 	}
 	for stream := range expired {
-		if _, ok := seen[stream]; !ok {
+		// A watch since the snapshot keeps the pointer.
+		if _, ok := seen[stream]; !ok && now.Sub(s.lastSeen[stream]) >= quietPeriod {
 			delete(s.lastSeen, stream)
 		}
 	}
@@ -277,6 +278,12 @@ func (c *closedClient) get() *grpc.ClientConn {
 	return c.conn
 }
 
+func (c *closedClient) current() *grpc.ClientConn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn
+}
+
 func (c *closedClient) is(conn *grpc.ClientConn) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -293,11 +300,27 @@ func (c *closedClient) release() {
 	}
 }
 
+// hasGRPCClients reports whether xray's map holds a client for one of the
+// pointers in streams, so a sweep of XHTTP clients alone builds no stand-in.
+func hasGRPCClients(streams map[*internet.MemoryStreamConfig]struct{}) bool {
+	globalDialerAccess.Lock()
+	defer globalDialerAccess.Unlock()
+	for key := range globalDialerMap {
+		if _, ok := streams[key.MemoryStreamConfig]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // takeGRPCClients swaps the stand-in in for the clients of the pointers in
 // streams, and returns what it replaced. Once a pointer has expired without
 // a client, its stand-in entries leave the map.
 func (s *clientSweep) takeGRPCClients(streams, expired, seen map[*internet.MemoryStreamConfig]struct{}) []*grpc.ClientConn {
-	stand := s.standIn.get()
+	stand := s.standIn.current()
+	if stand == nil && hasGRPCClients(streams) {
+		stand = s.standIn.get()
+	}
 	globalDialerAccess.Lock()
 	defer globalDialerAccess.Unlock()
 	var conns []*grpc.ClientConn

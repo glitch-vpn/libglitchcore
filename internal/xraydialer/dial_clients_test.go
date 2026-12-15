@@ -4,6 +4,7 @@ package xraydialer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -11,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 	xrayOutbound "github.com/xtls/xray-core/app/proxyman/outbound"
+	xrayNet "github.com/xtls/xray-core/common/net"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/transport/internet"
@@ -35,6 +38,7 @@ func holdListener(t *testing.T) int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var mu sync.Mutex
 	var held []net.Conn
 	go func() {
 		for {
@@ -42,11 +46,18 @@ func holdListener(t *testing.T) int {
 			if err != nil {
 				return
 			}
+			mu.Lock()
 			held = append(held, conn)
+			mu.Unlock()
 		}
 	}()
 	t.Cleanup(func() {
 		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range held {
+			_ = conn.Close()
+		}
 	})
 	return ln.Addr().(*net.TCPAddr).Port
 }
@@ -160,11 +171,47 @@ func TestLateClientOfAClosedInstanceIsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	globalDialerAccess.Unlock()
+	waitFor(t, "the late client to reach the map", 3*time.Second, func() bool { return hasGRPCClient(stream) != nil })
 	waitFor(t, "the late client to be closed", 4*time.Second, func() bool { return hasGRPCClient(stream) == nil })
 	time.Sleep(2 * time.Second)
 	if state := hasGRPCClient(stream); state != nil {
 		t.Fatalf("a client is back in the map: %v", *state)
 	}
+}
+
+// A managed own-traffic tag that was released refuses a late dial the same
+// way, and the client the dial belongs to is closed.
+func TestLateClientOfAReleasedManagedTagIsClosed(t *testing.T) {
+	t.Parallel()
+	tag, release := registerManagedSocket(nil, socketPolicy{})
+	release()
+	stream := &internet.MemoryStreamConfig{SocketSettings: &internet.SocketConfig{Interface: tag}}
+	conn, err := grpc.NewClient("passthrough:///127.0.0.1:1", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	globalDialerAccess.Lock()
+	if globalDialerMap == nil {
+		globalDialerMap = make(map[dialerConf]*grpc.ClientConn)
+	}
+	key := dialerConf{MemoryStreamConfig: stream}
+	globalDialerMap[key] = conn
+	globalDialerAccess.Unlock()
+	t.Cleanup(func() {
+		globalDialerAccess.Lock()
+		delete(globalDialerMap, key)
+		globalDialerAccess.Unlock()
+	})
+
+	dest, err := xrayNet.ParseDestination("tcp:127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&managedSystemDialer{}).Dial(t.Context(), nil, dest, stream.SocketSettings); !errors.Is(err, owntraffic.Stale) {
+		t.Fatalf("dial under a released tag = %v, want owntraffic.Stale", err)
+	}
+	waitFor(t, "the late client to be closed", 4*time.Second, func() bool { return conn.GetState() == connectivity.Shutdown })
 }
 
 // The sweep edits xray's maps under the mutexes xray itself holds. A renamed
