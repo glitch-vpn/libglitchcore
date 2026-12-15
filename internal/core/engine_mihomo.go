@@ -296,7 +296,7 @@ func (x *CoreController) HandleMihomoStart(req EngineStartRequest) int32 {
 
 	mark, tun, done, err := x.beginStart(&x.mihomoSession, req.TunFD)
 	if err != nil {
-		x.emitStatus(EngineError, fmt.Sprintf("[mihomo] Failed to start: %v", err))
+		x.emitStatus(EngineError, startFailureText("mihomo", err))
 		return glitchCoreResultError
 	}
 	x.emitStatus(EngineConnecting, "[mihomo] Connecting")

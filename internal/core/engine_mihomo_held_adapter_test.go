@@ -3,31 +3,40 @@
 package core
 
 import (
-	"errors"
+	"strings"
 	"testing"
 	"time"
 )
 
-// mihomo's start takes the adapter through claimDesktopAdapter, before it
-// builds a config, so a name another process holds stops it with that reason as
-// the start's error, not as "TUN listener failed to start (see mihomo logs)"
-// after ApplyConfig, and without mihomo logging anything. A start that took the
-// gate directly would go on to build a config and create an adapter.
+// The keeper refuses the start before mihomo can build a config or open a TUN.
 func TestMihomoStart_AHeldAdapterNameStopsTheStartWithTheReason(t *testing.T) {
 	k := startAdapterKeeper(&desktopAdapterGate, func() (keptAdapter, error) { return nil, errAdapterHeld })
 	<-k.done
 	desktopKeeper.Store(k)
 	t.Cleanup(func() { desktopKeeper.Store(nil); k.close() })
 
+	refusal := make(chan string, 1)
+	setStatusSink(func(code int32, message string) {
+		if code == EngineError {
+			select {
+			case refusal <- message:
+			default:
+			}
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+
 	x := &CoreController{}
-	mark, tun, done, err := x.beginStart(&x.mihomoSession, 0)
-	if err != nil {
-		t.Fatal(err)
+	if result := x.HandleMihomoStart(EngineStartRequest{Config: "socks5://127.0.0.1:1080"}); result != glitchCoreResultSuccess {
+		t.Fatalf("start request returned %d", result)
 	}
-	startErr := x.mihomoStart([]string{"socks5://127.0.0.1:1080"}, tun, engineOpts{}, mark)
-	done()
-	if !errors.Is(startErr, errAdapterHeld) {
-		t.Fatalf("start = %v; want the held reason", startErr)
+	select {
+	case message := <-refusal:
+		if !strings.HasPrefix(message, "[mihomo] Adapter held: ") || !strings.Contains(message, errAdapterHeld.Error()) {
+			t.Fatalf("unexpected start refusal: %q", message)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("start did not report EngineError")
 	}
 	release, err := desktopAdapterGate.claim(time.Second)
 	if err != nil {

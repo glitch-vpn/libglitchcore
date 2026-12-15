@@ -129,6 +129,10 @@ Adding a code means: const in `controller.go`, the same value in the plugin's
 subtest. Payload fields are add-only — the plugin parses leniently but renames
 break it.
 
+Startup errors use `EngineError` with `[<engine>] Failed to start: <error>`.
+When another process holds the desktop adapter, the text is
+`[<engine>] Adapter held: <error>`.
+
 ### Link pings
 
 `MeasurePings` accepts `links`, `engine`, `probeUrl`, `timeoutMs`, `concurrency`,

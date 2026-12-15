@@ -326,7 +326,7 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		if err := serviceEngineStart(id, req); err != nil {
 			logfmt.Errorf("[Engine] service start failed for %q: %v", id, err)
 			if x != nil {
-				x.emitStatus(EngineError, fmt.Sprintf("[%s] Failed to start: %v", id, err))
+				x.emitStatus(EngineError, startFailureText(id, err))
 			}
 			return glitchCoreResultError
 		}

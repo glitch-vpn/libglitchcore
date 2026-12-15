@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net"
 	"strconv"
@@ -14,6 +16,20 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 )
+
+func TestStartFailureText(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("open tun: %w", errAdapterHeld), "[Xray] Adapter held: open tun: " + errAdapterHeld.Error()},
+		{errors.New("open tun: Adapter held"), "[Xray] Failed to start: open tun: Adapter held"},
+	} {
+		if got := startFailureText("Xray", test.err); got != test.want {
+			t.Errorf("startFailureText(%v) = %q, want %q", test.err, got, test.want)
+		}
+	}
+}
 
 // gateHook is the test's side of engineStartGate and engineStopGate. A stop
 // or start a test left behind still reads the gate after the test is over, so

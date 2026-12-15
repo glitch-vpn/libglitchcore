@@ -235,6 +235,13 @@ func (x *CoreController) prepareStartLocked(s *engineSession, mark int64, stopLo
 	return false, nil
 }
 
+func startFailureText(label string, err error) string {
+	if errors.Is(err, errAdapterHeld) {
+		return fmt.Sprintf("[%s] Adapter held: %v", label, err)
+	}
+	return fmt.Sprintf("[%s] Failed to start: %v", label, err)
+}
+
 // finishStart is the tail of every engine's start goroutine.
 func (x *CoreController) finishStart(s *engineSession, label string, mark int64, err error) {
 	if errors.Is(err, errSessionEnded) {
@@ -242,9 +249,10 @@ func (x *CoreController) finishStart(s *engineSession, label string, mark int64,
 		return
 	}
 	if err != nil {
-		logfmt.Errorf("[%s] Failed to start: %v", label, err)
+		message := startFailureText(label, err)
+		logfmt.Errorf("%s", message)
 		x.clearSessionState()
-		x.emitStatus(EngineError, fmt.Sprintf("[%s] Failed to start: %v", label, err))
+		x.emitStatus(EngineError, message)
 		return
 	}
 	if x.abortStaleEngineSession(s, mark) {

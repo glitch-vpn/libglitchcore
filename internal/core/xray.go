@@ -85,7 +85,7 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 	}
 	mark, tun, done, err := x.beginStart(&x.xraySession, req.TunFD)
 	if err != nil {
-		x.emitStatus(EngineError, fmt.Sprintf("[Xray] Failed to start: %v", err))
+		x.emitStatus(EngineError, startFailureText("Xray", err))
 		return glitchCoreResultError
 	}
 	x.emitStatus(EngineConnecting, "[Xray] Connecting")
