@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"golang.org/x/sys/windows"
 )
 
 type serviceStatusEvent struct {
@@ -25,23 +27,73 @@ type serviceStatusEvent struct {
 
 var ensureServiceIPC = sync.OnceFunc(func() { go serviceEventLoop() })
 
+const (
+	// serviceSubscribeLimit bounds a subscription's write and the wait for the
+	// frame the service answers it with.
+	serviceSubscribeLimit = 2 * time.Second
+	// serviceAnswerLimit bounds a status question or a setting, which the
+	// service answers without waiting on an engine.
+	serviceAnswerLimit = 2 * time.Second
+	// serviceProcessCheckInterval keeps a process that ended between two dials
+	// from going unnoticed until the second.
+	serviceProcessCheckInterval = 250 * time.Millisecond
+)
+
+// serviceProcess is the process that took this client's last subscription or
+// engine start, or before either the one that said an engine runs. It is 0
+// before the first and once ServiceGone was said for it.
+var serviceProcess atomic.Uint32
+
+func useServiceProcess(processID uint32) {
+	if last := serviceProcess.Swap(processID); last != 0 && last != processID {
+		emitServiceGone()
+	}
+}
+
+func reportServiceProcessGone(lookUp func() (uint32, error)) {
+	// Read before the look-up, so a start in a newer process is not compared
+	// with an older answer.
+	last := serviceProcess.Load()
+	if last == 0 {
+		return
+	}
+	current, err := lookUp()
+	if err != nil && !errors.Is(err, errServiceNotRunning) && !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return
+	}
+	if current != last && serviceProcess.CompareAndSwap(last, 0) {
+		emitServiceGone()
+	}
+}
+
+func emitServiceGone() {
+	if ctl := globalController.Load(); ctl != nil {
+		ctl.emitStatus(ServiceGone, "[service] Gone")
+	}
+}
+
 func serviceEventLoop() {
-	runServiceEventLoop(func() (net.Conn, error) { return dialService(eventPipeValueName, 2*time.Second) }, time.Second, nil, InvalidateOwnTraffic)
+	dial := func() (net.Conn, uint32, error) { return dialService(eventPipeValueName, 2*time.Second) }
+	runServiceEventLoop(dial, lookUpServiceProcessID, time.Second, nil, InvalidateOwnTraffic)
 }
 
 // runServiceEventLoop relays the service's events until quit closes (never, in
-// production). Every subscription after the first, once it has been made, says
-// ServiceReattached once: a restarted service has none of what the client set
-// on it, and whoever set it has to set it again. The first subscription says
-// nothing, since the client has set nothing yet.
-func runServiceEventLoop(dial func() (net.Conn, error), retryDelay time.Duration, quit <-chan struct{}, invalidate func()) {
+// production). Every subscription after the first, once the service has
+// answered it, says ServiceReattached once: a restarted service has none of
+// what the client set on it, and whoever set it has to set it again. The first
+// subscription says nothing, since the client has set nothing yet. ServiceGone
+// comes before it when the process is another one.
+func runServiceEventLoop(dial func() (net.Conn, uint32, error), processID func() (uint32, error), retryDelay time.Duration, quit <-chan struct{}, invalidate func()) {
 	pause := func() bool {
-		select {
-		case <-quit:
-			return false
-		case <-time.After(retryDelay):
-			return true
+		for left := retryDelay; left > 0; left -= serviceProcessCheckInterval {
+			reportServiceProcessGone(processID)
+			select {
+			case <-quit:
+				return false
+			case <-time.After(min(left, serviceProcessCheckInterval)):
+			}
 		}
+		return true
 	}
 	subscribedBefore := false
 	for {
@@ -50,57 +102,70 @@ func runServiceEventLoop(dial func() (net.Conn, error), retryDelay time.Duration
 			return
 		default:
 		}
-		conn, err := dial()
+		reportServiceProcessGone(processID)
+		started := time.Now()
+		conn, servedBy, err := dial()
 		if err != nil {
 			logfmt.Warnf("[IPC] dial event pipe failed: %v", err)
-			if !pause() {
-				return
+		} else if relayServiceEvents(conn, invalidate, func() {
+			useServiceProcess(servedBy)
+			if ctl := globalController.Load(); subscribedBefore && ctl != nil {
+				ctl.emitStatus(ServiceReattached, "[service] Reattached")
 			}
+			subscribedBefore = true
+		}) && time.Since(started) >= retryDelay {
+			// A subscription that held is dialed again at once; one that ends
+			// as soon as it is made keeps the pause.
 			continue
 		}
-		// The service reads who subscribes once a byte has arrived.
-		if _, err := conn.Write([]byte{ownTrafficEventSubscription}); err != nil {
-			logfmt.Warnf("[IPC] event pipe write error: %v", err)
-			_ = conn.Close()
-			if !pause() {
-				return
-			}
-			continue
-		}
-		if ctl := globalController.Load(); subscribedBefore && ctl != nil {
-			ctl.emitStatus(ServiceReattached, "[service] Reattached")
-		}
-		subscribedBefore = true
-		scanner := bufio.NewScanner(conn)
-		scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			var evt serviceStatusEvent
-			if err := json.Unmarshal(line, &evt); err != nil {
-				logfmt.Warnf("[IPC] parse event failed: %v", err)
-				continue
-			}
-			if evt.Type == ownTrafficInvalidationType {
-				invalidate()
-				continue
-			}
-			// The client owns leases and their public generation counter.
-			if evt.Code == OwnTrafficEvent {
-				continue
-			}
-			if ctl := globalController.Load(); ctl != nil && relayedLogPasses(evt.Code, evt.Message) {
-				ctl.emitStatus(evt.Code, evt.Message)
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			logfmt.Warnf("[IPC] event pipe read error: %v", err)
-		}
-		_ = conn.Close()
-		invalidate()
 		if !pause() {
 			return
 		}
 	}
+}
+
+// relayServiceEvents subscribes on conn and relays what arrives until the pipe
+// ends. It calls subscribed at the first frame, and reports whether one came.
+func relayServiceEvents(conn net.Conn, invalidate, subscribed func()) bool {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(serviceSubscribeLimit))
+	// The service reads who subscribes once a byte has arrived.
+	if _, err := conn.Write([]byte{ownTrafficEventSubscription}); err != nil {
+		logfmt.Warnf("[IPC] event pipe write error: %v", err)
+		return false
+	}
+	defer invalidate()
+	answered := false
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
+	for scanner.Scan() {
+		if !answered {
+			answered = true
+			_ = conn.SetDeadline(time.Time{})
+			subscribed()
+		}
+		line := scanner.Bytes()
+		var evt serviceStatusEvent
+		if err := json.Unmarshal(line, &evt); err != nil {
+			logfmt.Warnf("[IPC] parse event failed: %v", err)
+			continue
+		}
+		if evt.Type == ownTrafficInvalidationType {
+			invalidate()
+			continue
+		}
+		// The client owns leases and their public generation counter.
+		if evt.Code == OwnTrafficEvent {
+			continue
+		}
+		if ctl := globalController.Load(); ctl != nil && relayedLogPasses(evt.Code, evt.Message) {
+			ctl.emitStatus(evt.Code, evt.Message)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		logfmt.Warnf("[IPC] event pipe read error: %v", err)
+	}
+	return answered
 }
 
 // serviceEngineStart/Stop/Status forward the engine-neutral request to the
@@ -112,12 +177,15 @@ func serviceEngineStart(id string, req EngineStartRequest) error {
 	if err != nil {
 		return fmt.Errorf("marshal engine request: %w", err)
 	}
-	_, err = callService("engine_start", map[string]any{
+	resp, err := callService("engine_start", map[string]any{
 		"engineId":      id,
 		"request":       string(reqJSON),
 		"mtu":           mtu,
 		"udpTimeoutSec": udpTimeoutSec,
 	})
+	if err == nil {
+		useServiceProcess(resp.processID)
+	}
 	return err
 }
 
@@ -127,7 +195,7 @@ func serviceEngineStop(id string) error {
 }
 
 func serviceEngineStatus(id string) (bool, error) {
-	resp, err := callService("engine_status", map[string]any{"engineId": id})
+	resp, err := callServiceWithin(serviceAnswerLimit, "engine_status", map[string]any{"engineId": id})
 	if err != nil {
 		return false, err
 	}
@@ -139,21 +207,24 @@ func serviceEngineStatus(id string) (bool, error) {
 			return false, err
 		}
 	}
+	if payload.Running {
+		serviceProcess.CompareAndSwap(0, resp.processID)
+	}
 	return payload.Running, nil
 }
 
 func serviceSetVerbosity(level int) error {
-	_, err := callService("set_status_verbosity", map[string]any{"level": level})
+	_, err := callServiceWithin(serviceAnswerLimit, "set_status_verbosity", map[string]any{"level": level})
 	return err
 }
 
 func serviceSetConnInspector(enabled bool) error {
-	_, err := callService("set_conn_inspector", map[string]any{"enabled": enabled})
+	_, err := callServiceWithin(serviceAnswerLimit, "set_conn_inspector", map[string]any{"enabled": enabled})
 	return err
 }
 
 func serviceSetMemoryLimit(bytes int64) error {
-	_, err := callService("set_memory_limit", map[string]any{"bytes": bytes})
+	_, err := callServiceWithin(serviceAnswerLimit, "set_memory_limit", map[string]any{"bytes": bytes})
 	return err
 }
 

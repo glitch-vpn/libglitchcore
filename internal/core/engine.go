@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -325,6 +326,9 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		InvalidateOwnTraffic()
 		if err := serviceEngineStart(id, req); err != nil {
 			logfmt.Errorf("[Engine] service start failed for %q: %v", id, err)
+			if errors.Is(err, errServiceUnavailable) {
+				return glitchCoreResultServiceUnavailable
+			}
 			if x != nil {
 				x.emitStatus(EngineError, startFailureText(id, err))
 			}
@@ -366,7 +370,7 @@ func (x *CoreController) engineIsRunning(id string) int32 {
 		running, err := serviceEngineStatus(id)
 		if err != nil {
 			logfmt.Warnf("[Engine] service status failed for %q: %v", id, err)
-			return glitchCoreResultError
+			return glitchCoreResultServiceUnavailable
 		}
 		if running {
 			return glitchCoreResultSuccess

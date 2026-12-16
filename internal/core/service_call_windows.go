@@ -22,6 +22,8 @@ var (
 )
 
 type serviceResponse struct {
+	processID uint32
+
 	OK    bool            `json:"ok"`
 	Error string          `json:"error,omitempty"`
 	Data  json.RawMessage `json:"data,omitempty"`
@@ -29,26 +31,27 @@ type serviceResponse struct {
 
 // dialService opens the pipe the service published under valueName, and only
 // if LocalSystem or the Administrators group owns it and the service's own
-// process serves it. The service binary's repair verb uses it too: repair is
+// process serves it, and returns that process. The service binary's repair verb uses it too: repair is
 // a second process, and Administrators are admitted on the command pipe.
-func dialService(valueName string, timeout time.Duration) (net.Conn, error) {
+func dialService(valueName string, timeout time.Duration) (net.Conn, uint32, error) {
 	pipeName, err := readServicePipeName(valueName)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	conn, err := dialPipeAtIdentification(pipeName, timeout)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := verifyServicePipeOwner(conn); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("%s: %w", pipeName, err)
+		return nil, 0, fmt.Errorf("%s: %w", pipeName, err)
 	}
-	if err := verifyServicePipeServer(conn); err != nil {
+	processID, err := verifyServicePipeServer(conn)
+	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("%s: %w", pipeName, err)
+		return nil, 0, fmt.Errorf("%s: %w", pipeName, err)
 	}
-	return conn, nil
+	return conn, processID, nil
 }
 
 func readServicePipeName(valueName string) (string, error) {
@@ -98,7 +101,11 @@ func ownedByTheService(owner *windows.SID) bool {
 	return owner.IsWellKnown(windows.WinLocalSystemSid) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)
 }
 
-var lookUpServiceProcessID = runningServiceProcessID
+// Package variables, so a test can stand in for the service.
+var (
+	lookUpServiceProcessID = runningServiceProcessID
+	dialServiceCommand     = dialService
+)
 
 // runningServiceProcessID asks the service manager with query-status access
 // only, which a standard account holds.
@@ -122,50 +129,70 @@ func runningServiceProcessID() (uint32, error) {
 	if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&status)), uint32(unsafe.Sizeof(status)), &needed); err != nil {
 		return 0, fmt.Errorf("query the service: %w", err)
 	}
-	if status.ProcessId == 0 {
+	if status.ProcessId == 0 || !serviceStateServes(status.CurrentState) {
 		return 0, errServiceNotRunning
 	}
 	return status.ProcessId, nil
 }
 
-func verifyServicePipeServer(conn net.Conn) error {
+// serviceStateServes: a service on its way down has closed its pipes before its
+// process ends.
+func serviceStateServes(state uint32) bool {
+	return state != windows.SERVICE_STOPPED && state != windows.SERVICE_STOP_PENDING
+}
+
+func verifyServicePipeServer(conn net.Conn) (uint32, error) {
 	pipe, ok := conn.(interface{ Fd() uintptr })
 	if !ok {
-		return errors.New("not a named pipe")
+		return 0, errors.New("not a named pipe")
 	}
 	var serverProcessID uint32
 	if err := windows.GetNamedPipeServerProcessId(windows.Handle(pipe.Fd()), &serverProcessID); err != nil {
-		return fmt.Errorf("read the pipe's server: %w", err)
+		return 0, fmt.Errorf("read the pipe's server: %w", err)
 	}
 	serviceProcessID, err := lookUpServiceProcessID()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if serverProcessID != serviceProcessID {
-		return fmt.Errorf("%w: process %d serves it, and the service runs as process %d", errNotTheServicePipe, serverProcessID, serviceProcessID)
+		return 0, fmt.Errorf("%w: process %d serves it, and the service runs as process %d", errNotTheServicePipe, serverProcessID, serviceProcessID)
 	}
-	return nil
+	return serverProcessID, nil
 }
 
 func callService(action string, payload map[string]any) (serviceResponse, error) {
-	conn, err := dialService(commandPipeValueName, 5*time.Second)
+	return callServiceWithin(0, action, payload)
+}
+
+// callServiceWithin waits for the pipe and then for the answer up to limit
+// each; with limit 0, five seconds for the pipe and without end for the answer.
+func callServiceWithin(limit time.Duration, action string, payload map[string]any) (serviceResponse, error) {
+	dialLimit := 5 * time.Second
+	if limit > 0 {
+		dialLimit = limit
+	}
+	conn, processID, err := dialServiceCommand(commandPipeValueName, dialLimit)
 	if err != nil {
-		return serviceResponse{}, fmt.Errorf("dial command pipe: %w", err)
+		return serviceResponse{}, fmt.Errorf("%w: dial command pipe: %w", errServiceUnavailable, err)
 	}
 	defer conn.Close()
+	if limit > 0 {
+		_ = conn.SetDeadline(time.Now().Add(limit))
+	}
 
 	message := map[string]any{"action": action}
 	if payload != nil {
 		message["payload"] = payload
 	}
 	if err := json.NewEncoder(conn).Encode(message); err != nil {
-		return serviceResponse{}, fmt.Errorf("write command: %w", err)
+		return serviceResponse{}, fmt.Errorf("%w: write command: %w", errServiceUnavailable, err)
 	}
 
 	var resp serviceResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		return serviceResponse{}, fmt.Errorf("read response: %w", err)
+		return serviceResponse{}, fmt.Errorf("%w: read response: %w", errServiceUnavailable, err)
 	}
+	resp.processID = processID
 	if !resp.OK {
 		if resp.Error == "" {
 			resp.Error = "service reported failure"

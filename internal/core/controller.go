@@ -41,6 +41,8 @@ const (
 const (
 	glitchCoreResultError   = 1
 	glitchCoreResultSuccess = 0
+	// The service did not get the request, or its answer did not arrive.
+	glitchCoreResultServiceUnavailable = 2
 )
 
 // Status event codes. Engine id rides in the message payload.
@@ -70,6 +72,9 @@ const (
 	// service may have restarted and lost what was set on it. Text
 	// "[service] Reattached".
 	ServiceReattached = 508
+	// The service process the client used has ended or been replaced. Text
+	// "[service] Gone".
+	ServiceGone = 509
 
 	// JSON hotspotSharingEvent: what the shared connection of a Windows
 	// hotspot is, and whether its clients are blocked.

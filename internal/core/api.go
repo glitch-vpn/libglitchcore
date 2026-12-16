@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	ResultSuccess = glitchCoreResultSuccess
-	ResultError   = glitchCoreResultError
+	ResultSuccess            = glitchCoreResultSuccess
+	ResultError              = glitchCoreResultError
+	ResultServiceUnavailable = glitchCoreResultServiceUnavailable
 )
 
 // Set by the root package from -ldflags -X main.built* (link target stays main).

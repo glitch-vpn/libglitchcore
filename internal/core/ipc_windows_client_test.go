@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,7 +65,7 @@ func TestServiceDialRefusesAPipeAnOrdinaryAccountOwns(t *testing.T) {
 	}()
 	publishTestPipeName(t, name)
 
-	conn, err := dialService(commandPipeValueName, 2*time.Second)
+	conn, _, err := dialService(commandPipeValueName, 2*time.Second)
 	if err == nil {
 		conn.Close()
 		t.Fatal("dialled a pipe the service does not own")
@@ -77,7 +78,7 @@ func TestServiceDialRefusesAPipeAnOrdinaryAccountOwns(t *testing.T) {
 func TestServiceDialReportsAServiceThatPublishedNoPipes(t *testing.T) {
 	publishTestPipeName(t, "")
 
-	_, err := dialService(commandPipeValueName, 2*time.Second)
+	_, _, err := dialService(commandPipeValueName, 2*time.Second)
 	if !errors.Is(err, errServicePipesNotPublished) {
 		t.Fatalf("dial failed with %v, want the not-published error", err)
 	}
@@ -86,7 +87,7 @@ func TestServiceDialReportsAServiceThatPublishedNoPipes(t *testing.T) {
 func TestServiceDialRefusesAPublishedNameOutsideTheServicePipes(t *testing.T) {
 	publishTestPipeName(t, `\\elsewhere\pipe\glitch_vpn_core_cmd`)
 
-	_, err := dialService(commandPipeValueName, 2*time.Second)
+	_, _, err := dialService(commandPipeValueName, 2*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "not a local pipe of its own") {
 		t.Fatalf("dial failed with %v, want a refusal of the name", err)
 	}
@@ -131,7 +132,7 @@ func TestServiceDialChecksThePipeIsServedByTheServiceProcess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := verifyServicePipeServer(conn); !errors.Is(got, want) {
+		if _, got := verifyServicePipeServer(conn); !errors.Is(got, want) {
 			t.Errorf("with the service as process %d: %v, want %v", serviceProcessID, got, want)
 		}
 		conn.Close()
@@ -154,6 +155,7 @@ func TestServiceProcessIDIsReadableWithQueryStatusAccess(t *testing.T) {
 // follows an earlier one, and says nothing the first time or when a dial fails.
 func TestServiceEventLoopSaysReattachedOncePerResubscription(t *testing.T) {
 	replaceController(t, &CoreController{})
+	forgetServiceProcess(t)
 
 	var mu sync.Mutex
 	var reattached []string
@@ -175,7 +177,7 @@ func TestServiceEventLoopSaysReattachedOncePerResubscription(t *testing.T) {
 	quit := make(chan struct{})
 	var seen []int
 	dials := 0
-	dial := func() (net.Conn, error) {
+	dial := func() (net.Conn, uint32, error) {
 		dials++
 		// A subscription is announced before the next dial; wait for it to land.
 		want := []int{0, 0, 0, 1, 2}[dials-1]
@@ -185,23 +187,18 @@ func TestServiceEventLoopSaysReattachedOncePerResubscription(t *testing.T) {
 		seen = append(seen, count())
 		switch dials {
 		case 2:
-			return nil, errors.New("the service is not up")
+			return nil, 0, errors.New("the service is not up")
 		case 5:
 			close(quit)
-			return nil, errors.New("end of the test")
+			return nil, 0, errors.New("end of the test")
 		}
-		client, server := net.Pipe()
-		go func() {
-			_, _ = server.Read(make([]byte, 1))
-			_ = server.Close()
-		}()
-		return client, nil
+		return answeringEventPipe(), 1, nil
 	}
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runServiceEventLoop(dial, time.Millisecond, quit, InvalidateOwnTraffic)
+		runServiceEventLoop(dial, func() (uint32, error) { return 1, nil }, time.Millisecond, quit, InvalidateOwnTraffic)
 	}()
 	select {
 	case <-done:
@@ -220,8 +217,329 @@ func TestServiceEventLoopSaysReattachedOncePerResubscription(t *testing.T) {
 	}
 }
 
+func forgetServiceProcess(t *testing.T) {
+	serviceProcess.Store(0)
+	t.Cleanup(func() { serviceProcess.Store(0) })
+}
+
+// answeringEventPipe is a service that answers the subscription and hangs up.
+func answeringEventPipe() net.Conn {
+	client, server := net.Pipe()
+	go func() {
+		defer server.Close()
+		if _, err := server.Read(make([]byte, 1)); err == nil {
+			_, _ = io.WriteString(server, ownTrafficInvalidationLine)
+		}
+	}()
+	return client
+}
+
+const ownTrafficInvalidationLine = `{"type":"` + ownTrafficInvalidationType + `"}` + "\n"
+
+func collectServiceCodes(t *testing.T) func() []int32 {
+	replaceController(t, &CoreController{})
+	forgetServiceProcess(t)
+	var mu sync.Mutex
+	var codes []int32
+	setStatusSink(func(code int32, _ string) {
+		if code == ServiceGone || code == ServiceReattached || code == EngineError {
+			mu.Lock()
+			codes = append(codes, code)
+			mu.Unlock()
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	return func() []int32 {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]int32(nil), codes...)
+	}
+}
+
+func TestServiceEventLoopSaysGoneOncePerProcess(t *testing.T) {
+	type look struct {
+		processID uint32
+		err       error
+	}
+	type round struct {
+		pipe   bool
+		silent bool
+		look   look // what the service manager answers from this dial on
+	}
+	failed := errors.New("no pipe")
+	for name, test := range map[string]struct {
+		rounds []round
+		want   []int32
+	}{
+		"gone for good":             {[]round{{pipe: true, look: look{0, errServiceNotRunning}}, {look: look{0, errServiceNotRunning}}, {look: look{0, errServiceNotRunning}}}, []int32{ServiceGone}},
+		"uninstalled":               {[]round{{pipe: true, look: look{0, fmt.Errorf("open the service: %w", windows.ERROR_SERVICE_DOES_NOT_EXIST)}}, {}}, []int32{ServiceGone}},
+		"replaced between dials":    {[]round{{pipe: true, look: look{1, nil}}, {pipe: true, look: look{2, nil}}}, []int32{ServiceGone, ServiceReattached}},
+		"gone, then back":           {[]round{{pipe: true, look: look{0, errServiceNotRunning}}, {pipe: true, look: look{2, nil}}}, []int32{ServiceGone, ServiceReattached}},
+		"a broken pipe":             {[]round{{pipe: true, look: look{1, nil}}, {look: look{1, nil}}, {pipe: true, look: look{1, nil}}}, []int32{ServiceReattached}},
+		"an unreadable manager":     {[]round{{pipe: true, look: look{0, windows.ERROR_ACCESS_DENIED}}, {look: look{0, windows.ERROR_ACCESS_DENIED}}, {pipe: true, look: look{1, nil}}}, []int32{ServiceReattached}},
+		"never subscribed":          {[]round{{look: look{0, errServiceNotRunning}}, {look: look{0, errServiceNotRunning}}}, nil},
+		"a pipe that stayed silent": {[]round{{pipe: true, silent: true, look: look{0, errServiceNotRunning}}, {pipe: true, look: look{2, nil}}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			codes := collectServiceCodes(t)
+			quit := make(chan struct{})
+			dials := 0
+			current := look{1, nil}
+			served := uint32(1)
+			dial := func() (net.Conn, uint32, error) {
+				if dials == len(test.rounds) {
+					close(quit)
+					return nil, 0, failed
+				}
+				now := test.rounds[dials]
+				dials++
+				current = now.look
+				if now.look.processID > 1 {
+					served = now.look.processID
+				}
+				if !now.pipe {
+					return nil, 0, fmt.Errorf("dial: %w", windows.ERROR_ACCESS_DENIED)
+				}
+				if now.silent {
+					client, server := net.Pipe()
+					go func() {
+						_, _ = server.Read(make([]byte, 1))
+						_ = server.Close()
+					}()
+					return client, served, nil
+				}
+				return answeringEventPipe(), served, nil
+			}
+			runServiceEventLoop(dial, func() (uint32, error) { return current.processID, current.err }, time.Millisecond, quit, func() {})
+			if got := codes(); fmt.Sprint(got) != fmt.Sprint(test.want) {
+				t.Errorf("codes = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// The service goes while the loop waits between two dials, and the client says
+// so without waiting for the next one.
+func TestServiceGoneDuringThePause(t *testing.T) {
+	codes := collectServiceCodes(t)
+	quit := make(chan struct{})
+	done := make(chan struct{})
+	var ended atomic.Bool
+	dials := 0
+	dialed := make(chan struct{})
+	go func() {
+		defer close(done)
+		runServiceEventLoop(func() (net.Conn, uint32, error) {
+			if dials++; dials > 1 {
+				return nil, 0, errors.New("dialed again")
+			}
+			defer close(dialed)
+			return answeringEventPipe(), 1, nil
+		}, func() (uint32, error) {
+			if ended.Load() {
+				return 0, errServiceNotRunning
+			}
+			return 1, nil
+		}, time.Hour, quit, func() {})
+	}()
+	<-dialed
+	time.Sleep(50 * time.Millisecond)
+	if got := codes(); len(got) != 0 {
+		t.Fatalf("codes with the process alive = %v", got)
+	}
+	ended.Store(true)
+	for deadline := time.Now().Add(500 * time.Millisecond); len(codes()) == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(quit)
+	<-done
+	if got := codes(); fmt.Sprint(got) != fmt.Sprint([]int32{ServiceGone}) {
+		t.Fatalf("codes = %v, want one %d within half a second", got, ServiceGone)
+	}
+	if dials != 1 {
+		t.Fatalf("dials = %d, want 1", dials)
+	}
+}
+
+// The subscription is quiet for longer than a service may take to answer it.
+func TestServiceEventLoopDialsAtOnceAfterAHeldSubscription(t *testing.T) {
+	const retryDelay = 300 * time.Millisecond
+	collectServiceCodes(t)
+	client, server := net.Pipe()
+	quit := make(chan struct{})
+	dials := 0
+	var ended, redialed time.Time
+	go func() {
+		_, _ = server.Read(make([]byte, 1))
+		_, _ = io.WriteString(server, ownTrafficInvalidationLine)
+		time.Sleep(serviceSubscribeLimit + retryDelay)
+		ended = time.Now()
+		_ = server.Close()
+	}()
+	runServiceEventLoop(func() (net.Conn, uint32, error) {
+		if dials++; dials == 1 {
+			return client, 1, nil
+		}
+		redialed = time.Now()
+		close(quit)
+		return nil, 0, errors.New("end of the test")
+	}, func() (uint32, error) { return 1, nil }, retryDelay, quit, func() {})
+	if waited := redialed.Sub(ended); waited < 0 || waited > retryDelay/2 {
+		t.Fatalf("the next dial came %v after the pipe's end", waited)
+	}
+}
+
+func TestASilentEventPipeIsGivenUp(t *testing.T) {
+	for name, takesTheByte := range map[string]bool{"takes the subscription": true, "takes nothing": false} {
+		t.Run(name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			if takesTheByte {
+				go func() { _, _ = server.Read(make([]byte, 1)) }()
+			}
+			done := make(chan bool, 1)
+			go func() {
+				done <- relayServiceEvents(client, func() {}, func() { t.Error("subscribed to a silent pipe") })
+			}()
+			select {
+			case answered := <-done:
+				if answered {
+					t.Fatal("a silent pipe counted as answered")
+				}
+			case <-time.After(serviceSubscribeLimit + 3*time.Second):
+				t.Fatal("the client waits on a silent pipe")
+			}
+		})
+	}
+}
+
+// answerServiceCommands stands in for the service's command pipe: each
+// command is answered with reply, or the pipe is closed when reply is empty.
+func answerServiceCommands(t *testing.T, processID uint32, reply string) {
+	previous, previousIPC := dialServiceCommand, useServiceIPC
+	useServiceIPC = true
+	t.Cleanup(func() { dialServiceCommand, useServiceIPC = previous, previousIPC })
+	dialServiceCommand = func(string, time.Duration) (net.Conn, uint32, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_, _ = server.Read(make([]byte, 64*1024))
+			_, _ = io.WriteString(server, reply)
+		}()
+		return client, processID, nil
+	}
+}
+
+func TestAStartTheServiceDidNotAnswerHasItsOwnResult(t *testing.T) {
+	codes := collectServiceCodes(t)
+	start := func() int32 { return globalController.Load().engineStart("xray", EngineStartRequest{}) }
+
+	answerServiceCommands(t, 1, "")
+	if got := start(); got != glitchCoreResultServiceUnavailable {
+		t.Errorf("with no answer the start returned %d", got)
+	}
+	dialServiceCommand = func(string, time.Duration) (net.Conn, uint32, error) { return nil, 0, errServicePipesNotPublished }
+	if got := start(); got != glitchCoreResultServiceUnavailable {
+		t.Errorf("with no service the start returned %d", got)
+	}
+	if got := codes(); len(got) != 0 {
+		t.Errorf("codes = %v, want none: the caller has the result", got)
+	}
+
+	answerServiceCommands(t, 1, `{"ok":false,"error":"engine start failed"}`)
+	if got := start(); got != glitchCoreResultError {
+		t.Errorf("a refused start returned %d", got)
+	}
+	if got := codes(); fmt.Sprint(got) != fmt.Sprint([]int32{EngineError}) {
+		t.Errorf("codes = %v, want one %d", got, EngineError)
+	}
+}
+
+func TestEngineStatusTellsNoAnswerFromNotRunning(t *testing.T) {
+	collectServiceCodes(t)
+	for reply, want := range map[string]int32{
+		`{"ok":true,"data":{"running":true}}`:  glitchCoreResultSuccess,
+		`{"ok":true,"data":{"running":false}}`: glitchCoreResultError,
+		`{"ok":false,"error":"access denied"}`: glitchCoreResultServiceUnavailable,
+		"":                                     glitchCoreResultServiceUnavailable,
+	} {
+		answerServiceCommands(t, 1, reply)
+		if got := globalController.Load().engineIsRunning("xray"); got != want {
+			t.Errorf("status answered %q reads %d, want %d", reply, got, want)
+		}
+	}
+}
+
+// A process that took a start and ended before the client subscribed to it is
+// reported too, and no start is measured against a look-up older than itself.
+func TestServiceGoneCoversTheProcessThatTookTheStart(t *testing.T) {
+	codes := collectServiceCodes(t)
+	answerServiceCommands(t, 7, `{"ok":true}`)
+	start := func() {
+		if got := globalController.Load().engineStart("xray", EngineStartRequest{}); got != glitchCoreResultSuccess {
+			t.Fatalf("start = %d", got)
+		}
+	}
+	start()
+	reportServiceProcessGone(func() (uint32, error) { return 0, errServiceNotRunning })
+	reportServiceProcessGone(func() (uint32, error) { return 0, errServiceNotRunning })
+	if got := codes(); fmt.Sprint(got) != fmt.Sprint([]int32{ServiceGone}) {
+		t.Fatalf("codes = %v, want one %d", got, ServiceGone)
+	}
+
+	serviceProcess.Store(6)
+	reportServiceProcessGone(func() (uint32, error) {
+		start() // in process 7, which says 6 is gone
+		return 0, errServiceNotRunning
+	})
+	if got := codes(); fmt.Sprint(got) != fmt.Sprint([]int32{ServiceGone, ServiceGone}) || serviceProcess.Load() != 7 {
+		t.Fatalf("codes = %v with process %d, want two %d and process 7", got, serviceProcess.Load(), ServiceGone)
+	}
+}
+
+// A client that only asked what runs, at its start over a live session, hears
+// of that process too.
+func TestServiceGoneCoversTheProcessThatAnsweredRunning(t *testing.T) {
+	codes := collectServiceCodes(t)
+	for _, test := range []struct {
+		reply string
+		want  []int32
+	}{
+		{`{"ok":true,"data":{"running":false}}`, nil},
+		{`{"ok":true,"data":{"running":true}}`, []int32{ServiceGone}},
+	} {
+		answerServiceCommands(t, 7, test.reply)
+		globalController.Load().engineIsRunning("xray")
+		reportServiceProcessGone(func() (uint32, error) { return 0, errServiceNotRunning })
+		if got := codes(); fmt.Sprint(got) != fmt.Sprint(test.want) {
+			t.Errorf("after %s: codes = %v, want %v", test.reply, got, test.want)
+		}
+	}
+
+	// The answer of a process does not take the place of a newer one.
+	serviceProcess.Store(8)
+	globalController.Load().engineIsRunning("xray")
+	if got := serviceProcess.Load(); got != 8 {
+		t.Errorf("process = %d, want 8", got)
+	}
+}
+
+func TestAStoppingServiceIsNotRunning(t *testing.T) {
+	for state, want := range map[uint32]bool{
+		windows.SERVICE_RUNNING:       true,
+		windows.SERVICE_START_PENDING: true,
+		windows.SERVICE_STOP_PENDING:  false,
+		windows.SERVICE_STOPPED:       false,
+	} {
+		if got := serviceStateServes(state); got != want {
+			t.Errorf("state %d serves = %v, want %v", state, got, want)
+		}
+	}
+}
+
 func TestServiceInvalidatesTheClientLeaseBroker(t *testing.T) {
 	replaceController(t, &CoreController{})
+	forgetServiceProcess(t)
 	events := make(chan int32, 8)
 	setStatusSink(func(code int32, _ string) { events <- code })
 	t.Cleanup(func() { setStatusSink(nil) })
@@ -260,15 +578,15 @@ func TestServiceInvalidatesTheClientLeaseBroker(t *testing.T) {
 	next := client
 	go func() {
 		defer close(done)
-		runServiceEventLoop(func() (net.Conn, error) {
+		runServiceEventLoop(func() (net.Conn, uint32, error) {
 			if next != nil {
 				conn := next
 				next = nil
-				return conn, nil
+				return conn, 1, nil
 			}
 			close(quit)
-			return nil, errors.New("fixture disconnected")
-		}, time.Millisecond, quit, func() {
+			return nil, 0, errors.New("fixture disconnected")
+		}, func() (uint32, error) { return 1, nil }, time.Millisecond, quit, func() {
 			broker.mu.Lock()
 			defer broker.mu.Unlock()
 			broker.invalidateLocked()

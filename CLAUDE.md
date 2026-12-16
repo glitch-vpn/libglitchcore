@@ -120,7 +120,8 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 400/401 | LogEvent/LogError | logfmt JSON `{ts,level,component,message}`; 401 is level error or fatal; the only codes gated by verbosity |
 | 402 | ConnEvent | connection inspector record |
 | 500–507 | Engine lifecycle | text; `[<engine>] <what>` |
-| 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first), so the hotspot's whole state is to be sent again |
+| 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first) and the service has answered, so what was set on the service is to be set again |
+| 509 | ServiceGone | text `[service] Gone`; Windows client builds: the service process that took the client's last subscription or engine start is no longer the service's (not running, uninstalled, or another process id). Once for each process, within half a second of its end, and before 508 when another process took its place. A pipe that breaks, is busy or refuses access with the same process behind it says nothing. It tells nothing about a session: the caller asks `EngineIsRunning` |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
 | 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
 
@@ -132,6 +133,14 @@ break it.
 Startup errors use `EngineError` with `[<engine>] Failed to start: <error>`.
 When another process holds the desktop adapter, the text is
 `[<engine>] Adapter held: <error>`.
+
+`EngineStart` and `EngineIsRunning` return 0, 1 or 2
+(`glitchCoreResult*`). 2 is `glitchCoreResultServiceUnavailable`, on Windows
+client builds only. A start returns it when the service did not get the request
+or its answer did not arrive, and emits no 502; a start the service refused is
+1 with its 502. `EngineIsRunning` returns it when the service gave no usable
+answer, so 1 always means that the engine does not run. `ActiveEngine` reads
+both as an empty string.
 
 ### Link pings
 

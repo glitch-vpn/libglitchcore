@@ -40,6 +40,13 @@ EngineIsRunning("xray");
 EngineStop("xray");
 ```
 
+`EngineStart` returns 0 when the start was accepted and 1 when it was refused;
+the reason of a refusal arrives as event 502. `EngineIsRunning` returns 0 when
+the engine runs and 1 when it does not. On Windows with the service both can
+also return 2, the service is unavailable: a start whose request did not reach
+the service or whose answer did not arrive, with no event 502 for it, and a
+question the service did not answer.
+
 `CoreCapabilities()` returns the engines this particular binary contains, so a
 UI can hide what is not there.
 
@@ -169,7 +176,8 @@ Everything the caller needs to render arrives on the status port as
 | Code | Meaning |
 |---|---|
 | 500–507 | engine lifecycle: connecting, connected, error, disconnecting, disconnected, already running, conflict, stop rejected |
-| 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state) has to be set again |
+| 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state, the logs' verbosity, the connection inspector, the memory limit) has to be set again |
+| 509 | `[service] Gone`: on Windows, the service process the client used has ended or another one took its place; sent once for each process, and before 508. Ask `EngineIsRunning` whether a session survives |
 | 300 / 301 | traffic + memory stats (1 Hz), stats error; rx/tx are the session's proxied traffic on every engine, direct-routed traffic excluded |
 | 302 | connected server: name, host, port, protocol, and the whole pool |
 | 303 | external IPv4/IPv6 of the exit with the country of each (Cloudflare's trace, ipify as the fallback, which names none), fetched through the proxy whatever the routing tiers say |
