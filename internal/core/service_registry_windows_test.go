@@ -89,3 +89,39 @@ func TestPublishedPipeNamesAreReadableAndOnlyLocalSystemWritesThem(t *testing.T)
 		t.Fatalf("open for writing failed with %v, want access denied", err)
 	}
 }
+
+// The key here keeps its ordinary access: the protected one would refuse this
+// account, where the service runs as LocalSystem.
+func TestWithdrawServicePipesDeletesTheKey(t *testing.T) {
+	location := registryLocation{root: registry.CURRENT_USER, path: fmt.Sprintf(`Software\glitch_vpn_core_test_withdraw_%d`, os.Getpid())}
+	key, _, err := registry.CreateKey(location.root, location.path, registry.ALL_ACCESS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { removeProtectedKey(t, location) })
+	if err := key.SetStringValue(commandPipeValueName, servicePipePrefix+"cmd_test"); err != nil {
+		t.Fatal(err)
+	}
+	key.Close()
+	// Any account may hold the key open, and that must not keep the service
+	// from starting again.
+	held, err := registry.OpenKey(location.root, location.path, registry.QUERY_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	if err := withdrawServicePipes(location); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.OpenKey(location.root, location.path, registry.QUERY_VALUE); !errors.Is(err, registry.ErrNotExist) {
+		t.Fatalf("the key is still there: %v", err)
+	}
+	names, err := newServicePipeNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishServicePipes(location, names); err != nil {
+		t.Fatalf("publish again while the old key is held open: %v", err)
+	}
+}

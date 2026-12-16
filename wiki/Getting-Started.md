@@ -265,7 +265,8 @@ forwards engine commands to it over a named pipe and the user sees no prompt.
 Without the service, the caller has to run elevated. Proxy mode needs neither.
 The service serves the user at the console; see
 [Bottlenecks](Bottlenecks#windows). It keeps its pipe names under
-`HKLM\SOFTWARE\glitch_vpn_core`, which an uninstaller may remove.
+`HKLM\SOFTWARE\glitch_vpn_core` while it runs and deletes the key when it stops,
+so an uninstaller stops the service before it deletes it.
 
 The service runs the engines out of `%ProgramData%\GlitchVpnCore`, a folder
 it creates for LocalSystem and the Administrators alone and refuses when

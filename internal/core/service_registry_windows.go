@@ -48,14 +48,8 @@ func publishServicePipes(location registryLocation, names servicePipeNames) erro
 	return key.SetStringValue(eventPipeValueName, names.event)
 }
 
+// withdrawServicePipes deletes the key itself: LocalSystem alone may, so one
+// left behind would outlive an administrator's uninstall.
 func withdrawServicePipes(location registryLocation) error {
-	key, err := registry.OpenKey(location.root, location.path, registry.SET_VALUE)
-	if err != nil {
-		return err
-	}
-	defer key.Close()
-	if err := key.DeleteValue(commandPipeValueName); err != nil {
-		return err
-	}
-	return key.DeleteValue(eventPipeValueName)
+	return registry.DeleteKey(location.root, location.path)
 }

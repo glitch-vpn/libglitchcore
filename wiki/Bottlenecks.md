@@ -195,7 +195,7 @@ answer, and dials only the addresses it checked.
 * The service draws new pipe names at each start and publishes them under
   `HKLM\SOFTWARE\glitch_vpn_core` (`CommandPipe`, `EventPipe`), a key only
   LocalSystem may write; a service that cannot publish them does not start,
-  and it withdraws them when it stops. The library reads them there and
+  and it deletes the key when it stops. The library reads them there and
   refuses a pipe that LocalSystem or the Administrators group does not own, or
   that a process other than the service's serves. That check reads the
   service's state, which takes query-status access on it: the default
