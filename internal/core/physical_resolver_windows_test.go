@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -46,4 +48,83 @@ func TestPhysicalDNSUsesOnlySelectedServersAndRetriesTruncatedUDP(t *testing.T) 
 		}); err == nil {
 		t.Fatal("expected missing DNS server error")
 	}
+}
+
+func TestPhysicalDNSAsksAgainWhenAQuestionIsLost(t *testing.T) {
+	first, second := netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("192.0.2.54")
+	tests := []struct {
+		name     string
+		servers  []netip.Addr
+		lost     map[string]int // questions each server loses before it answers
+		refuses  string         // a server that answers that the name does not exist
+		want     []string
+		resolves bool
+		within   time.Duration
+	}{
+		{"one server loses the first question", []netip.Addr{first}, map[string]int{first.String(): 1}, "",
+			[]string{"192.0.2.53:53", "192.0.2.53:53"}, true, time.Second},
+		{"one server loses two questions", []netip.Addr{first}, map[string]int{first.String(): 2}, "",
+			[]string{"192.0.2.53:53", "192.0.2.53:53", "192.0.2.53:53"}, true, 2 * time.Second},
+		{"the second server is asked before the first again", []netip.Addr{first, second}, map[string]int{first.String(): 9}, "",
+			[]string{"192.0.2.53:53", "192.0.2.54:53"}, true, time.Second},
+		{"a server that answered is not asked again", []netip.Addr{first, second}, map[string]int{second.String(): 1}, first.String(),
+			[]string{"192.0.2.53:53", "192.0.2.54:53", "192.0.2.54:53"}, true, time.Second},
+		{"a refusal ends the lookup", []netip.Addr{first}, nil, first.String(),
+			[]string{"192.0.2.53:53"}, false, 0},
+		{"silence ends with the caller's deadline", []netip.Addr{first}, map[string]int{first.String(): 9}, "",
+			[]string{"192.0.2.53:53", "192.0.2.53:53", "192.0.2.53:53"}, false, 3 * time.Second},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				asked := map[string]int{}
+				var seen []string
+				started := time.Now()
+				ips, err := queryPhysicalIPv4(ctx, "first-hop.example", 19, test.servers,
+					func(ctx context.Context, _, target string, query *dns.Msg) (*dns.Msg, error) {
+						seen = append(seen, target)
+						server := netip.MustParseAddrPort(target).Addr().String()
+						asked[server]++
+						if asked[server] <= test.lost[server] {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						response := new(dns.Msg).SetReply(query)
+						if server == test.refuses {
+							response.Rcode = dns.RcodeNameError
+							return response, nil
+						}
+						response.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "first-hop.example."}, A: net.ParseIP("203.0.113.2")}}
+						return response, nil
+					})
+				if (err == nil) != test.resolves || (len(ips) == 1) != test.resolves {
+					t.Errorf("lookup = %v, %v", ips, err)
+				}
+				if !slices.Equal(seen, test.want) {
+					t.Errorf("asked %v, want %v", seen, test.want)
+				}
+				if took := time.Since(started); took > test.within {
+					t.Errorf("took %v, want at most %v", took, test.within)
+				}
+			})
+		})
+	}
+}
+
+func TestPhysicalDNSDoesNotAskARefusingSocketInATightLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		asked := 0
+		_, err := queryPhysicalIPv4(ctx, "first-hop.example", 19, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
+			func(context.Context, string, string, *dns.Msg) (*dns.Msg, error) {
+				asked++
+				return nil, errors.New("port unreachable")
+			})
+		if err == nil || asked != 3 {
+			t.Fatalf("asked %d times, err %v", asked, err)
+		}
+	})
 }

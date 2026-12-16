@@ -42,7 +42,7 @@ func lookupPhysicalIPv4(ctx context.Context, host string) ([]net.IP, error) {
 	}
 	dialer := &net.Dialer{Control: control.BindToInterface(nil, "", int(index))}
 	return queryPhysicalIPv4(ctx, host, index, servers, func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error) {
-		client := dns.Client{Net: network, Dialer: dialer, Timeout: time.Second, UDPSize: 1232}
+		client := dns.Client{Net: network, Dialer: dialer, UDPSize: 1232}
 		answer, _, err := client.ExchangeContext(ctx, query, server)
 		return answer, err
 	})
@@ -81,6 +81,13 @@ func physicalDNSServers() (uint32, []netip.Addr, error) {
 
 type physicalDNSExchange func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error)
 
+// physicalLookupFirstWait is how long a server has for the first question. Each
+// further round waits twice as long, so one that always answers late is heard too.
+const physicalLookupFirstWait = 500 * time.Millisecond
+
+// queryPhysicalIPv4 asks the servers in turn, and those that stayed silent
+// again until ctx ends, as Windows' own client does: a resolver, or a Wi-Fi
+// link, can lose a single question. ctx must have a deadline.
 func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers []netip.Addr, exchange physicalDNSExchange) ([]net.IP, error) {
 	name := dns.Fqdn(host)
 	if _, ok := dns.IsDomainName(name); !ok {
@@ -88,7 +95,47 @@ func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers [
 	}
 	query := new(dns.Msg)
 	query.SetQuestion(name, dns.TypeA)
+	unanswered := physicalDNSTargets(index, servers)
+	if len(unanswered) == 0 {
+		return nil, errors.New("the physical interface has no DNS servers")
+	}
 	var lastErr error
+	for wait := physicalLookupFirstWait; ; wait *= 2 {
+		round := time.After(wait)
+		var silent []physicalDNSTarget
+		for _, target := range unanswered {
+			answer, err := askPhysicalDNS(ctx, wait, target, query, exchange)
+			if err != nil {
+				lastErr = err
+				silent = append(silent, target)
+				continue
+			}
+			if answer.Response && answer.Rcode == dns.RcodeSuccess {
+				if ips := physicalIPv4Answers(name, answer.Answer); len(ips) != 0 {
+					return ips, nil
+				}
+			}
+			lastErr = fmt.Errorf("physical DNS returned no IPv4 address (rcode %d)", answer.Rcode)
+		}
+		unanswered = silent
+		if len(unanswered) == 0 {
+			return nil, lastErr
+		}
+		// A question that failed at once does not bring the next round forward.
+		select {
+		case <-round:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			return nil, lastErr
+		}
+	}
+}
+
+type physicalDNSTarget struct{ family, address string }
+
+func physicalDNSTargets(index uint32, servers []netip.Addr) []physicalDNSTarget {
+	var targets []physicalDNSTarget
 	for _, addr := range servers {
 		addr = addr.Unmap()
 		if !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
@@ -101,26 +148,22 @@ func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers [
 				addr = addr.WithZone(strconv.FormatUint(uint64(index), 10))
 			}
 		}
-		target := netip.AddrPortFrom(addr, 53).String()
-		answer, err := exchange(ctx, "udp"+family, target, query)
-		if err == nil && answer.Truncated {
-			answer, err = exchange(ctx, "tcp"+family, target, query)
-		}
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if answer.Response && !answer.Truncated && answer.Rcode == dns.RcodeSuccess {
-			if ips := physicalIPv4Answers(name, answer.Answer); len(ips) != 0 {
-				return ips, nil
-			}
-		}
-		lastErr = fmt.Errorf("physical DNS returned no IPv4 address (rcode %d)", answer.Rcode)
+		targets = append(targets, physicalDNSTarget{family: family, address: netip.AddrPortFrom(addr, 53).String()})
 	}
-	if lastErr == nil {
-		lastErr = errors.New("the physical interface has no DNS servers")
+	return targets
+}
+
+func askPhysicalDNS(ctx context.Context, wait time.Duration, target physicalDNSTarget, query *dns.Msg, exchange physicalDNSExchange) (*dns.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	answer, err := exchange(ctx, "udp"+target.family, target.address, query)
+	if err == nil && answer.Truncated {
+		answer, err = exchange(ctx, "tcp"+target.family, target.address, query)
 	}
-	return nil, lastErr
+	if err == nil && answer.Truncated {
+		return nil, errors.New("physical DNS answer is truncated")
+	}
+	return answer, err
 }
 
 func physicalIPv4Answers(name string, records []dns.RR) []net.IP {
