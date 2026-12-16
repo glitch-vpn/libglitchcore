@@ -113,6 +113,61 @@ func TestPhysicalDNSAsksAgainWhenAQuestionIsLost(t *testing.T) {
 	}
 }
 
+// A server slower than the first wait is heard by a later, longer one.
+func TestPhysicalDNSHearsASlowServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		asked := 0
+		ips, err := queryPhysicalIPv4(ctx, "first-hop.example", 19, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
+			func(ctx context.Context, _, _ string, query *dns.Msg) (*dns.Msg, error) {
+				asked++
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(700 * time.Millisecond):
+				}
+				response := new(dns.Msg).SetReply(query)
+				response.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "first-hop.example."}, A: net.ParseIP("203.0.113.2")}}
+				return response, nil
+			})
+		if err != nil || len(ips) != 1 || asked != 2 {
+			t.Fatalf("lookup = %v, %v after %d questions, want one address after 2", ips, err, asked)
+		}
+	})
+}
+
+func TestPhysicalDNSSaysWhenNoServerAnswered(t *testing.T) {
+	first, second := netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("192.0.2.54")
+	for _, test := range []struct {
+		name    string
+		refuses string
+		silent  bool
+	}{
+		{"every server silent", "", true},
+		{"one server refused the name", "192.0.2.54:53", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// No deadline of the caller's: the lookup has one of its own.
+				_, err := queryPhysicalIPv4(t.Context(), "first-hop.example", 19, []netip.Addr{first, second},
+					func(ctx context.Context, _, target string, query *dns.Msg) (*dns.Msg, error) {
+						if target == test.refuses {
+							response := new(dns.Msg).SetReply(query)
+							response.Rcode = dns.RcodeNameError
+							return response, nil
+						}
+						<-ctx.Done()
+						return nil, ctx.Err()
+					})
+				if err == nil || errors.Is(err, errResolverSilent) != test.silent {
+					t.Fatalf("err = %v, want silent %v", err, test.silent)
+				}
+			})
+		})
+	}
+}
+
 func TestPhysicalDNSDoesNotAskARefusingSocketInATightLoop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)

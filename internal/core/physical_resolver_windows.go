@@ -85,16 +85,25 @@ type physicalDNSExchange func(ctx context.Context, network, server string, query
 // further round waits twice as long, so one that always answers late is heard too.
 const physicalLookupFirstWait = 500 * time.Millisecond
 
+// physicalLookupLimit bounds a lookup whose caller set no deadline.
+const physicalLookupLimit = 3 * time.Second
+
 // queryPhysicalIPv4 asks the servers in turn, and those that stayed silent
 // again until ctx ends, as Windows' own client does: a resolver, or a Wi-Fi
-// link, can lose a single question. ctx must have a deadline.
+// link, can lose a single question. Silence from all of them is errResolverSilent.
 func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers []netip.Addr, exchange physicalDNSExchange) ([]net.IP, error) {
 	name := dns.Fqdn(host)
 	if _, ok := dns.IsDomainName(name); !ok {
 		return nil, errors.New("invalid server DNS name")
 	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, physicalLookupLimit)
+		defer cancel()
+	}
 	query := new(dns.Msg)
 	query.SetQuestion(name, dns.TypeA)
+	answered := false
 	unanswered := physicalDNSTargets(index, servers)
 	if len(unanswered) == 0 {
 		return nil, errors.New("the physical interface has no DNS servers")
@@ -110,6 +119,7 @@ func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers [
 				silent = append(silent, target)
 				continue
 			}
+			answered = true
 			if answer.Response && answer.Rcode == dns.RcodeSuccess {
 				if ips := physicalIPv4Answers(name, answer.Answer); len(ips) != 0 {
 					return ips, nil
@@ -127,6 +137,9 @@ func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers [
 		case <-ctx.Done():
 		}
 		if ctx.Err() != nil {
+			if !answered {
+				return nil, fmt.Errorf("%w: %w", errResolverSilent, lastErr)
+			}
 			return nil, lastErr
 		}
 	}

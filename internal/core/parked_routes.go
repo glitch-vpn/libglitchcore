@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
 	"net/netip"
@@ -29,6 +30,26 @@ var parkedLAN = []netip.Prefix{
 
 var lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
 	return net.DefaultResolver.LookupIP(ctx, "ip4", host)
+}
+
+// errResolverSilent: no DNS server answered at all, not even with a refusal.
+var errResolverSilent = errors.New("no DNS server answered")
+
+// untilResolverSilent is lookup for the names of one pool, which are asked one
+// after another under coreMutex: once every server stayed silent for one name,
+// the rest fail at once instead of each waiting as long.
+func untilResolverSilent(lookup func(context.Context, string) ([]net.IP, error)) func(context.Context, string) ([]net.IP, error) {
+	var silent error
+	return func(ctx context.Context, host string) ([]net.IP, error) {
+		if silent != nil {
+			return nil, silent
+		}
+		ips, err := lookup(ctx, host)
+		if errors.Is(err, errResolverSilent) {
+			silent = err
+		}
+		return ips, err
+	}
 }
 
 func parkedRoutes(sink, lanDirect bool, servers []netip.Addr) []netip.Prefix {

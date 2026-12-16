@@ -178,7 +178,8 @@ When the block is on, xray resolves first-hop names on the physical default
 interface using that interface's DNS servers. It asks the servers that stayed
 silent again, as Windows' own client does, until the lookup's three seconds
 end, retries truncated UDP answers over TCP on the same interface and omits
-unresolved default-pool entries. Mihomo binds its own sockets and keeps its
+unresolved default-pool entries. Once every server stayed silent for one name
+of a pool, the pool's other names are not asked. Mihomo binds its own sockets and keeps its
 servers' addresses within the tunnel's route coverage, subject to the
 profile's LAN policy.
 
