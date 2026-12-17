@@ -373,9 +373,8 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	var bridge *bridgeSetup
 	switch {
 	case proxyPort > 0:
-		// No DNS server in proxy mode (no listener, no fake-ip), but the intent
-		// still carries the hosts table, which mihomo honours through its
-		// resolver either way.
+		// The intent's resolvers and hosts table serve the names the engine
+		// dials; the resolver has no listener and no fake-ip.
 		inbound = mihomoconfig.Inbound{
 			MixedPort: proxyPort,
 			DNS:       dns,

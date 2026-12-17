@@ -11,6 +11,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/config"
+	"github.com/metacubex/mihomo/dns"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/listener/inbound"
 
@@ -1094,5 +1095,67 @@ func TestProxyFromLink_QueryPreservesSemicolonAndRawPercent(t *testing.T) {
 	}
 	if p["obfs-password"] != "a;50%off z" {
 		t.Fatalf("hy2 obfs-password = %q, want %q", p["obfs-password"], "a;50%off z")
+	}
+}
+
+// In a proxy session mihomo's resolver runs with no listener, on the session's
+// resolvers alone: every server it can ask is named here, so one of mihomo's own
+// defaults (public servers, asked in the clear) fails the test.
+func TestBuildConfig_ProxyModeAsksOnlyTheSessionsResolvers(t *testing.T) {
+	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=none#p"
+	prof := routing.Profile{Tiers: []routing.Tier{
+		{Direct: []string{"domain:direct.test"}},
+		{Proxy: []string{"domain:proxied.test"}},
+	}}
+	for _, tc := range []struct {
+		name string
+		dns  dnsconfig.Config
+		want []string
+	}{
+		{"general only", dnsconfig.Config{Servers: []string{"9.9.9.9"}}, []string{"9.9.9.9:53"}},
+		{"general and direct", dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"9.9.9.9"}, DirectServers: []string{"192.0.2.53"}},
+			[]string{"9.9.9.9:53", "192.0.2.53:53"}},
+		{"none chosen", dnsconfig.Config{}, []string{dnsconfig.DefaultResolver + ":53"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := BuildConfig([]string{link}, Inbound{MixedPort: 17890, DNS: tc.dns}, Options{}, prof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cfg.DNS.Enable {
+				t.Fatal("mihomo's resolver is off, so names go to the system's")
+			}
+			if cfg.DNS.Listen != "" {
+				t.Fatalf("the resolver listens on %s", cfg.DNS.Listen)
+			}
+			if cfg.DNS.EnhancedMode != C.DNSNormal {
+				t.Fatalf("enhanced mode %v: no app asks this resolver, so no name is mapped to a fake address", cfg.DNS.EnhancedMode)
+			}
+			if len(cfg.DNS.Fallback) != 0 {
+				t.Fatalf("fallback servers %v", cfg.DNS.Fallback)
+			}
+			asked := map[string]bool{}
+			add := func(servers []dns.NameServer) {
+				for _, server := range servers {
+					asked[strings.TrimSuffix(server.Addr, "#"+server.ProxyName)] = true
+				}
+			}
+			add(cfg.DNS.NameServer)
+			add(cfg.DNS.DefaultNameserver)
+			add(cfg.DNS.ProxyServerNameserver)
+			add(cfg.DNS.DirectNameServer)
+			for _, policy := range append(cfg.DNS.NameServerPolicy, cfg.DNS.ProxyServerPolicy...) {
+				add(policy.NameServers)
+			}
+			want := map[string]bool{}
+			for _, server := range tc.want {
+				want[server] = true
+			}
+			for server := range asked {
+				if !want[server] {
+					t.Errorf("mihomo can ask %s, which the session did not choose", server)
+				}
+			}
+		})
 	}
 }

@@ -239,6 +239,16 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 	if in.MixedPort > 0 || in.Bridge {
 		applyHosts(raw, in.DNS)
 	}
+	if in.MixedPort > 0 {
+		// No app asks this resolver, so it has no listener and maps no name to a
+		// fake address; it resolves what the engine dials, on the session's
+		// resolvers. Left off, mihomo falls back to the system's resolver, and
+		// on Android to public servers of its own.
+		proxyDNS := in.DNS
+		proxyDNS.Mode = dnsconfig.ModeNormal
+		raw.DNS.IPv6 = !proxyDNS.DisableIPv6
+		applyAnsweredDNS(raw, proxyDNS, prof, target, "")
+	}
 	if in.Bridge {
 		// The bridge's TUN carries v4 only, so no AAAA is answered: a real v6
 		// address would be reached outside the tunnel.
