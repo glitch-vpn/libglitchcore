@@ -35,12 +35,11 @@ func (x *CoreController) startXrayTunLayer(fdCopy *tunCopy, p xrayTunParams) err
 			return err
 		}
 	}
-	p.tunFd = fdCopy.take()
 	return x.startTun2socks(tun2socksParams{
 		proxy:       appProxy,
 		forceProxy:  forceProxy,
 		forceDirect: forceDirect,
-		tunFd:       p.tunFd,
+		tunFd:       fdCopy.take(),
 		dnsServer:   p.dnsServer,
 		// Master switch off (default) holds tun2socks silent, whatever the connect logLevel.
 		logLevel: xrayconfig.Tun2socksLogLevel(p.logLevel, atomic.LoadInt32(&statusVerbosity) >= 0),

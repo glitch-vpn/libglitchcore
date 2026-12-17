@@ -10,16 +10,13 @@ import (
 )
 
 // xrayTunParams is what a TUN layer needs to put the platform TUN in front of
-// a started instance. The layer is chosen at build time: sing-tun in the main
-// variant, the tun2socks bridge with the with_tun2socks tag.
+// a started instance. The layer is chosen at build time: the core's tunnel in
+// the main variant, the tun2socks bridge with the with_tun2socks tag.
 type xrayTunParams struct {
-	instance *xrayCore.Instance
-	sniffing session.SniffingRequest
-	routing  routing.Profile
-	mark     int64
-	// tunFd is the platform's TUN fd, taken from the start's own copy by the
-	// layer; unused on Windows.
-	tunFd     int
+	instance  *xrayCore.Instance
+	sniffing  session.SniffingRequest
+	routing   routing.Profile
+	mark      int64
 	dnsServer string
 	logLevel  int
 }

@@ -90,7 +90,7 @@ const (
 )
 
 // CoreController: one engine at a time. Engine-typed fields live in embedded
-// xrayState/tunLayerState so an excluded engine links none of its packages.
+// xrayState/tunLayerState/tunnelState so an excluded engine links none of its packages.
 type CoreController struct {
 	coreMutex     sync.Mutex
 	xraySession   engineSession
@@ -166,6 +166,7 @@ type CoreController struct {
 
 	xrayState
 	tunLayerState
+	tunnelState
 }
 
 func normalizedVersion(v string) string {

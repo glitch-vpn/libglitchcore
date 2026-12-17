@@ -2,7 +2,7 @@
 
 package core
 
-// tunLayerState is what the sing-tun layer holds for a session.
+// tunLayerState is what a session on the tunnel holds besides its instance.
 type tunLayerState struct {
-	xrayTun *xrayTunSession
+	xrayFlows *xrayTunHandler
 }
