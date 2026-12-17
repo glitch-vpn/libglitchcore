@@ -66,19 +66,42 @@ func TestWFPFrameFiltersAndDynamicOwnership(t *testing.T) {
 	}
 	permit := trafficBlockFramePermit()
 	permit.Conditions = append(permit.Conditions, scope)
-	if err := addTrafficBlockFilter(owner, permitKey, layerKey, permit, 0, nil, nil); err != nil {
-		t.Fatal(err)
+	addPermit := func() {
+		t.Helper()
+		if err := addTrafficBlockFilter(owner, permitKey, layerKey, permit, 0, nil, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := deleteTrafficBlockFramePermit(observer, permitKey); !errors.Is(err, errTrafficBlockPermitOwned) {
+	permitStands := func() bool {
+		t.Helper()
+		filter, err := readFilterByKey(observer, permitKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filter.ActionType == fwpActionPermit
+	}
+	addPermit()
+	// Windows 11 26H2 (26100) lets an administrator delete another dynamic
+	// session's filter; the versions before it refuse.
+	switch err := deleteTrafficBlockFramePermit(observer, permitKey); {
+	case err == nil:
+		if permitStands() {
+			t.Fatal("the filter stands after another session deleted it")
+		}
+		addPermit()
+	case !errors.Is(err, errTrafficBlockPermitOwned):
 		t.Fatalf("deleting another session's filter: %v", err)
+	}
+	if !permitStands() {
+		t.Fatal("the filter does not stand while its session is open")
 	}
 	result, _, _ = procFwpmEngineClose.Call(uintptr(owner))
 	if err := fwpmError("FwpmEngineClose0", result); err != nil {
 		t.Fatal(err)
 	}
 	owner = 0
-	if err := deleteTrafficBlockFramePermit(observer, permitKey); err != nil {
-		t.Fatalf("filter survived its session: %v", err)
+	if permitStands() {
+		t.Fatal("the filter outlived its session")
 	}
 }
 
