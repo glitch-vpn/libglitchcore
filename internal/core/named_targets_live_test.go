@@ -253,14 +253,7 @@ func TestNamedTargets_LiveOnBothEngines(t *testing.T) {
 			}
 
 			x := &CoreController{}
-			t.Cleanup(func() {
-				x.stopStats()
-				x.coreMutex.Lock()
-				defer x.coreMutex.Unlock()
-				x.endSessionLoops()
-				x.xrayStopLocked()
-				x.mihomoStopLocked()
-			})
+			t.Cleanup(x.closeCurrent)
 			life := recordLifecycle(t)
 			start := x.HandleXrayStart
 			if engine == "mihomo" {

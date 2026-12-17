@@ -77,8 +77,8 @@ func TestReplaceHoldLaysNothingWhileTheSwitchIsOn(t *testing.T) {
 	}
 	x := runningController(t)
 	askReplaceHold(t, 10)
-	requestStop(t, x, &x.xraySession, func() {})
-	requestStart(t, x, &x.xraySession)(nil)
+	requestStop(t, x, func() {})
+	requestStart(t, x, "xray")(nil)
 	f.want(t, "switch on")
 
 	askReplaceHold(t, 10)
@@ -174,13 +174,13 @@ func TestReplaceHoldThatFailsHalfwayLeavesNothing(t *testing.T) {
 	if s := (*sessions)[0]; len(s.effect) != 0 || !s.closed || replaceHoldActive() {
 		t.Fatalf("after the refusal %d filters are in effect, the session closed %t, the hold active %t", len(s.effect), s.closed, replaceHoldActive())
 	}
-	if !x.xraySession.runsSession(0) || len(life.snapshot()) != 0 {
-		t.Fatalf("the refusal reached the old session: running %t, lifecycle %v", x.xraySession.running.Load(), life.snapshot())
+	if !x.runsUnder("xray", 0) || len(life.snapshot()) != 0 {
+		t.Fatalf("the refusal reached the old session: running %t, lifecycle %v", x.runs("xray"), life.snapshot())
 	}
-	requestStop(t, x, &x.xraySession, func() {})
-	requestStart(t, x, &x.mihomoSession)(nil)
-	if !x.mihomoSession.running.Load() || len(*sessions) != 1 {
-		t.Fatalf("the switch after a refusal: running %t, %d filter sessions", x.mihomoSession.running.Load(), len(*sessions))
+	requestStop(t, x, func() {})
+	requestStart(t, x, "mihomo")(nil)
+	if !x.runs("mihomo") || len(*sessions) != 1 {
+		t.Fatalf("the switch after a refusal: running %t, %d filter sessions", x.runs("mihomo"), len(*sessions))
 	}
 
 	// A second request that fails leaves the hold that stands whole.

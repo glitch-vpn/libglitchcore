@@ -197,7 +197,7 @@ func waitStartsGivenUp(t *testing.T, logs func() []capturedLog, want int) {
 // the core gets to the last. The second disconnect lands after the first
 // start gave up and while the second still waits, and must be taken; at the
 // end nothing runs.
-func queuedStopScenario(t *testing.T, x *CoreController, engine string, s *engineSession, start func(EngineStartRequest) int32, stop func() int32, req EngineStartRequest) {
+func queuedStopScenario(t *testing.T, x *CoreController, engine string, start func(EngineStartRequest) int32, stop func() int32, req EngineStartRequest) {
 	t.Helper()
 	logs := captureLogs(t, 1)
 	release := holdStarts(t, engine)
@@ -219,9 +219,9 @@ func queuedStopScenario(t *testing.T, x *CoreController, engine string, s *engin
 	}
 	release(1)
 	waitStartsGivenUp(t, logs, 2)
-	waitStartsInFlight(t, s, 0)
+	waitStartsInFlight(t, x, engine, 0)
 
-	if s.running.Load() {
+	if x.runs(engine) {
 		t.Fatal("the engine runs after both starts were stopped")
 	}
 }
@@ -230,7 +230,7 @@ func queuedStopScenario(t *testing.T, x *CoreController, engine string, s *engin
 // the core, takes it first and closes nothing; the start then gives up.
 // Disconnected waits for that start to return, as the engine counts as running
 // until then.
-func stopDuringStartScenario(t *testing.T, s *engineSession, engine string, start func(EngineStartRequest) int32, stop, isRunning func() int32, req EngineStartRequest) {
+func stopDuringStartScenario(t *testing.T, x *CoreController, engine string, start func(EngineStartRequest) int32, stop, isRunning func() int32, req EngineStartRequest) {
 	t.Helper()
 	disconnected := make(chan struct{})
 	var once sync.Once
@@ -265,14 +265,14 @@ func stopDuringStartScenario(t *testing.T, s *engineSession, engine string, star
 	if runningAtDisconnect.Load() == glitchCoreResultSuccess {
 		t.Fatal("the engine reads as running when disconnected is reported")
 	}
-	waitStartsInFlight(t, s, 0)
+	waitStartsInFlight(t, x, engine, 0)
 }
 
 // replaceScenario: connect A comes up, disconnect S is queued behind connect
 // B, and B takes the lock first. B replaces A's instance instead of reporting
 // connected on it, and S then leaves B's alone: B's runs, connected twice (A,
 // then B, last), no disconnect after.
-func replaceScenario(t *testing.T, engine string, s *engineSession, start func(EngineStartRequest) int32, stop func() int32, reqA, reqB EngineStartRequest) {
+func replaceScenario(t *testing.T, x *CoreController, engine string, start func(EngineStartRequest) int32, stop func() int32, reqA, reqB EngineStartRequest) {
 	t.Helper()
 	life := recordLifecycle(t)
 	releaseStart := holdStarts(t, engine)
@@ -292,12 +292,12 @@ func replaceScenario(t *testing.T, engine string, s *engineSession, start func(E
 	}
 	releaseStart(1)
 	life.waitFor(t, EngineConnected, 2)
-	waitStartsInFlight(t, s, 0)
+	waitStartsInFlight(t, x, engine, 0)
 	releaseStop()
 	time.Sleep(200 * time.Millisecond)
 
-	if !s.runsSession(1) {
-		t.Fatalf("running %v under generation %d, want B's instance (generation 1)", s.running.Load(), s.instanceGen.Load())
+	if !x.runsUnder(engine, 1) {
+		t.Fatalf("running %v, want B's instance (generation 1)", x.runs(engine))
 	}
 	codes := life.snapshot()
 	if life.count(EngineConnected) != 2 || codes[len(codes)-1] != EngineConnected {
@@ -327,50 +327,37 @@ func listens(addr string) bool {
 	return true
 }
 
-// The loops a stale start armed: a stop's own cleanup can run before the
-// start arms them, and its stop can close the instance before the start's
-// tail looks. Only a later start that brought up an instance, of either
-// engine, owns them.
-func TestAbortStaleEngineSession_EndsTheLoopsUnlessALaterStartOwnsThem(t *testing.T) {
-	sessions := map[string]func(x *CoreController) *engineSession{
-		"xray":   func(x *CoreController) *engineSession { return &x.xraySession },
-		"mihomo": func(x *CoreController) *engineSession { return &x.mihomoSession },
+// A start whose stop came in first ends the loops it armed, though the stop's
+// own cleanup ran before them, and leaves the session that runs now alone.
+func TestFinishStart_EndsTheLoopsOfAStaleStart(t *testing.T) {
+	x := &CoreController{}
+	t.Cleanup(x.stopStats)
+	life := recordLifecycle(t)
+	watched := func(engine string, mark int64) *engineSession {
+		s := x.standIn(engine, mark)
+		s.startLiveness(livenessParams{engine: engine, timings: livenessTimingsQuickAt(time.Hour), probe: func(context.Context) (time.Duration, error) { return 0, nil }})
+		s.startSelectionWatch(serverinfo.Selection{}, func() int { return -1 })
+		t.Cleanup(s.end)
+		return s
 	}
-	cases := []struct {
-		name      string
-		instance  func(s, other *engineSession) // the engines' state when the start's tail looks
-		loopsLeft bool
-	}{
-		{"its stop already closed the instance", func(s, other *engineSession) {}, false},
-		{"its own instance still runs", func(s, other *engineSession) { s.up(0) }, false},
-		{"a later start replaced it", func(s, other *engineSession) { s.up(1) }, true},
-		{"a later start of the other engine is up", func(s, other *engineSession) { other.up(1) }, true},
+	loops := func(s *engineSession) bool {
+		s.loopsMu.Lock()
+		defer s.loopsMu.Unlock()
+		return s.livenessQuit != nil || s.selWatchQuit != nil
 	}
-	for engine, session := range sessions {
-		for _, c := range cases {
-			t.Run(engine+"/"+c.name, func(t *testing.T) {
-				x := &CoreController{}
-				x.startLiveness(livenessParams{engine: engine, timings: livenessTimingsQuickAt(time.Hour), probe: func(context.Context) (time.Duration, error) { return 0, nil }})
-				x.startSelectionWatch(serverinfo.Selection{}, func() int { return -1 })
-				t.Cleanup(x.endSessionLoops)
-				x.sessionGen.Store(1)
-				other := &x.mihomoSession
-				if session(x) == other {
-					other = &x.xraySession
-				}
-				c.instance(session(x), other)
+	stale := watched("xray", 0)
+	x.sessionGen.Store(1)
+	later := watched("mihomo", 1)
 
-				if !x.abortStaleEngineSession(0) {
-					t.Fatal("a start whose session moved on was not stale")
-				}
-				x.loopsMu.Lock()
-				left := x.livenessQuit != nil || x.selWatchQuit != nil
-				x.loopsMu.Unlock()
-				if left != c.loopsLeft {
-					t.Fatalf("loops left running = %v, want %v", left, c.loopsLeft)
-				}
-			})
-		}
+	x.finishStart(stale, nil)
+	if loops(stale) || !stale.over.Load() {
+		t.Error("the stale start's loops run on")
+	}
+	if !loops(later) || later.over.Load() {
+		t.Error("the stale start ended the later session's loops")
+	}
+	if life.count(EngineConnected) != 0 {
+		t.Error("the stale start reported Connected")
 	}
 }
 
@@ -411,11 +398,21 @@ func (c *tunCopies) snapshot() (dups map[int]int, closed []int) {
 	return dups, append([]int(nil), c.closed...)
 }
 
-func waitStartsInFlight(t *testing.T, s *engineSession, want int) {
+func waitStartsInFlight(t *testing.T, x *CoreController, engine string, want int) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); s.startsInFlightCount() != want; time.Sleep(5 * time.Millisecond) {
+	count := func() (n int) {
+		x.starts.mu.Lock()
+		defer x.starts.mu.Unlock()
+		for start, starts := range x.starts.inFlight {
+			if start.engine == engine {
+				n += starts
+			}
+		}
+		return n
+	}
+	for deadline := time.Now().Add(5 * time.Second); count() != want; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("starts in flight = %d, want %d", s.startsInFlightCount(), want)
+			t.Fatalf("starts in flight = %d, want %d", count(), want)
 		}
 	}
 }
@@ -455,12 +452,12 @@ func captureLogLines(t *testing.T) *logLines {
 
 // waitStopWaiting waits until a stop that took the core has reached its wait
 // for the starts it ended.
-func waitStopWaiting(t *testing.T, s *engineSession) {
+func waitStopWaiting(t *testing.T, x *CoreController) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		s.startsMu.Lock()
-		waiting := s.startReturned != nil
-		s.startsMu.Unlock()
+		x.starts.mu.Lock()
+		waiting := x.starts.returned != nil
+		x.starts.mu.Unlock()
 		if waiting {
 			return
 		}
@@ -492,7 +489,7 @@ func waitStopYielded(t *testing.T, logs *logLines, life *lifecycleLog) (reported
 // waits for A, and connect B, requested after S on the same or the other
 // engine, comes up first. Disconnected is then B's to be spared: it would
 // land after B's Connected and read as B's session ending.
-func laterStartScenario(t *testing.T, stopped *engineSession, engine string, startA func(EngineStartRequest) int32, stop func() int32, startB func(EngineStartRequest) int32, bRuns func() bool, reqA, reqB EngineStartRequest) {
+func laterStartScenario(t *testing.T, x *CoreController, engine string, startA func(EngineStartRequest) int32, stop func() int32, startB func(EngineStartRequest) int32, bRuns func() bool, reqA, reqB EngineStartRequest) {
 	t.Helper()
 	life := recordLifecycle(t)
 	logs := captureLogLines(t)
@@ -504,7 +501,7 @@ func laterStartScenario(t *testing.T, stopped *engineSession, engine string, sta
 	if res := stop(); res != glitchCoreResultSuccess {
 		t.Fatalf("stop S = %d", res)
 	}
-	waitStopWaiting(t, stopped)
+	waitStopWaiting(t, x)
 	if res := startB(reqB); res != glitchCoreResultSuccess {
 		t.Fatalf("start B = %d", res)
 	}
@@ -514,7 +511,7 @@ func laterStartScenario(t *testing.T, stopped *engineSession, engine string, sta
 	if waitStopYielded(t, logs, life) {
 		t.Fatalf("lifecycle %v: Disconnected after B's Connected while B runs = %v", life.snapshot(), bRuns())
 	}
-	waitStartsInFlight(t, stopped, 0)
+	waitStartsInFlight(t, x, engine, 0)
 	if !bRuns() {
 		t.Fatal("B's engine does not run")
 	}
@@ -523,7 +520,7 @@ func laterStartScenario(t *testing.T, stopped *engineSession, engine string, sta
 // stopNotWaitingForLaterStartScenario: the stop waits for the starts it ended
 // and for no other. B, requested after it, stays parked at its gate while the
 // stop settles.
-func stopNotWaitingForLaterStartScenario(t *testing.T, s *engineSession, engine string, start func(EngineStartRequest) int32, stop func() int32, reqA, reqB EngineStartRequest) {
+func stopNotWaitingForLaterStartScenario(t *testing.T, x *CoreController, engine string, start func(EngineStartRequest) int32, stop func() int32, reqA, reqB EngineStartRequest) {
 	t.Helper()
 	life := recordLifecycle(t)
 	logs := captureLogLines(t)
@@ -535,7 +532,7 @@ func stopNotWaitingForLaterStartScenario(t *testing.T, s *engineSession, engine 
 	if res := stop(); res != glitchCoreResultSuccess {
 		t.Fatalf("stop S = %d", res)
 	}
-	waitStopWaiting(t, s)
+	waitStopWaiting(t, x)
 	if res := start(reqB); res != glitchCoreResultSuccess {
 		t.Fatalf("start B = %d", res)
 	}
@@ -544,14 +541,14 @@ func stopNotWaitingForLaterStartScenario(t *testing.T, s *engineSession, engine 
 		t.Fatalf("lifecycle %v: Disconnected while B, begun after the stop, is in flight", life.snapshot())
 	}
 	release(1)
-	waitStartsInFlight(t, s, 0)
+	waitStartsInFlight(t, x, engine, 0)
 }
 
 // connectingAnnouncedAfterTheStartIsCountedScenario: connect A waits for the
 // core, disconnect S waits for A, and connect B announces Connecting while A
 // returns. The stop settles in that moment, and it has to find B counted:
 // otherwise it reports Disconnected, then B reports Connected.
-func connectingAnnouncedAfterTheStartIsCountedScenario(t *testing.T, s *engineSession, engine string, start func(EngineStartRequest) int32, stop func() int32, reqA, reqB EngineStartRequest) {
+func connectingAnnouncedAfterTheStartIsCountedScenario(t *testing.T, x *CoreController, engine string, start func(EngineStartRequest) int32, stop func() int32, reqA, reqB EngineStartRequest) {
 	t.Helper()
 	life := recordLifecycle(t)
 	logs := captureLogLines(t)
@@ -563,7 +560,7 @@ func connectingAnnouncedAfterTheStartIsCountedScenario(t *testing.T, s *engineSe
 	if res := stop(); res != glitchCoreResultSuccess {
 		t.Fatalf("stop S = %d", res)
 	}
-	waitStopWaiting(t, s)
+	waitStopWaiting(t, x)
 
 	life.onEvent = func(code int32) {
 		if code == EngineConnecting {
@@ -576,7 +573,7 @@ func connectingAnnouncedAfterTheStartIsCountedScenario(t *testing.T, s *engineSe
 	}
 	release(1)
 	life.waitFor(t, EngineConnected, 1)
-	waitStartsInFlight(t, s, 0)
+	waitStartsInFlight(t, x, engine, 0)
 	if life.count(EngineDisconnected) != 0 {
 		t.Fatalf("lifecycle %v: Disconnected over B's session", life.snapshot())
 	}

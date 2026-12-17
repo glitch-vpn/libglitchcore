@@ -21,20 +21,19 @@ const (
 
 // leastping is followed by traffic; random/roundrobin dispatch per connection,
 // so their Selected stays nil.
-func (x *CoreController) initXrayServerState(res *xrayconfig.BuildResult, links []string, o engineOpts, stats xrayStats.Manager) {
-	servers := serverinfo.FromLinks(links)
+func (s *engineSession) initXrayServerState(res *xrayconfig.BuildResult, stats xrayStats.Manager) {
+	servers := serverinfo.FromLinks(res.PoolLinks)
 	if len(servers) == 0 || len(servers) != len(res.OutboundTags) {
 		return
 	}
 	sel := serverinfo.Selection{Engine: "xray", Total: len(servers), Servers: servers}
 	if !res.RouteIsBalancer {
-		s := servers[0]
-		sel.Selected = &s
-		x.setServerSelection(&sel)
+		sel.Selected = &servers[0]
+		s.setServerSelection(&sel)
 		return
 	}
 
-	strat := strings.ToLower(strings.TrimSpace(o.strategy))
+	strat := strings.ToLower(strings.TrimSpace(s.opts.strategy))
 	if strat == "" {
 		strat = xrayconfig.StrategyLeastPing
 	}
@@ -42,7 +41,7 @@ func (x *CoreController) initXrayServerState(res *xrayconfig.BuildResult, links 
 	// No pick is named until traffic identifies one: the observatory answers
 	// within seconds and the balancer leaves its fallback tag then, so naming
 	// the first server would name one the session may not be using.
-	x.setServerSelection(&sel)
+	s.setServerSelection(&sel)
 
 	if strat != xrayconfig.StrategyLeastPing {
 		return
@@ -51,7 +50,7 @@ func (x *CoreController) initXrayServerState(res *xrayconfig.BuildResult, links 
 	base.Selected = nil
 	// The manager is captured, not re-read: its counters are atomics, so the
 	// poller needs no lock, and taking coreMutex here could deadlock a stop.
-	x.startSelectionWatch(base, tagTrafficPicker(stats, res.OutboundTags))
+	s.startSelectionWatch(base, tagTrafficPicker(stats, res.OutboundTags))
 }
 
 // tagTrafficPicker: the outbound whose byte counters grew most since the last

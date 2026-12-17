@@ -21,18 +21,17 @@ var _ t2sproxy.Proxy = (*xrayBridgeProxy)(nil)
 
 // newXrayBridgeProxy hands tun2socks's flows to xray in process, as the
 // inbound would. Once its session has ended it refuses every flow.
-func (x *CoreController) newXrayBridgeProxy(in *xrayInbound, mark int64) *xrayBridgeProxy {
-	return &xrayBridgeProxy{x: x, mark: mark, inbound: in}
+func newXrayBridgeProxy(s *engineSession, in *xrayInbound) *xrayBridgeProxy {
+	return &xrayBridgeProxy{session: s, inbound: in}
 }
 
 type xrayBridgeProxy struct {
-	x       *CoreController
-	mark    int64
+	session *engineSession
 	inbound *xrayInbound
 }
 
 func (p *xrayBridgeProxy) dispatch(m *M.Metadata, network xrayNet.Network) (*transport.Link, context.CancelFunc, error) {
-	if p.x.sessionGen.Load() != p.mark {
+	if p.session.over.Load() {
 		return nil, nil, errSessionEnded
 	}
 	src := xrayAddrDestination(network, netip.AddrPortFrom(m.SrcIP, m.SrcPort))

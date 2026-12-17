@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -89,68 +88,32 @@ const (
 	TrafficBlockEvent = 601
 )
 
-// CoreController: one engine at a time. Engine-typed fields live in embedded
-// xrayState/tunLayerState/tunnelState so an excluded engine links none of its packages.
+// CoreController runs one session at a time (current). The tunnel's fields are
+// typed by packages a build may exclude, so they come embedded.
 type CoreController struct {
-	coreMutex     sync.Mutex
-	xraySession   engineSession
-	mihomoSession engineSession
+	// coreMutex is held for the whole run of a start and of a stop.
+	coreMutex sync.Mutex
+	// current is the session whose engine is up, nil for none; written under
+	// coreMutex.
+	current atomic.Pointer[engineSession]
+	starts  engineStarts
+	// sessionGen invalidates a start that raced a stop: the stop bumps it, and
+	// the start's tail ends the session it made.
+	sessionGen atomic.Int64
 	// Closed once the tunnel stopped last has closed its device; nil before any
 	// was. Guarded by coreMutex.
-	tunClosed         chan struct{}
-	statsMu           sync.Mutex
-	statsTicker       *time.Ticker
-	statsQuit         chan struct{}
-	statsDone         chan struct{}
-	connectedAtUnixMs atomic.Int64
-	// atomic.Int32 holding a liveness.State.
-	linkState   atomic.Int32
-	linkProbeMs atomic.Int64
-	// loopsMu guards the quit/done pointers of the session loops (liveness,
-	// selection watch). Held only across the pointer swap - never while
-	// waiting on done, or a loop that needs coreMutex would deadlock a stop.
-	loopsMu       sync.Mutex
-	livenessQuit  chan struct{}
-	livenessDone  chan struct{}
-	livenessReset chan struct{}
+	tunClosed chan struct{}
+
+	statsMu     sync.Mutex
+	statsTicker *time.Ticker
+	statsQuit   chan struct{}
+	statsDone   chan struct{}
 	// statsTransMu serializes whole start/stop transitions; statsMu still
 	// guards the fields and is what the loop itself takes.
 	statsTransMu sync.Mutex
-	// sessionGen invalidates a start that raced a stop: the stop bumps it, and
-	// the start's tail tears down anything it armed too late.
-	sessionGen atomic.Int64
 
-	// Last ServerEvent/IPEvent payloads, replayed to reattaching clients
-	// (atomic.Value of string; "" = none).
-	serverSelJSON atomic.Value
-	ipStateJSON   atomic.Value
 	// Last TrafficBlockEvent. Not session state: a disconnect does not clear it.
 	trafficBlockJSON atomic.Value
-	// exitIPv6 is what the session's echo found out about the exit's IPv6.
-	exitIPv6 atomic.Int32
-	// exitIPv6Deadline ends a pending exitIPv6; guarded by ipFetchMu.
-	exitIPv6Deadline *time.Timer
-	// exitPerConnection: the session's servers are picked for each connection,
-	// so no echo speaks for the exit of the next flow.
-	exitPerConnection atomic.Bool
-	// atomic.Value of ipResolveConfig; ipGen invalidates in-flight fetches
-	// across engine restarts.
-	ipResolve    atomic.Value
-	ipGen        atomic.Int64
-	ipFetchMu    sync.Mutex
-	ipFetchBusy  bool
-	ipFetchAgain bool
-	// ipFetchLoop names the goroutine that runs the echo rounds; a stop makes the
-	// one in flight stale. ipResolveCancel ends the session's context. ipFetchWG
-	// counts the goroutines started since the previous stop. ipFetchStopped is
-	// closed once that stop has seen them exit, and the next stop waits on it,
-	// so a stop waits for every fetch started before it. All guarded by ipFetchMu.
-	ipFetchLoop     int64
-	ipResolveCancel context.CancelFunc
-	ipFetchWG       *sync.WaitGroup
-	ipFetchStopped  chan struct{}
-	selWatchQuit    chan struct{}
-	selWatchDone    chan struct{}
 
 	// The order that moves a hotspot's shared connection with the tunnel;
 	// nil until a client asks for it.
@@ -161,8 +124,7 @@ type CoreController struct {
 	enginePhase  atomic.Int32
 	proxySession atomic.Bool
 
-	xrayState
-	tunLayerState
+	bridgeState
 	tunnelState
 }
 
@@ -175,7 +137,6 @@ func normalizedVersion(v string) string {
 }
 
 func (x *CoreController) emitStatus(code int32, message string) {
-	x.updateConnectedAt(code)
 	if phase, ok := tunnelPhaseOf(code); ok {
 		x.enginePhase.Store(int32(phase))
 	}
@@ -205,19 +166,6 @@ func postStatus(code int32, message string) {
 		return
 	}
 	callback(code, message)
-}
-
-func (x *CoreController) updateConnectedAt(code int32) {
-	switch code {
-	case EngineConnected, EngineAlreadyRunning:
-		if x.connectedAtUnixMs.Load() == 0 {
-			x.connectedAtUnixMs.Store(time.Now().UnixMilli())
-		}
-	case EngineDisconnecting, EngineDisconnected, EngineError:
-		x.connectedAtUnixMs.Store(0)
-	default:
-		return
-	}
 }
 
 func setEnvVar(key, value string) {

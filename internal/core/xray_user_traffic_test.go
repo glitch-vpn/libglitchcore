@@ -317,6 +317,7 @@ func startXrayOnExit(t *testing.T, exitPort int, opts map[string]string) (*CoreC
 	if result := x.HandleXrayStart(request); result != glitchCoreResultSuccess {
 		t.Fatalf("xray start = %d", result)
 	}
+	waitFor(t, "xray", func() bool { return x.current.Load() != nil })
 	return x, addr
 }
 
@@ -354,9 +355,9 @@ func TestXrayLiveness_AnExitThatAnswersButReachesNothingReadsDown(t *testing.T) 
 			}
 			x, _ := startXrayOnExit(t, exit.start(t), opts)
 			deadline := time.Now().Add(30 * time.Second)
-			for !linkIs(x, liveness.StateDown) {
+			for !linkIs(x.current.Load(), liveness.StateDown) {
 				if time.Now().After(deadline) {
-					t.Fatalf("link still %v after 30 s of probes that reach nothing", liveness.State(x.linkState.Load()))
+					t.Fatalf("link still %v after 30 s of probes that reach nothing", liveness.State(x.current.Load().linkState.Load()))
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
@@ -376,7 +377,7 @@ func TestXrayLiveness_ProbeTrafficIsNeitherProofNorSilence(t *testing.T) {
 	address := server.Listener.Addr().String()
 
 	probe := func() {
-		dial := x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, x.sessionGen.Load())
+		dial := xrayRunOf(x).dial(xrayconfig.ExitEchoTag)
 		conn, err := dial(context.Background(), "tcp", address)
 		if err != nil {
 			t.Fatal(err)
@@ -397,17 +398,14 @@ func TestXrayLiveness_ProbeTrafficIsNeitherProofNorSilence(t *testing.T) {
 	}
 	// The exit is probed on start; let that settle.
 	time.Sleep(time.Second)
-	rxBefore, txBefore, _ := x.xrayLivenessTraffic()
-	outboundRxBefore, outboundTxBefore := x.getXrayTraffic()
+	rxBefore, txBefore := xrayRunOf(x).users.read()
+	outboundRxBefore, outboundTxBefore := xrayRunOf(x).traffic()
 	for range 3 {
 		probe()
 	}
 	time.Sleep(time.Second)
-	rx, tx, ok := x.xrayLivenessTraffic()
-	outboundRx, outboundTx := x.getXrayTraffic()
-	if !ok {
-		t.Fatal("no liveness traffic while the session runs")
-	}
+	rx, tx := xrayRunOf(x).users.read()
+	outboundRx, outboundTx := xrayRunOf(x).traffic()
 	if outboundRx == outboundRxBefore || outboundTx == outboundTxBefore {
 		t.Fatalf("the probes moved xray's outbound counters by %d down, %d up: the test would not tell", outboundRx-outboundRxBefore, outboundTx-outboundTxBefore)
 	}
@@ -424,7 +422,7 @@ func TestXrayLiveness_ProbeTrafficIsNeitherProofNorSilence(t *testing.T) {
 	_, _ = io.Copy(io.Discard, response.Body)
 	_ = response.Body.Close()
 	time.Sleep(200 * time.Millisecond)
-	if userRx, userTx, _ := x.xrayLivenessTraffic(); userRx <= rx || userTx <= tx {
+	if userRx, userTx := xrayRunOf(x).users.read(); userRx <= rx || userTx <= tx {
 		t.Fatalf("a user's request through the exit moved the user's traffic to %d down, %d up from %d, %d", userRx, userTx, rx, tx)
 	}
 }

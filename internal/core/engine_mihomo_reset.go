@@ -9,7 +9,6 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/metacubex/mihomo/component/resolver"
-	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
@@ -25,27 +24,30 @@ func mihomoProxy(name string) (C.Proxy, bool) {
 	return proxy, ok
 }
 
-func (x *CoreController) resetMihomoConnections(mark int64, parse func() (*mihomoCfg.Config, error), apply func(*mihomoCfg.Config, bool)) {
+// resetConnections has every flow to a server dialed anew, through outbounds
+// made anew. The flows that go direct stay.
+func (r *mihomoRun) resetConnections() {
 	mihomoConfigMu.Lock()
 	defer mihomoConfigMu.Unlock()
-	if x.sessionGen.Load() != mark || !x.mihomoSession.runsSession(mark) {
+	if r.session.over.Load() {
 		return
 	}
-	cfg, err := parse()
+	cfg, err := r.parse()
 	if err != nil {
 		logfmt.Warnf("[mihomo] cannot rebuild server connections: %v", err)
 		return
 	}
+	detachProxyInbound(cfg)
 	mihomoTunnel.OnSuspend()
 	closeMihomoProxies()
-	closeMihomoConnections(false)
+	r.flows.endServersBefore(r.configs)
 	resolvers := []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
 	for i, old := range resolvers {
 		if old != nil && !slices.Contains(resolvers[:i], old) {
 			old.ResetConnection()
 		}
 	}
-	apply(cfg, false)
+	r.apply(cfg, false)
 }
 
 func closeMihomoProxies() {
@@ -59,29 +61,10 @@ func closeMihomoProxies() {
 	}
 }
 
-// all closes every tracked flow. A reset closes a flow whose leaf, chain[0],
-// dials a server and leaves mihomo's own adapters open.
-func closeMihomoConnections(all bool) {
-	var proxies map[string]C.Proxy
-	if !all {
-		proxies = mihomoTunnel.Proxies()
-	}
+// closeMihomoConnections closes every flow mihomo carries, whoever's.
+func closeMihomoConnections() {
 	statistic.DefaultManager.Range(func(t statistic.Tracker) bool {
-		if !all && !mihomoServerFlow(proxies, t.Info().Chain) {
-			return true
-		}
 		_ = t.Close()
 		return true
 	})
-}
-
-func mihomoServerFlow(proxies map[string]C.Proxy, chain C.Chain) bool {
-	if len(chain) == 0 {
-		return false
-	}
-	proxy, ok := proxies[chain[0]]
-	if !ok {
-		return true
-	}
-	return mihomoLeafClass(proxy.Type()) == mihomoLeafServer
 }

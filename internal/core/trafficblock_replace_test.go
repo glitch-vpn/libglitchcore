@@ -84,32 +84,35 @@ func askReplaceHold(t *testing.T, seconds int) {
 }
 
 // requestStart is a start taken but not finished.
-func requestStart(t *testing.T, x *CoreController, s *engineSession) (finish func(err error)) {
+func requestStart(t *testing.T, x *CoreController, engine string) (finish func(err error)) {
 	t.Helper()
-	mark, _, done, err := x.beginStart(s, 0)
+	mark, _, done, err := x.beginStart(engine, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return func(err error) {
 		defer done()
+		s := &engineSession{x: x, engine: engine, mark: mark}
 		if err == nil {
-			s.up(mark)
+			s = x.standIn(engine, mark)
 		}
-		x.finishStart("test", mark, err)
+		x.finishStart(s, err)
 	}
 }
 
-// requestStop runs a whole stop, with closeInterface where the engine would
-// close its TUN.
-func requestStop(t *testing.T, x *CoreController, s *engineSession, closeInterface func()) {
+// closingRun calls itself where the engine would close.
+type closingRun func()
+
+func (closingRun) traffic() (rx, tx uint64) { return 0, 0 }
+func (c closingRun) close()                 { c() }
+
+// requestStop runs a whole stop of the running session.
+func requestStop(t *testing.T, x *CoreController, closed func()) {
 	t.Helper()
 	life := recordLifecycle(t)
-	result := x.stopEngineSession(s, "test", func(int64) error {
-		closeInterface()
-		s.running.Store(false)
-		return nil
-	})
-	if result != glitchCoreResultSuccess {
+	s := x.current.Load()
+	s.run = closingRun(closed)
+	if result := x.stopSession(s.engine); result != glitchCoreResultSuccess {
 		t.Fatalf("stop = %d", result)
 	}
 	life.waitFor(t, EngineDisconnected, 1)
@@ -118,28 +121,24 @@ func requestStop(t *testing.T, x *CoreController, s *engineSession, closeInterfa
 func runningController(t *testing.T) *CoreController {
 	t.Helper()
 	x := &CoreController{}
-	x.xraySession.up(0)
+	x.standIn("xray", 0)
 	t.Cleanup(x.stopStats)
 	return x
 }
 
 func TestReplaceHoldStandsFromBeforeTheOldStopUntilTheNewSessionIsUp(t *testing.T) {
-	sessions := map[string]func(x *CoreController) *engineSession{
-		"xray":   func(x *CoreController) *engineSession { return &x.xraySession },
-		"mihomo": func(x *CoreController) *engineSession { return &x.mihomoSession },
-	}
-	for from, old := range sessions {
-		for to, next := range sessions {
+	for _, from := range []string{"xray", "mihomo"} {
+		for _, to := range []string{"xray", "mihomo"} {
 			t.Run(from+" to "+to, func(t *testing.T) {
 				f := useFakeReplaceFilters(t)
 				x := &CoreController{}
 				t.Cleanup(x.stopStats)
-				old(x).up(0)
+				x.standIn(from, 0)
 
 				askReplaceHold(t, 10)
 				f.want(t, "lay 1 local=true")
-				requestStop(t, x, old(x), func() { f.note("old interface goes") })
-				finish := requestStart(t, x, next(x))
+				requestStop(t, x, func() { f.note("old interface goes") })
+				finish := requestStart(t, x, to)
 				f.note("new interface stands")
 				finish(nil)
 				f.want(t, "lay 1 local=true", "old interface goes", "new interface stands", "lift 1")
@@ -152,8 +151,8 @@ func TestReplaceHoldEndsWithAStartThatFailed(t *testing.T) {
 	f := useFakeReplaceFilters(t)
 	x := runningController(t)
 	askReplaceHold(t, 10)
-	requestStop(t, x, &x.xraySession, func() {})
-	finish := requestStart(t, x, &x.mihomoSession)
+	requestStop(t, x, func() {})
+	finish := requestStart(t, x, "mihomo")
 	if !f.holds() {
 		t.Fatal("the hold ended before the start did")
 	}
@@ -166,11 +165,11 @@ func TestReplaceHoldEndsWithADisconnect(t *testing.T) {
 		f := useFakeReplaceFilters(t)
 		x := runningController(t)
 		askReplaceHold(t, 10)
-		requestStop(t, x, &x.xraySession, func() {})
+		requestStop(t, x, func() {})
 		if !f.holds() {
 			t.Fatal("the old session's own stop ended the hold")
 		}
-		if x.stopEngineSession(&x.xraySession, "test", nil) != glitchCoreResultError {
+		if x.stopSession("xray") != glitchCoreResultError {
 			t.Fatal("a stop with nothing running was taken")
 		}
 		f.want(t, "lay 1 local=true", "lift 1")
@@ -179,9 +178,9 @@ func TestReplaceHoldEndsWithADisconnect(t *testing.T) {
 		f := useFakeReplaceFilters(t)
 		x := runningController(t)
 		askReplaceHold(t, 10)
-		requestStop(t, x, &x.xraySession, func() {})
-		finish := requestStart(t, x, &x.xraySession)
-		x.stopEngineSession(&x.xraySession, "test", func(int64) error { return nil })
+		requestStop(t, x, func() {})
+		finish := requestStart(t, x, "xray")
+		x.stopSession("xray")
 		f.want(t, "lay 1 local=true", "lift 1")
 		finish(errSessionEnded)
 	})
@@ -189,8 +188,8 @@ func TestReplaceHoldEndsWithADisconnect(t *testing.T) {
 		f := useFakeReplaceFilters(t)
 		x := &CoreController{}
 		askReplaceHold(t, 10)
-		finish := requestStart(t, x, &x.xraySession)
-		x.stopEngineSession(&x.xraySession, "test", func(int64) error { return nil })
+		finish := requestStart(t, x, "xray")
+		x.stopSession("xray")
 		f.want(t, "lay 1 local=true", "lift 1")
 		finish(errSessionEnded)
 	})
@@ -237,17 +236,17 @@ func TestReplaceHoldAskedTwice(t *testing.T) {
 	f := useFakeReplaceFilters(t)
 	x := runningController(t)
 	askReplaceHold(t, 10)
-	requestStop(t, x, &x.xraySession, func() {})
-	finishFirst := requestStart(t, x, &x.xraySession)
+	requestStop(t, x, func() {})
+	finishFirst := requestStart(t, x, "xray")
 
 	askReplaceHold(t, 10)
 	f.want(t, "lay 1 local=true", "lay 2 local=true", "lift 1")
-	x.stopEngineSession(&x.xraySession, "test", func(int64) error { return nil })
+	x.stopSession("xray")
 	finishFirst(errSessionEnded)
 	if !f.holds() {
 		t.Fatal("the second replace's stop ended its own hold")
 	}
-	requestStart(t, x, &x.xraySession)(nil)
+	requestStart(t, x, "xray")(nil)
 	f.want(t, "lay 1 local=true", "lay 2 local=true", "lift 1", "lift 2")
 }
 
@@ -259,7 +258,7 @@ func TestReplaceHoldOutlivesAStartFromBeforeIt(t *testing.T) {
 			f := useFakeReplaceFilters(t)
 			x := &CoreController{}
 			t.Cleanup(x.stopStats)
-			finishOld := requestStart(t, x, &x.xraySession)
+			finishOld := requestStart(t, x, "xray")
 			askReplaceHold(t, 10)
 			finishOld(outcome)
 			if !f.holds() {

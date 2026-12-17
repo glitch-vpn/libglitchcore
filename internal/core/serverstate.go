@@ -14,103 +14,79 @@ var selectionWatchInterval = 5 * time.Second
 
 // Deduped by payload; a mid-session change of the picked server also
 // invalidates the external IP.
-func (x *CoreController) setServerSelection(sel *serverinfo.Selection) {
+func (s *engineSession) setServerSelection(sel *serverinfo.Selection) {
 	msg, err := sel.JSON()
 	if err != nil {
 		logfmt.Errorf("[server] selection marshal failed: %v", err)
 		return
 	}
-	prev, _ := x.serverSelJSON.Load().(string)
+	prev, _ := s.serverSelJSON.Load().(string)
 	if prev == msg {
 		return
 	}
-	x.serverSelJSON.Store(msg)
-	x.emitStatus(ServerEvent, msg)
-	x.noteExitSelection(prev, sel)
+	s.serverSelJSON.Store(msg)
+	s.emit(ServerEvent, msg)
+	s.noteExitSelection(prev, sel)
 	if prev != "" {
-		x.triggerIPResolve("server-change")
+		s.triggerIPResolve("server-change")
 	}
 }
 
 // replaySession re-emits the live session's full view (connected, server/IP
 // state) and (re)starts stats - a fresh client restores without connect().
 // False when no engine runs or starts in this process. An engine still
-// starting has nothing to restore: its own start reports Connected. The engine
-// whose instance is up is the session; a start of an earlier session still in
-// flight on the other engine does not hide it.
+// starting has nothing to restore: its own start reports Connected.
 func (x *CoreController) replaySession() bool {
 	x.replayHotspot()
 	x.replayTrafficBlock()
-	id := x.upEngineID()
-	if id == "" {
+	s := x.current.Load()
+	if s == nil {
 		x.replayOwnTraffic()
 		return x.anyLocalEngineRunning()
 	}
-	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", engineDisplayName(id)))
-	x.reemitSessionState()
+	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", engineDisplayName(s.engine)))
+	x.reemitSessionState(s)
 	x.startStats(time.Second)
 	return true
 }
 
-// upEngineID is the engine whose instance exists; Traffic answers only then.
-func (x *CoreController) upEngineID() string {
-	for id, e := range engineRegistry {
-		if _, _, up := e.Traffic(x); up {
-			return id
-		}
-	}
-	return ""
-}
-
 // For clients attaching to an already-running engine.
-func (x *CoreController) reemitSessionState() {
+func (x *CoreController) reemitSessionState(s *engineSession) {
 	x.replayOwnTraffic()
-	if s, _ := x.serverSelJSON.Load().(string); s != "" {
-		x.emitStatus(ServerEvent, s)
+	if selection, _ := s.serverSelJSON.Load().(string); selection != "" {
+		s.emit(ServerEvent, selection)
 	}
-	if s, _ := x.ipStateJSON.Load().(string); s != "" {
-		x.emitStatus(IPEvent, x.withCurrentIPv6Verdict(s))
+	if addresses, _ := s.ipStateJSON.Load().(string); addresses != "" {
+		s.emit(IPEvent, s.withCurrentIPv6Verdict(addresses))
 	}
 }
 
 // errSessionEnded is what an in-process dial captured by a session returns
-// once clearSessionState has run for it.
+// once the session is over.
 var errSessionEnded = errors.New("session ended")
 
-// clearSessionState returns the generation it moved the session to.
-func (x *CoreController) clearSessionState() int64 {
+// endCurrentSession moves the controller to the next generation, which it
+// returns, and begins the current session's end. A leaked liveness prober
+// would report the physical NIC as the tunnel and publish the user's real
+// address as the exit IP.
+func (x *CoreController) endCurrentSession() int64 {
 	gen := x.sessionGen.Add(1)
-	x.clearSessionEvents()
-	return gen
-}
-
-func (x *CoreController) clearSessionEvents() {
 	InvalidateOwnTraffic()
-	x.stopSelectionWatch()
-	x.stopIPResolve()
-	x.serverSelJSON.Store("")
-}
-
-// endSessionLoops undoes what a session armed. A stop's own cleanup can run
-// before the arming; a leaked liveness prober would then report
-// the physical NIC as the tunnel and publish the user's real address as the
-// exit IP.
-func (x *CoreController) endSessionLoops() {
-	x.stopLiveness()
-	x.stopSelectionWatch()
-	x.stopIPResolve()
-	x.serverSelJSON.Store("")
+	if s := x.current.Load(); s != nil {
+		s.end()
+	}
+	return gen
 }
 
 // current returns an index into base.Servers, or -1 for "unknown" - the last
 // emitted pick is kept, so transient observatory gaps don't flap.
-func (x *CoreController) startSelectionWatch(base serverinfo.Selection, current func() int) {
-	x.stopSelectionWatch()
+func (s *engineSession) startSelectionWatch(base serverinfo.Selection, current func() int) {
+	s.stopSelectionWatch()
 	quit := make(chan struct{})
 	done := make(chan struct{})
-	x.loopsMu.Lock()
-	x.selWatchQuit, x.selWatchDone = quit, done
-	x.loopsMu.Unlock()
+	s.loopsMu.Lock()
+	s.selWatchQuit, s.selWatchDone = quit, done
+	s.loopsMu.Unlock()
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(selectionWatchInterval)
@@ -128,20 +104,20 @@ func (x *CoreController) startSelectionWatch(base serverinfo.Selection, current 
 			}
 			last = idx
 			sel := base
-			s := base.Servers[idx]
-			sel.Selected = &s
-			x.setServerSelection(&sel)
+			picked := base.Servers[idx]
+			sel.Selected = &picked
+			s.setServerSelection(&sel)
 		}
 	}()
 }
 
 // Swap the pointers out under the lock, then close and wait outside it, so a
 // second concurrent stop finds nil instead of double-closing quit.
-func (x *CoreController) stopSelectionWatch() {
-	x.loopsMu.Lock()
-	quit, done := x.selWatchQuit, x.selWatchDone
-	x.selWatchQuit, x.selWatchDone = nil, nil
-	x.loopsMu.Unlock()
+func (s *engineSession) stopSelectionWatch() {
+	s.loopsMu.Lock()
+	quit, done := s.selWatchQuit, s.selWatchDone
+	s.selWatchQuit, s.selWatchDone = nil, nil
+	s.loopsMu.Unlock()
 	if quit == nil {
 		return
 	}

@@ -5,36 +5,35 @@ import (
 	"fmt"
 	"log"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
 
-// engineSession is one engine's view of the session that owns it. Every
-// engine keeps the same rules with it:
+// engineStarts are the starts between their request and the return of their
+// goroutine. With them every engine's start and stop keep the same rules:
 //
 //   - from a start's request until its goroutine ends the engine counts as
 //     running, so a stop in that time is taken rather than refused;
 //   - a start reports "already running" only for an instance of the current
-//     session, and replaces, under coreMutex, one an earlier session left;
+//     generation, and replaces, under coreMutex, one an earlier one left;
 //   - a stop leaves an instance started under a generation as new as its own:
 //     a start queued behind it brought that one up;
 //   - a stop reports Disconnected only once the starts it ended have returned,
 //     since until then the engine still counts as running, and not at all when
 //     a later start owns an engine by then: that start reports for it.
-type engineSession struct {
-	running atomic.Bool
-	// The session generation the running instance was started under; written
-	// under coreMutex.
-	instanceGen atomic.Int64
-
-	// The starts between their request and the return of their goroutine, by
-	// the generation each began under. A leaf lock, never held across a call.
-	startsMu       sync.Mutex
-	startsInFlight map[int64]int
+type engineStarts struct {
+	// A leaf lock, never held across a call.
+	mu sync.Mutex
+	// Counted by the engine and the generation each began under.
+	inFlight map[engineStart]int
 	// Closed and dropped when a start returns, to wake a stop waiting for it.
-	startReturned chan struct{}
+	returned chan struct{}
+}
+
+type engineStart struct {
+	engine string
+	mark   int64
 }
 
 // errStopSuperseded: the instance running was started after the stop was
@@ -45,93 +44,72 @@ var errStopSuperseded = errors.New("a later start owns the engine")
 // start has said so already.
 var errEngineConflict = errors.New("another engine is already running")
 
-// engaged: running or starting, read without coreMutex, which a start or a
-// stop holds for its whole run; callers reach it from a UI thread.
-func (s *engineSession) engaged() bool {
-	return s.running.Load() || s.startsInFlightCount() > 0
+func (s *engineStarts) begin(start engineStart) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlight == nil {
+		s.inFlight = map[engineStart]int{}
+	}
+	s.inFlight[start]++
 }
 
-func (s *engineSession) startsInFlightCount() (n int) {
-	s.startsMu.Lock()
-	defer s.startsMu.Unlock()
-	for _, count := range s.startsInFlight {
-		n += count
+func (s *engineStarts) end(start engineStart) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlight[start]--; s.inFlight[start] == 0 {
+		delete(s.inFlight, start)
 	}
-	return n
-}
-
-func (s *engineSession) startRequested(mark int64) {
-	s.startsMu.Lock()
-	defer s.startsMu.Unlock()
-	if s.startsInFlight == nil {
-		s.startsInFlight = map[int64]int{}
-	}
-	s.startsInFlight[mark]++
-}
-
-func (s *engineSession) startReturnedAt(mark int64) {
-	s.startsMu.Lock()
-	defer s.startsMu.Unlock()
-	if s.startsInFlight[mark]--; s.startsInFlight[mark] == 0 {
-		delete(s.startsInFlight, mark)
-	}
-	if s.startReturned != nil {
-		close(s.startReturned)
-		s.startReturned = nil
+	if s.returned != nil {
+		close(s.returned)
+		s.returned = nil
 	}
 }
 
-// startsInFlightFrom: a start that began under stopGen or later is in flight.
-func (s *engineSession) startsInFlightFrom(stopGen int64) bool {
-	s.startsMu.Lock()
-	defer s.startsMu.Unlock()
-	for mark := range s.startsInFlight {
-		if mark >= stopGen {
+// any reports whether a start that matches is in flight.
+func (s *engineStarts) any(matches func(engineStart) bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.anyLocked(matches)
+}
+
+func (s *engineStarts) anyLocked(matches func(engineStart) bool) bool {
+	for start := range s.inFlight {
+		if matches(start) {
 			return true
 		}
 	}
 	return false
 }
 
-// awaitStartsBefore returns once every start that began under a generation
-// before stopGen has returned. Such a start ended with the generation and
-// gives up as soon as it gets coreMutex, which a later start may hold first.
-func (s *engineSession) awaitStartsBefore(stopGen int64) {
+// awaitBefore returns once every start that began under a generation before
+// stopGen has returned. Such a start ended with the generation and gives up as
+// soon as it gets coreMutex, which a later start may hold first.
+func (s *engineStarts) awaitBefore(stopGen int64) {
 	for {
-		s.startsMu.Lock()
-		pending := false
-		for mark := range s.startsInFlight {
-			if mark < stopGen {
-				pending = true
-				break
-			}
-		}
-		if !pending {
-			s.startsMu.Unlock()
+		s.mu.Lock()
+		if !s.anyLocked(func(start engineStart) bool { return start.mark < stopGen }) {
+			s.mu.Unlock()
 			return
 		}
-		if s.startReturned == nil {
-			s.startReturned = make(chan struct{})
+		if s.returned == nil {
+			s.returned = make(chan struct{})
 		}
-		returned := s.startReturned
-		s.startsMu.Unlock()
+		returned := s.returned
+		s.mu.Unlock()
 		<-returned
 	}
 }
 
-func (s *engineSession) runsSession(gen int64) bool {
-	return s.running.Load() && s.instanceGen.Load() == gen
+// runs: the engine's instance is up.
+func (x *CoreController) runs(engine string) bool {
+	s := x.current.Load()
+	return s != nil && s.engine == engine
 }
 
-func (s *engineSession) supersedes(stopGen int64) bool {
-	return s.running.Load() && s.instanceGen.Load() >= stopGen
-}
-
-// up marks the instance running for the session at mark. The caller holds
-// coreMutex.
-func (s *engineSession) up(mark int64) {
-	s.instanceGen.Store(mark)
-	s.running.Store(true)
+// engaged: running or starting, read without coreMutex, which a start or a
+// stop holds for its whole run; callers reach it from a UI thread.
+func (x *CoreController) engaged(engine string) bool {
+	return x.runs(engine) || x.starts.any(func(start engineStart) bool { return start.engine == engine })
 }
 
 // beginStart counts a start from its request and copies the platform TUN fd
@@ -139,16 +117,17 @@ func (s *engineSession) up(mark int64) {
 // have closed that fd and its number gone to something else. done closes the
 // copy unless the engine took it, and ends the count, when the start's
 // goroutine returns.
-func (x *CoreController) beginStart(s *engineSession, tunFd int) (mark int64, tun *tunCopy, done func(), err error) {
+func (x *CoreController) beginStart(engine string, tunFd int) (mark int64, tun *tunCopy, done func(), err error) {
 	if tun, err = copyRequestTun(tunFd); err != nil {
 		return 0, nil, nil, err
 	}
 	mark = x.sessionGen.Load()
-	s.startRequested(mark)
+	start := engineStart{engine, mark}
+	x.starts.begin(start)
 	noteReplaceStart(mark)
 	return mark, tun, func() {
 		tun.release()
-		s.startReturnedAt(mark)
+		x.starts.end(start)
 	}, nil
 }
 
@@ -195,51 +174,128 @@ var (
 	engineStopGate  = func(engine string, stopGen int64) {}
 )
 
-// abortStaleEngineSession: true when a stop came in after the start at mark,
-// whose loops are then torn down - also when the stop already closed the
-// instance, as its own cleanup can run before the start armed them. Only a
-// later start whose instance is up, on either engine, owns the loops running
-// now.
-func (x *CoreController) abortStaleEngineSession(mark int64) bool {
-	x.coreMutex.Lock()
-	defer x.coreMutex.Unlock()
-	if x.sessionGen.Load() == mark {
-		return false
-	}
-	if !x.xraySession.supersedes(mark+1) && !x.mihomoSession.supersedes(mark+1) {
-		x.endSessionLoops()
-	}
-	return true
-}
-
 // replyAlreadyRunning answers a start of the session already running.
-func (x *CoreController) replyAlreadyRunning(label string) int32 {
+func (x *CoreController) replyAlreadyRunning(s *engineSession) int32 {
+	label := engineDisplayName(s.engine)
 	endReplaceHold("the session is up already")
 	x.emitStatus(EngineAlreadyRunning, fmt.Sprintf("[%s] Already running", label))
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", label))
-	x.reemitSessionState()
+	x.reemitSessionState(s)
 	return glitchCoreResultSuccess
 }
 
-// prepareStartLocked opens an engine's start under coreMutex. errSessionEnded
+// startSession is every engine's start handler. links reads the request's
+// config, and launch is the engine's own start (runStart).
+func (x *CoreController) startSession(engine string, req EngineStartRequest, links func(config string) ([]string, error), launch func(s *engineSession, tun *tunCopy) error) int32 {
+	label := engineDisplayName(engine)
+	current := x.current.Load()
+	if current != nil && current.engine != engine {
+		x.emitStatus(EngineConflictOtherCore, fmt.Sprintf("[%s] Start rejected: another engine is running", label))
+		return glitchCoreResultError
+	}
+	o, err := optsFromRequest(req, engine)
+	if err != nil {
+		x.emitEngineError(label, "invalid opts", err)
+		return glitchCoreResultError
+	}
+	if current != nil && current.mark == x.sessionGen.Load() {
+		if o.proxyPort <= 0 {
+			if err := noteTrafficBlockTunnel(); err != nil {
+				x.emitEngineError(label, "traffic block", err)
+				return glitchCoreResultError
+			}
+		}
+		return x.replyAlreadyRunning(current)
+	}
+	s := &engineSession{x: x, engine: engine, opts: o}
+	if s.links, err = links(req.Config); err != nil {
+		x.emitEngineError(label, "invalid config", err)
+		return glitchCoreResultError
+	}
+	mark, tun, done, err := x.beginStart(engine, req.TunFD)
+	if err != nil {
+		x.emitStatus(EngineError, startFailureText(label, err))
+		return glitchCoreResultError
+	}
+	s.mark = mark
+	x.emitStatus(EngineConnecting, fmt.Sprintf("[%s] Connecting", label))
+	go func() {
+		defer done()
+		x.finishStart(s, x.runStart(s, func() error { return launch(s, tun) }))
+	}()
+	return glitchCoreResultSuccess
+}
+
+// runStart is the body of every engine's start: launch brings the session's
+// engine up, with the tunnel that feeds it, or leaves nothing of either.
+func (x *CoreController) runStart(s *engineSession, launch func() error) (err error) {
+	engineStartGate(s.engine, s.mark)
+	x.coreMutex.Lock()
+	defer x.coreMutex.Unlock()
+	if already, err := x.prepareStartLocked(s); err != nil || already {
+		return err
+	}
+	x.beginProxySession(s.opts)
+	defer func() { x.reportFailedStart(s, err) }()
+	return launch()
+}
+
+// prepareStartLocked opens a session's start under coreMutex. errSessionEnded
 // when a stop came in before the start took the lock; already when the
-// session's own instance runs; an instance an earlier session left is stopped
+// generation's own instance runs; an instance an earlier one left is stopped
 // with its loops, or this session would report connected on its TUN.
-func (x *CoreController) prepareStartLocked(s *engineSession, mark int64, stopLocked func()) (already bool, err error) {
-	if x.sessionGen.Load() != mark {
+func (x *CoreController) prepareStartLocked(s *engineSession) (already bool, err error) {
+	if x.sessionGen.Load() != s.mark {
 		return false, errSessionEnded
 	}
-	if s.running.Load() {
-		if s.instanceGen.Load() == mark {
+	if left := x.current.Load(); left != nil {
+		if left.engine != s.engine {
+			x.emitStatus(EngineConflictOtherCore, fmt.Sprintf("[%s] Start rejected: another engine is running", engineDisplayName(s.engine)))
+			return false, errEngineConflict
+		}
+		if left.mark == s.mark {
 			return true, nil
 		}
 		log.Println("[Generic] replacing the instance of an ended session")
-		x.endSessionLoops()
-		stopLocked()
+		x.closeCurrentLocked()
 	}
 	InvalidateOwnTraffic()
 	return false, nil
+}
+
+// watch makes the session the controller's current one and begins what the
+// core keeps beside its engine. The exit echo is armed before the liveness loop
+// starts: a link-up that comes first finds nothing armed and is dropped, and
+// the session never gets an IPEvent.
+func (x *CoreController) watch(s *engineSession, selectServer func(), echo ipResolveConfig, link livenessParams) {
+	x.current.Store(s)
+	if x.sessionGen.Load() != s.mark {
+		s.over.Store(true)
+	}
+	selectServer()
+	s.configureIPResolve(echo)
+	s.startLiveness(link)
+}
+
+// closeCurrentLocked is the second half of the current session's end: its
+// tunnel, then its engine. The caller holds coreMutex.
+func (x *CoreController) closeCurrentLocked() {
+	s := x.current.Load()
+	if s == nil {
+		return
+	}
+	s.end()
+	x.closeTunnelLayer()
+	s.run.close()
+	x.current.Store(nil)
+	log.Printf("[%s] stopped", engineDisplayName(s.engine))
+}
+
+// closeTunnelLayer closes whatever feeds the engine, in either variant.
+func (x *CoreController) closeTunnelLayer() {
+	x.stopTun2socks()
+	x.closeTunnel()
 }
 
 func startFailureText(label string, err error) string {
@@ -255,14 +311,14 @@ func startFailureText(label string, err error) string {
 
 // A failed start finishes reporting under coreMutex before another start can
 // take over its redaction and session state.
-func (x *CoreController) reportFailedStart(label string, mark int64, err error) {
+func (x *CoreController) reportFailedStart(s *engineSession, err error) {
 	if err == nil {
 		return
 	}
-	message := startFailureText(label, err)
+	message := startFailureText(engineDisplayName(s.engine), err)
 	logfmt.Errorf("%s", message)
-	if x.sessionGen.CompareAndSwap(mark, mark+1) {
-		x.clearSessionEvents()
+	if x.sessionGen.CompareAndSwap(s.mark, s.mark+1) {
+		InvalidateOwnTraffic()
 		x.emitStatus(EngineError, message)
 	}
 	x.endProxySession()
@@ -271,48 +327,47 @@ func (x *CoreController) reportFailedStart(label string, mark int64, err error) 
 // finishStart is the tail of every engine's start goroutine. A hold between
 // sessions ends here, where the TUN layer stands with its addresses and routes
 // and the engine reads from it.
-func (x *CoreController) finishStart(label string, mark int64, err error) {
+func (x *CoreController) finishStart(s *engineSession, err error) {
+	label := engineDisplayName(s.engine)
 	if err != nil {
-		finishReplaceStart(mark, "the start did not come up")
+		finishReplaceStart(s.mark, "the start did not come up")
 		if errors.Is(err, errSessionEnded) {
 			log.Printf("[%s] stopped before startup; not starting", label)
 		}
 		return
 	}
-	stale := x.abortStaleEngineSession(mark)
-	finishReplaceStart(mark, "the start finished")
+	stale := x.sessionGen.Load() != s.mark
+	if stale {
+		// The stop can have run before the start armed the session's loops.
+		s.end()
+	}
+	finishReplaceStart(s.mark, "the start finished")
 	if stale {
 		log.Printf("[%s] stopped during startup; not publishing connected state", label)
 		return
 	}
+	s.connectedAtUnixMs.Store(time.Now().UnixMilli())
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected", label))
 }
 
-// stopEngineSession is every engine's stop handler: stop is the engine's own
-// stop, given the generation this stop moved the session to.
-func (x *CoreController) stopEngineSession(s *engineSession, label string, stop func(stopGen int64) error) int32 {
+// stopSession is every engine's stop handler.
+func (x *CoreController) stopSession(engine string) int32 {
+	label := engineDisplayName(engine)
 	noteReplaceStop()
-	if !s.engaged() {
+	if !x.engaged(engine) {
 		x.emitStatus(EngineStopRejectedNotRunning, fmt.Sprintf("[%s] Stop rejected: not running", label))
 		return glitchCoreResultError
 	}
 	x.stopStats()
-	x.stopLiveness()
-	stopGen := x.clearSessionState()
+	stopGen := x.endCurrentSession()
 	x.emitStatus(EngineDisconnecting, fmt.Sprintf("[%s] Disconnecting", label))
 	go func() {
-		err := stop(stopGen)
-		if errors.Is(err, errStopSuperseded) {
+		if err := x.closeSessionBefore(engine, stopGen); errors.Is(err, errStopSuperseded) {
 			log.Printf("[%s] a start after this stop owns the engine; leaving it", label)
 			return
 		}
-		if err != nil {
-			logfmt.Errorf("[%s] Failed to stop: %v", label, err)
-			x.emitEngineError(label, "Failed to stop", err)
-			return
-		}
-		s.awaitStartsBefore(stopGen)
+		x.starts.awaitBefore(stopGen)
 		x.reportDisconnected(label, stopGen)
 	}()
 	return glitchCoreResultSuccess
@@ -324,46 +379,28 @@ func (x *CoreController) stopEngineSession(s *engineSession, label string, stop 
 func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
-	for _, other := range []*engineSession{&x.xraySession, &x.mihomoSession} {
-		if other.supersedes(stopGen) || other.startsInFlightFrom(stopGen) {
-			log.Printf("[%s] a start after this stop owns an engine; not reporting disconnected", label)
-			return
-		}
+	later := x.current.Load()
+	if later != nil && later.mark >= stopGen || x.starts.any(func(start engineStart) bool { return start.mark >= stopGen }) {
+		log.Printf("[%s] a start after this stop owns an engine; not reporting disconnected", label)
+		return
 	}
-	text := fmt.Sprintf("[%s] Disconnected", label)
-	if x.tunStillOpen() {
-		text += ": TUN still open"
-	}
-	x.emitStatus(EngineDisconnected, text)
+	x.emitStatus(EngineDisconnected, fmt.Sprintf("[%s] Disconnected", label))
 }
 
-// tunStillOpen: a stop gave up waiting for the TUN layer to close, so a reader
-// of the platform's TUN can be left. The caller holds coreMutex.
-func (x *CoreController) tunStillOpen() bool {
-	if x.tunClosed == nil {
-		return false
-	}
-	select {
-	case <-x.tunClosed:
-		return false
-	default:
-		return true
-	}
-}
-
-// stopEngineInstance stops, under coreMutex, the instance a start before
+// closeSessionBefore closes, under coreMutex, the session a start before
 // stopGen brought up.
-func (x *CoreController) stopEngineInstance(engine string, s *engineSession, stopGen int64, stopLocked func()) error {
+func (x *CoreController) closeSessionBefore(engine string, stopGen int64) error {
 	engineStopGate(engine, stopGen)
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
-	if s.supersedes(stopGen) {
+	s := x.current.Load()
+	if s == nil {
+		return nil
+	}
+	if s.mark >= stopGen {
 		return errStopSuperseded
 	}
-	running := s.running.Load()
-	stopLocked()
-	if running {
-		x.endProxySession()
-	}
+	x.closeCurrentLocked()
+	x.endProxySession()
 	return nil
 }

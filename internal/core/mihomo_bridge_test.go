@@ -33,20 +33,20 @@ var bridgeTestProfile = routing.Profile{Mode: routing.ModeDirectAll, Tiers: []ro
 
 // startMihomoBridge applies the bridge's config and returns the proxies
 // mihomoStartBridge hands tun2socks.
-func startMihomoBridge(t *testing.T, x *CoreController) (app, force t2sproxy.Proxy) {
+func startMihomoBridge(t *testing.T, s *engineSession) (app, force t2sproxy.Proxy) {
 	t.Helper()
-	app, force, _ = startMihomoBridgeFor(t, x, bridgeTestProfile, dnsconfig.Config{})
+	app, force, _ = startMihomoBridgeFor(t, s, bridgeTestProfile, dnsconfig.Config{})
 	return app, force
 }
 
-func startMihomoBridgeFor(t *testing.T, x *CoreController, prof routing.Profile, dns dnsconfig.Config) (app, force, direct t2sproxy.Proxy) {
+func startMihomoBridgeFor(t *testing.T, s *engineSession, prof routing.Profile, dns dnsconfig.Config) (app, force, direct t2sproxy.Proxy) {
 	t.Helper()
-	return startMihomoBridgeThrough(t, x, prof, dns, 0)
+	return startMihomoBridgeThrough(t, s, prof, dns, 0)
 }
 
 // startMihomoBridgeThrough stands a socks server on socksPort in for the
 // target, where one is given; the test link's own server is unreachable.
-func startMihomoBridgeThrough(t *testing.T, x *CoreController, prof routing.Profile, dns dnsconfig.Config, socksPort int) (app, force, direct t2sproxy.Proxy) {
+func startMihomoBridgeThrough(t *testing.T, s *engineSession, prof routing.Profile, dns dnsconfig.Config, socksPort int) (app, force, direct t2sproxy.Proxy) {
 	t.Helper()
 	mihomoTestHome(t)
 	in, b := mihomoBridgeInbound(&dns, prof)
@@ -65,7 +65,7 @@ func startMihomoBridgeThrough(t *testing.T, x *CoreController, prof routing.Prof
 	b.adoptDirectBlocks(cfg, prof)
 	executor.ApplyConfig(cfg, true)
 	t.Cleanup(mihomoTeardown)
-	return mihomoBridgeProxies(x, b, x.sessionGen.Load())
+	return mihomoBridgeProxies(s, b)
 }
 
 // socksRelay is a SOCKS5 server that carries each CONNECT to its destination.
@@ -124,7 +124,7 @@ func socksRelay(t *testing.T) int {
 
 func TestMihomoBridge_CarriesTCPAndUDP(t *testing.T) {
 	skipWhereMihomoRaces(t)
-	app, _ := startMihomoBridge(t, &CoreController{})
+	app, _ := startMihomoBridge(t, &engineSession{})
 	requireTCPRoundTrip(t, bridgeEntry{app}, tcpEcho(t), "pingeof")
 
 	// One app port, two destinations: tun2socks opens a flow for each, and
@@ -147,7 +147,7 @@ func TestMihomoBridge_CarriesTCPAndUDP(t *testing.T) {
 
 func TestMihomoBridge_AnswersTheAppsDNSInProcess(t *testing.T) {
 	skipWhereMihomoRaces(t)
-	app, _ := startMihomoBridge(t, &CoreController{})
+	app, _ := startMihomoBridge(t, &engineSession{})
 	resolver := &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}
 	pc, err := app.DialUDP(bridgeTestFlow(M.UDP, resolver))
 	if err != nil {
@@ -181,7 +181,7 @@ func TestMihomoBridge_AnswersTheAppsDNSInProcess(t *testing.T) {
 // mode; the test proxy is unreachable, so mihomo's dial-error line says so.
 func TestMihomoBridge_ForceProxyFlowsTakeTheProxy(t *testing.T) {
 	skipWhereMihomoRaces(t)
-	_, force := startMihomoBridge(t, &CoreController{})
+	_, force := startMihomoBridge(t, &engineSession{})
 	sub := mihomoLog.Subscribe()
 	defer mihomoLog.UnSubscribe(sub)
 	echo := tcpEcho(t)
@@ -210,9 +210,9 @@ func TestMihomoBridge_ForceProxyFlowsTakeTheProxy(t *testing.T) {
 
 func TestMihomoBridge_RefusesAfterItsSessionEnds(t *testing.T) {
 	skipWhereMihomoRaces(t)
-	x := &CoreController{}
-	app, _ := startMihomoBridge(t, x)
-	x.clearSessionState()
+	s := &engineSession{}
+	app, _ := startMihomoBridge(t, s)
+	s.end()
 	if conn, err := app.DialContext(context.Background(), bridgeTestFlow(M.TCP, tcpEcho(t))); !errors.Is(err, errSessionEnded) {
 		if conn != nil {
 			_ = conn.Close()
@@ -331,7 +331,7 @@ func TestMihomoBridge_ProcessDirectFlowsMeetTheBlocks(t *testing.T) {
 		Mode:  routing.ModeProxyAll,
 		Tiers: []routing.Tier{{Block: []string{"127.0.0.2/32"}, Direct: []string{"process:app.exe"}}},
 	}
-	_, _, direct := startMihomoBridgeFor(t, &CoreController{}, prof, dnsconfig.Config{})
+	_, _, direct := startMihomoBridgeFor(t, &engineSession{}, prof, dnsconfig.Config{})
 	if direct == nil {
 		t.Fatal("no force-direct dialer for a process->direct rule")
 	}
@@ -350,7 +350,7 @@ func TestMihomoBridge_ProcessDirectFlowsMeetTheBlocks(t *testing.T) {
 func TestMihomoBridge_ProcessDirectFlowsMeetAddressBlocksByName(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	dns := dnsconfig.Config{Servers: []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, oneAddress(map[string]net.IP{"blocked-address.test": net.IPv4(127, 0, 0, 5), "open-address.test": net.IPv4(127, 0, 0, 6)}))}}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dns, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dns, socksRelay(t))
 	port := echoAt(t, "127.0.0.6", 0)
 	echoAt(t, "127.0.0.5", port)
 	for name, want := range map[string]bool{"blocked-address.test": false, "open-address.test": true} {
@@ -367,7 +367,7 @@ func TestMihomoBridge_ProcessDirectFlowsMeetAddressBlocksByName(t *testing.T) {
 func TestMihomoBridge_ProcessDirectAddressBlockHoldsWhenTheProxyNeverAnswersDNS(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	dns := dnsconfig.Config{Servers: []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, oneAddress(map[string]net.IP{"blocked-address.test": net.IPv4(127, 0, 0, 5)}))}}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dns, socksRecorder(t, make(chan string, 64)))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dns, socksRecorder(t, make(chan string, 64)))
 	port := echoAt(t, "127.0.0.5", 0)
 	started := time.Now()
 	if directFlowReachesName(t, direct, "blocked-address.test", port) {
@@ -386,7 +386,7 @@ func TestMihomoBridge_ProcessDirectAddressBlockMeetsTheDirectResolversAnswer(t *
 		Servers:       []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, oneAddress(map[string]net.IP{"blocked-direct.test": net.IPv4(127, 0, 0, 6), "open-direct.test": net.IPv4(127, 0, 0, 5)}))},
 		DirectServers: []string{answeringResolver(t, net.IPv4(127, 0, 0, 2), nil, oneAddress(map[string]net.IP{"blocked-direct.test": net.IPv4(127, 0, 0, 5), "open-direct.test": net.IPv4(127, 0, 0, 6)}))},
 	}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dns, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dns, socksRelay(t))
 	port := echoAt(t, "127.0.0.6", 0)
 	echoAt(t, "127.0.0.5", port)
 	if directFlowReachesName(t, direct, "blocked-direct.test", port) {
@@ -409,7 +409,7 @@ func TestMihomoBridge_ProcessDirectFlowToAnUnresolvableNameIsRefused(t *testing.
 		Servers:       []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, oneAddress(map[string]net.IP{"silent.test": net.IPv4(127, 0, 0, 6)}))},
 		DirectServers: []string{"tcp://127.0.0.2:" + strconv.Itoa(unreachable)},
 	}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dns, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dns, socksRelay(t))
 	fake := fakeIPFor(t, "silent.test")
 	_, err = direct.DialContext(context.Background(), bridgeTestFlow(M.TCP, &net.TCPAddr{IP: fake, Port: 80}))
 	if err == nil {
@@ -428,7 +428,7 @@ func TestMihomoBridge_ProcessDirectFlowToAnUnresolvableNameIsRefused(t *testing.
 func TestMihomoBridge_ProcessDirectUDPFlowReadsItsReplies(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	dns := dnsconfig.Config{Servers: []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, oneAddress(map[string]net.IP{"open-address.test": net.IPv4(127, 0, 0, 6)}))}}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dns, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dns, socksRelay(t))
 	echo := udpEchoAt(t, "127.0.0.6")
 	dst := &net.UDPAddr{IP: fakeIPFor(t, "open-address.test"), Port: echo.(*net.UDPAddr).Port}
 	pc, err := direct.DialUDP(bridgeTestFlow(M.UDP, dst))
@@ -460,7 +460,7 @@ func TestMihomoBridge_ProcessDirectFlowToANameWithABlockedAddressAmongSeveralIsR
 		"open.test":  {net.IPv4(127, 0, 0, 6), net.IPv4(127, 0, 0, 7)},
 	}
 	dns := dnsconfig.Config{Servers: []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, answers)}}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dns, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dns, socksRelay(t))
 	port := echoAt(t, "127.0.0.6", 0)
 	echoAt(t, "127.0.0.5", port)
 	echoAt(t, "127.0.0.7", port)
@@ -494,7 +494,7 @@ func TestMihomoBridge_ProcessDirectFlowToABlockedNameIsRefusedWithoutALookup(t *
 		Servers:       []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, oneAddress(map[string]net.IP{"named.test": net.IPv4(127, 0, 0, 6)}))},
 		DirectServers: []string{answeringResolver(t, net.IPv4(127, 0, 0, 2), asked, oneAddress(map[string]net.IP{"named.test": net.IPv4(127, 0, 0, 6)}))},
 	}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, prof, dns, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, prof, dns, socksRelay(t))
 	port := echoAt(t, "127.0.0.6", 0)
 	if directFlowReachesName(t, direct, "named.test", port) {
 		t.Fatal("a blocked name reached its server")
@@ -582,7 +582,7 @@ func TestMihomoBridge_ProcessDirectTCPFlowDialsTheCheckedAddressWhenTheAnswerCha
 		ip := answers[int(lookups.Add(1)-1)%len(answers)]
 		return []D.RR{&D.A{Hdr: D.RR_Header{Name: name + ".", Rrtype: D.TypeA, Class: D.ClassINET, Ttl: 0}, A: ip.To4()}}, 0
 	})
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dnsconfig.Config{Servers: []string{server}}, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dnsconfig.Config{Servers: []string{server}}, socksRelay(t))
 	port := echoAt(t, "127.0.0.6", 0)
 	blocked := connectionsAt(t, "127.0.0.5", port)
 	fake := fakeIPFor(t, "rotating.test")
@@ -622,7 +622,7 @@ func TestMihomoBridge_ProcessDirectTCPFlowNeverDialsAnAddressItDidNotCheck(t *te
 		Mode:  routing.ModeProxyAll,
 		Tiers: []routing.Tier{{Block: []string{"::1/128"}, Direct: []string{"process:app.exe"}}},
 	}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, prof, dnsconfig.Config{Servers: []string{server}}, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, prof, dnsconfig.Config{Servers: []string{server}}, socksRelay(t))
 	port, err := loopbackport.Pick()
 	if err != nil {
 		t.Fatal(err)
@@ -649,7 +649,7 @@ func TestMihomoBridge_ProcessDirectTCPFlowToAMappedAddressDialsTheCheckedAddress
 		ip := answers[int(lookups.Add(1)-1)%len(answers)]
 		return []D.RR{&D.A{Hdr: D.RR_Header{Name: name + ".", Rrtype: D.TypeA, Class: D.ClassINET, Ttl: 0}, A: ip.To4()}}, 0
 	})
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dnsconfig.Config{Servers: []string{server}}, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dnsconfig.Config{Servers: []string{server}}, socksRelay(t))
 	port := echoAt(t, "127.0.0.6", 0)
 	blocked := connectionsAt(t, "127.0.0.5", port)
 	fake := fakeIPFor(t, "mapped.test")
@@ -668,7 +668,7 @@ func TestMihomoBridge_ProcessDirectTCPFlowToAMappedAddressDialsTheCheckedAddress
 func TestMihomoBridge_ProcessDirectTCPFlowTriesTheNextCheckedAddress(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	dns := dnsconfig.Config{Servers: []string{answeringResolver(t, net.IPv4(127, 0, 0, 1), nil, map[string][]net.IP{"second.test": {net.IPv4(127, 0, 0, 7), net.IPv4(127, 0, 0, 6)}})}}
-	_, _, direct := startMihomoBridgeThrough(t, &CoreController{}, blockedAddressProfile, dns, socksRelay(t))
+	_, _, direct := startMihomoBridgeThrough(t, &engineSession{}, blockedAddressProfile, dns, socksRelay(t))
 	port := echoAt(t, "127.0.0.6", 0)
 	if !directFlowReachesName(t, direct, "second.test", port) {
 		t.Error("the flow did not reach the second address when the first refused it")

@@ -47,13 +47,13 @@ func startTunnelSession(t *testing.T, engine string) (x *CoreController, links [
 			t.Cleanup(func() { _ = stand.Close() })
 			platform.fd = int(stand.Fd())
 		}
-		err = x.xrayStart(links[0], platform, "", 0, options, x.sessionGen.Load())
+		err = startOnly(x, "xray", links, platform, options, x.sessionGen.Load())
 	case "mihomo":
 		skipWhereMihomoRaces(t)
 		x = newMihomoSessionController(t)
 		t.Cleanup(func() { applyGeoAssetsDir("") })
 		options.geoAssetsDir = mihomoSessionHome(t)
-		err = x.mihomoStart(links, &tunCopy{fd: -1}, options, x.sessionGen.Load())
+		err = startOnly(x, "mihomo", links, &tunCopy{fd: -1}, options, x.sessionGen.Load())
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -161,10 +161,7 @@ func TestMihomoTunnel_DialsBesideItWhileItStands(t *testing.T) {
 		t.Error("a change of the default interface left the resolver's connections")
 	}
 
-	x.coreMutex.Lock()
-	x.endSessionLoops()
-	x.mihomoStopLocked()
-	x.coreMutex.Unlock()
+	x.closeCurrent()
 	if x.tunnel != nil || dialer.DefaultInterfaceFinder.Load() != nil {
 		t.Error("the ended session keeps the tunnel or the way round it")
 	}
@@ -189,11 +186,11 @@ func TestMihomoStart_SaysWhyTheTunnelDidNotOpen(t *testing.T) {
 	replaceTunDevice(t, func(tun.Options) (tun.Tun, error) { return nil, noDevice })
 	x := newMihomoSessionController(t)
 	t.Cleanup(func() { applyGeoAssetsDir("") })
-	err := x.mihomoStart([]string{mihomoSessionTestLink}, &tunCopy{fd: -1}, engineOpts{geoAssetsDir: mihomoSessionHome(t)}, x.sessionGen.Load())
+	err := startOnly(x, "mihomo", []string{mihomoSessionTestLink}, &tunCopy{fd: -1}, engineOpts{geoAssetsDir: mihomoSessionHome(t)}, x.sessionGen.Load())
 	if !errors.Is(err, noDevice) {
 		t.Fatalf("start = %v, want the device's own error", err)
 	}
-	if x.tunnel != nil || x.mihomoSession.running.Load() || dialer.DefaultInterfaceFinder.Load() != nil {
+	if x.tunnel != nil || x.runs("mihomo") || dialer.DefaultInterfaceFinder.Load() != nil {
 		t.Error("the failed start left a tunnel or a session")
 	}
 	requireAdapterFree(t)

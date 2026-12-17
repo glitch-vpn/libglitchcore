@@ -96,59 +96,38 @@ const (
 // Arms only - fetches are kicked by triggerIPResolve on link-up. An engine arms
 // before it starts liveness: a link-up that comes first finds nothing armed and
 // is dropped, and the session never gets an IPEvent.
-func (x *CoreController) configureIPResolve(cfg ipResolveConfig) {
-	setSingTunAdmission(x.admitTCPFlow)
-	x.ipFetchMu.Lock()
-	x.ipGen.Add(1)
-	x.ipStateJSON.Store("")
-	if x.ipResolveCancel != nil {
-		x.ipResolveCancel()
+func (s *engineSession) configureIPResolve(cfg ipResolveConfig) {
+	s.ipFetchMu.Lock()
+	s.ipGen.Add(1)
+	s.ipStateJSON.Store("")
+	if s.ipResolveCancel != nil {
+		s.ipResolveCancel()
 	}
-	cfg.ctx, x.ipResolveCancel = context.WithCancel(context.Background())
-	x.ipResolve.Store(cfg)
-	x.settleExitIPv6Locked(cfg)
-	x.ipFetchMu.Unlock()
+	cfg.ctx, s.ipResolveCancel = context.WithCancel(context.Background())
+	s.ipResolve.Store(cfg)
+	s.settleExitIPv6Locked(cfg)
+	s.ipFetchMu.Unlock()
 }
 
-func (x *CoreController) stopIPResolve() {
-	setSingTunAdmission(nil)
-	x.ipFetchMu.Lock()
-	x.ipGen.Add(1)
-	if x.ipResolveCancel != nil {
-		x.ipResolveCancel()
-		x.ipResolveCancel = nil
+// stopIPResolve returns once every fetch has ended.
+func (s *engineSession) stopIPResolve() {
+	s.ipFetchMu.Lock()
+	s.ipGen.Add(1)
+	if s.ipResolveCancel != nil {
+		s.ipResolveCancel()
+		s.ipResolveCancel = nil
 	}
-	// The cancelled round is waited out below, outside this lock, which its
-	// goroutine takes to leave. The loop bump lets the next session's round
-	// start on its own goroutine instead of queueing behind this one.
-	x.ipFetchLoop++
-	x.ipFetchBusy, x.ipFetchAgain = false, false
-	x.ipResolve.Store(ipResolveConfig{})
-	x.ipStateJSON.Store("")
-	x.exitPerConnection.Store(false)
-	x.storeExitIPv6Locked(exitIPv6Unknown)
-	wg := x.ipFetchWG
-	prev := x.ipFetchStopped
-	var stopped chan struct{}
-	if wg != nil {
-		x.ipFetchWG = nil
-		stopped = make(chan struct{})
-		x.ipFetchStopped = stopped
-	}
-	x.ipFetchMu.Unlock()
-	// prev is closed once the previous stop has seen its goroutines exit, so
-	// this stop waits for those too.
-	if prev != nil {
-		<-prev
-	}
-	if wg != nil {
-		wg.Wait()
-		close(stopped)
-	}
+	s.ipResolve.Store(ipResolveConfig{})
+	s.ipStateJSON.Store("")
+	s.exitPerConnection.Store(false)
+	s.storeExitIPv6Locked(exitIPv6Unknown)
+	s.ipFetchMu.Unlock()
+	// Outside the lock, which a fetch takes to leave.
+	s.ipFetchWG.Wait()
 }
 
-func (x *CoreController) currentIPv6Verdict() string {
-	if x.exitIPv6.Load() == exitIPv6Absent {
+func (s *engineSession) currentIPv6Verdict() string {
+	if s.exitIPv6.Load() == exitIPv6Absent {
 		return ipv6VerdictAbsent
 	}
 	return ipv6VerdictUnknown
@@ -156,12 +135,12 @@ func (x *CoreController) currentIPv6Verdict() string {
 
 // withCurrentIPv6Verdict is a stored event with its verdict read now: the exit
 // may have changed since the event was built, and its new judgement is not in.
-func (x *CoreController) withCurrentIPv6Verdict(stored string) string {
+func (s *engineSession) withCurrentIPv6Verdict(stored string) string {
 	var st externalIPState
 	if json.Unmarshal([]byte(stored), &st) != nil {
 		return stored
 	}
-	st.IPv6Verdict = x.currentIPv6Verdict()
+	st.IPv6Verdict = s.currentIPv6Verdict()
 	b, err := json.Marshal(st)
 	if err != nil {
 		return stored
@@ -171,89 +150,63 @@ func (x *CoreController) withCurrentIPv6Verdict(stored string) string {
 
 // The generation is re-checked under the lock that stops bump it with, so a
 // fetch that finished after a stop cannot store or emit a stale address.
-func (x *CoreController) setExternalIPState(gen int64, st externalIPState) {
-	x.ipFetchMu.Lock()
-	stale := x.ipGen.Load() != gen
-	st.IPv6Verdict = x.currentIPv6Verdict()
+func (s *engineSession) setExternalIPState(gen int64, st externalIPState) {
+	s.ipFetchMu.Lock()
+	stale := s.ipGen.Load() != gen
+	st.IPv6Verdict = s.currentIPv6Verdict()
 	b, err := json.Marshal(st)
 	if err != nil {
-		x.ipFetchMu.Unlock()
+		s.ipFetchMu.Unlock()
 		return
 	}
 	msg := string(b)
-	prev, _ := x.ipStateJSON.Load().(string)
+	prev, _ := s.ipStateJSON.Load().(string)
 	if !stale && prev != msg {
-		x.ipStateJSON.Store(msg)
+		s.ipStateJSON.Store(msg)
 	}
-	x.ipFetchMu.Unlock()
+	s.ipFetchMu.Unlock()
 	if stale || prev == msg {
 		return
 	}
-	x.emitStatus(IPEvent, msg)
+	s.emit(IPEvent, msg)
 }
 
 // A trigger during an in-flight fetch queues exactly one follow-up.
-// Each round reads the config and the generation under ipFetchMu together
-// with the loop check, so a stop that already landed is not fetched.
-func (x *CoreController) triggerIPResolve(reason string) {
-	x.ipFetchMu.Lock()
-	cfg, _ := x.ipResolve.Load().(ipResolveConfig)
-	if !cfg.enabled {
-		x.ipFetchMu.Unlock()
+// Each round reads the config and the generation under ipFetchMu, so a stop
+// that already landed is not fetched.
+func (s *engineSession) triggerIPResolve(reason string) {
+	s.ipFetchMu.Lock()
+	defer s.ipFetchMu.Unlock()
+	if cfg, _ := s.ipResolve.Load().(ipResolveConfig); !cfg.enabled {
 		return
 	}
-	if x.ipFetchBusy {
-		x.ipFetchAgain = true
-		x.ipFetchMu.Unlock()
+	if s.ipFetchBusy {
+		s.ipFetchAgain = true
 		return
 	}
-	x.ipFetchBusy = true
-	x.ipFetchLoop++
-	loop := x.ipFetchLoop
-	if x.ipFetchWG == nil {
-		x.ipFetchWG = &sync.WaitGroup{}
-	}
-	wg := x.ipFetchWG
-	wg.Add(1)
-	x.ipFetchMu.Unlock()
+	s.ipFetchBusy = true
+	s.ipFetchWG.Add(1)
 	log.Printf("[ipresolve] external IP fetch scheduled (%s)", reason)
-
 	go func() {
-		defer wg.Done()
-		for {
-			x.ipFetchMu.Lock()
-			cfg, _ := x.ipResolve.Load().(ipResolveConfig)
-			gen := x.ipGen.Load()
-			switch {
-			case x.ipFetchLoop != loop:
-				x.ipFetchMu.Unlock()
-				return
-			case !cfg.enabled && !x.ipFetchAgain:
-				x.ipFetchBusy = false
-				x.ipFetchMu.Unlock()
-				return
-			case !cfg.enabled:
-				x.ipFetchAgain = false
-				x.ipFetchMu.Unlock()
-				continue
-			}
-			x.ipFetchMu.Unlock()
-			x.echoRoundStarting(gen)
-			x.setExternalIPState(gen, fetchExternalIPs(cfg, x.knownIPv6State(), func(outcome echoV6Outcome) { x.echoFinishedV6(gen, outcome) }))
-			x.ipFetchMu.Lock()
-			if x.ipFetchLoop != loop {
-				x.ipFetchMu.Unlock()
-				return
-			}
-			if !x.ipFetchAgain {
-				x.ipFetchBusy = false
-				x.ipFetchMu.Unlock()
-				return
-			}
-			x.ipFetchAgain = false
-			x.ipFetchMu.Unlock()
+		defer s.ipFetchWG.Done()
+		for cfg, gen, more := s.nextIPFetch(true); more; cfg, gen, more = s.nextIPFetch(false) {
+			s.echoRoundStarting(gen)
+			s.setExternalIPState(gen, fetchExternalIPs(cfg, s.knownIPv6State(), func(outcome echoV6Outcome) { s.echoFinishedV6(gen, outcome) }))
 		}
 	}()
+}
+
+// nextIPFetch is what the next round of the running fetch goes by: the round
+// the goroutine was started for, or one asked for meanwhile. more false ends
+// the goroutine.
+func (s *engineSession) nextIPFetch(first bool) (cfg ipResolveConfig, gen int64, more bool) {
+	s.ipFetchMu.Lock()
+	defer s.ipFetchMu.Unlock()
+	cfg, _ = s.ipResolve.Load().(ipResolveConfig)
+	more = cfg.enabled && (first || s.ipFetchAgain)
+	s.ipFetchAgain = false
+	s.ipFetchBusy = more
+	return cfg, s.ipGen.Load(), more
 }
 
 // answeredV6, when set, is the IPv6 outcome this session already has for its

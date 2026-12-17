@@ -28,7 +28,7 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 		return open(options)
 	})
 	var x CoreController
-	mark, tun, done, err := x.beginStart(&x.mihomoSession, pair[0])
+	mark, tun, done, err := x.beginStart("mihomo", pair[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,8 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 		probeURL:     "http://127.0.0.1:1/",
 	}
 	defer applyGeoAssetsDir("")
-	defer func() { x.endSessionLoops(); x.mihomoStopLocked() }()
-	err = x.mihomoStart(links, tun, opts, mark)
+	defer x.closeCurrent()
+	err = startOnly(&x, "mihomo", links, tun, opts, mark)
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,8 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 	if !ok {
 		t.Fatal("session did not allocate a fake IP")
 	}
-	selection, _ := x.serverSelJSON.Load().(string)
+	session := x.current.Load()
+	selection, _ := session.serverSelJSON.Load().(string)
 	target := mihomoconfig.Target(links)
 	old, _ := mihomoProxy(target)
 	if old == nil || selection == "" {
@@ -81,7 +82,7 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 	if err := unix.Fstat(platformFd, &current); err != nil || current.Dev != device.Dev || current.Ino != device.Ino {
 		t.Fatalf("reset did not retain the TUN fd: %v", err)
 	}
-	if got, _ := x.serverSelJSON.Load().(string); got != selection || x.sessionGen.Load() != mark || !x.mihomoSession.runsSession(mark) {
+	if got, _ := session.serverSelJSON.Load().(string); got != selection || x.current.Load() != session || session.over.Load() {
 		t.Fatal("reset did not retain the session state")
 	}
 	if mapped, _ := resolver.DefaultHostMapper.FindHostByIP(ip); mapped != host {

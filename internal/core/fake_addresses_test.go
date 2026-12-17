@@ -107,15 +107,11 @@ type fakeSession struct {
 
 func xrayFakeSession(t *testing.T, socksPort int, dns dnsconfig.Config) fakeSession {
 	t.Helper()
-	x := &CoreController{}
-	inst, err := x.newXrayInstance(socksProxiedConfig(t, routing.Profile{}, socksPort, dns), []string{xrayconfig.OutboundTag})
-	if err != nil {
+	run := newTestXrayRun(t, socksProxiedConfig(t, routing.Profile{}, socksPort, dns), []string{xrayconfig.OutboundTag})
+	if err := run.inst.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := inst.Start(); err != nil {
-		t.Fatal(err)
-	}
-	app := xrayAppEntry(t, x, inst)
+	app := xrayAppEntry(t, run.session, run.inst)
 	return fakeSession{
 		fakeFor: func(name string, qtype uint16) netip.Addr {
 			addr, _ := netip.AddrFromSlice(fakeAnswer(t, app, name, qtype))
@@ -136,10 +132,7 @@ func xrayFakeSession(t *testing.T, socksPort int, dns dnsconfig.Config) fakeSess
 			t.Cleanup(func() { _ = pc.Close() })
 			_, _ = pc.WriteTo([]byte("datagram"), net.UDPAddrFromAddrPort(dst))
 		},
-		end: func() {
-			x.endXrayLife()
-			_ = inst.Close()
-		},
+		end: run.close,
 	}
 }
 

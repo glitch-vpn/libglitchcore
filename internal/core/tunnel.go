@@ -82,6 +82,7 @@ func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 		t.releaseAdapter, t.outside = release, outside
 	}
 	x.tunnel = t
+	setSingTunAdmission(x.admitTCPFlow)
 	return nil
 }
 
@@ -93,6 +94,7 @@ func (x *CoreController) closeTunnel() {
 		return
 	}
 	x.tunnel = nil
+	setSingTunAdmission(nil)
 	done := make(chan struct{})
 	x.tunClosed = done
 	go func() {

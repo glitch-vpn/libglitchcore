@@ -60,36 +60,32 @@ func newXrayInstanceForLogTest(t *testing.T) *xrayCore.Instance {
 // An instance registers its own handler and leaves it after it closes; the
 // next session's config build must reach the core's again.
 func TestXrayInstanceClose_LeavesTheCoreLogHandlerRegistered(t *testing.T) {
-	for name, closeInstance := range map[string]func(x *CoreController){
-		"stop":     func(x *CoreController) { x.xrayStopLocked() },
-		"rollback": func(x *CoreController) { x.xrayRollback() },
-	} {
-		t.Run(name, func(t *testing.T) {
-			logs := captureLogs(t, -1)
-			x := &CoreController{}
-			x.xrayCoreInstance = newXrayInstanceForLogTest(t)
-			x.xraySession.running.Store(true)
-			x.coreMutex.Lock()
-			closeInstance(x)
-			x.coreMutex.Unlock()
+	logs := captureLogs(t, -1)
+	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := res.Config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTestXrayRun(t, built, res.OutboundTags).close()
 
-			record := func() {
-				xrayCommonLog.Record(&xrayCommonLog.GeneralMessage{Severity: xrayCommonLog.Severity_Warning, Content: "dial 203.0.113.77:443"})
-			}
-			record()
-			if n := len(logs()); n != 0 {
-				t.Fatalf("logging off delivered %d lines", n)
-			}
-			atomic.StoreInt32(&statusVerbosity, 2)
-			record()
-			got := logs()
-			if len(got) != 1 {
-				t.Fatalf("after the close: %d lines, want 1", len(got))
-			}
-			if strings.Contains(got[0].Message, "113.77") {
-				t.Fatalf("line keeps the whole address: %q", got[0].Message)
-			}
-		})
+	record := func() {
+		xrayCommonLog.Record(&xrayCommonLog.GeneralMessage{Severity: xrayCommonLog.Severity_Warning, Content: "dial 203.0.113.77:443"})
+	}
+	record()
+	if n := len(logs()); n != 0 {
+		t.Fatalf("logging off delivered %d lines", n)
+	}
+	atomic.StoreInt32(&statusVerbosity, 2)
+	record()
+	got := logs()
+	if len(got) != 1 {
+		t.Fatalf("after the close: %d lines, want 1", len(got))
+	}
+	if strings.Contains(got[0].Message, "113.77") {
+		t.Fatalf("line keeps the whole address: %q", got[0].Message)
 	}
 }
 

@@ -36,14 +36,6 @@ func (xrayEngine) Stop(x *CoreController) int32 { return x.HandleXrayStop() }
 
 func (xrayEngine) IsRunning(x *CoreController) int32 { return x.HandleXrayIsRunning() }
 
-func (xrayEngine) Traffic(x *CoreController) (uint64, uint64, bool) {
-	if !x.xraySession.running.Load() {
-		return 0, 0, false
-	}
-	rx, tx := x.getXrayTraffic()
-	return rx, tx, true
-}
-
 // startXrayProxy runs the start that binds xray's proxy listener at address,
 // where a platform can make the bind exclusive.
 var startXrayProxy = func(_ string, start func() error) error { return start() }
@@ -61,61 +53,22 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 	if x == nil {
 		return glitchCoreResultError
 	}
-	if x.mihomoSession.running.Load() {
-		x.emitStatus(EngineConflictOtherCore, "[Xray] Start rejected: another engine is running")
-		return glitchCoreResultError
-	}
-	if x.xraySession.runsSession(x.sessionGen.Load()) {
-		o, err := optsFromRequest(req, "xray")
-		if err != nil {
-			x.emitEngineError("Xray", "invalid opts", err)
-			return glitchCoreResultError
-		}
-		if o.proxyPort <= 0 {
-			if err := noteTrafficBlockTunnel(); err != nil {
-				x.emitEngineError("Xray", "traffic block", err)
-				return glitchCoreResultError
-			}
-		}
-		return x.replyAlreadyRunning("Xray")
-	}
-
-	// After the guards: a malformed request must not tear down the live
-	// session they protect (EngineError clears client session state).
-	o, err := optsFromRequest(req, "xray")
-	if err != nil {
-		x.emitEngineError("Xray", "invalid opts", err)
-		return glitchCoreResultError
-	}
-	mark, tun, done, err := x.beginStart(&x.xraySession, req.TunFD)
-	if err != nil {
-		x.emitStatus(EngineError, startFailureText("Xray", err))
-		return glitchCoreResultError
-	}
-	x.emitStatus(EngineConnecting, "[Xray] Connecting")
-	go func() {
-		defer done()
-		x.finishStart("Xray", mark, x.xrayStart(req.Config, tun, req.DNS, req.LogLevel, o, mark))
-	}()
-
-	return glitchCoreResultSuccess
+	links := func(config string) ([]string, error) { return splitLinks(config), nil }
+	return x.startSession("xray", req, links, x.launchXray)
 }
 
 func (x *CoreController) HandleXrayStop() int32 {
 	if x == nil {
 		return glitchCoreResultError
 	}
-	return x.stopEngineSession(&x.xraySession, "Xray", x.xrayStop)
+	return x.stopSession("xray")
 }
 
 func (x *CoreController) HandleXrayIsRunning() int32 {
-	if x == nil {
+	if x == nil || !x.engaged("xray") {
 		return glitchCoreResultError
 	}
-	if x.xraySession.engaged() {
-		return glitchCoreResultSuccess
-	}
-	return glitchCoreResultError
+	return glitchCoreResultSuccess
 }
 
 // xrayGeoFolder is the geo folder the process-wide matcher caches of xray were
@@ -135,68 +88,105 @@ func dropXrayGeoMatchersOnFolderChange() {
 	xrayGeoFolder = folder
 }
 
-func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) (err error) {
-	engineStartGate("xray", mark)
-	x.coreMutex.Lock()
-	defer x.coreMutex.Unlock()
+// xrayRun is xray as one session runs it.
+type xrayRun struct {
+	session *engineSession
+	inst    *xrayCore.Instance
+	// The instance's own context: xray ends every connection it accepted or
+	// was handed when it is cancelled, which closing the instance does not do.
+	life    context.Context
+	endLife context.CancelFunc
+	managed *xrayManagedSession
+	sockets *xraydialer.InstanceSockets
+	// The outbounds whose traffic the session shows, and their counters, which
+	// are atomics.
+	stats xrayStats.Manager
+	tags  []string
+	// The user's flows as the dispatcher counts them, for the liveness loop.
+	users *xrayUserTraffic
+	xrayFeed
+}
 
-	if already, err := x.prepareStartLocked(&x.xraySession, mark, x.xrayStopLocked); err != nil || already {
+// launchXray is xray's start: the instance first, then the tunnel that feeds
+// it. The caller holds coreMutex.
+func (x *CoreController) launchXray(s *engineSession, tun *tunCopy) error {
+	res, err := s.buildXray()
+	if err != nil {
 		return err
 	}
-	if x.mihomoSession.running.Load() {
-		x.emitStatus(EngineConflictOtherCore, "[Xray] Start rejected: another engine is running")
-		return errEngineConflict
+	run, err := s.startXray(res)
+	if err != nil {
+		return err
 	}
-	x.beginProxySession(o)
-	defer func() { x.reportFailedStart("Xray", mark, err) }()
+	if s.opts.proxyPort <= 0 {
+		log.Println("[Xray] Starting the TUN layer")
+		err := x.openXrayTunLayer(tun, run)
+		if err == nil {
+			if err = noteTrafficBlockTunnel(); err != nil {
+				err = fmt.Errorf("traffic block: %w", err)
+			}
+		}
+		if err != nil {
+			x.closeTunnelLayer()
+			run.close()
+			return fmt.Errorf("[Xray] %w", err)
+		}
+	}
+	log.Println("[Xray] Started successfully, running")
+	s.run = run
+	x.watch(s, func() { s.initXrayServerState(res, run.stats) }, run.exitEcho(), run.liveness())
+	return nil
+}
+
+// buildXray is xray's config for the session's links.
+func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 	log.Println("[Xray] Initializing core")
 
 	// Before cfg.Build(): xray resolves geoip.dat/geosite.dat lazily from the
 	// env during the build.
-	applyGeoAssetsDir(o.geoAssetsDir)
+	applyGeoAssetsDir(s.opts.geoAssetsDir)
 	dropXrayGeoMatchersOnFolderChange()
 
 	log.Printf("[Xray] Parsing link(s)")
-	links := splitLinks(rawconfig)
-	routing := o.routing
+	routing := &s.opts.routing
 	routing.DirectIPv4First = runtime.GOOS == "windows"
 	ds, ok := xrayconfig.NormalizeDomainStrategy(routing.DomainStrategy)
 	if !ok {
-		return fmt.Errorf("[Xray] invalid domainStrategy %q (want asis|ipifnonmatch|ipondemand)", routing.DomainStrategy)
+		return nil, fmt.Errorf("[Xray] invalid domainStrategy %q (want asis|ipifnonmatch|ipondemand)", routing.DomainStrategy)
 	}
 	routing.DomainStrategy = ds
-	balancer := xrayconfig.BalancerOptions{Strategy: o.strategy, ProbeURL: o.probeURL}
+	balancer := xrayconfig.BalancerOptions{Strategy: s.opts.strategy, ProbeURL: s.opts.probeURL}
 	var res *xrayconfig.BuildResult
+	var err error
 	switch {
-	case o.managedServerDNS:
-		res, err = xrayconfig.BuildConfigWithManagedServerDials(links, balancer, routing, xrayconfig.InstanceLogLevel)
+	case s.opts.managedServerDNS:
+		res, err = xrayconfig.BuildConfigWithManagedServerDials(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
 	case trafficBlockUsesPhysicalDNS():
-		res, err = xrayconfig.BuildConfigWithServerIPv4Lookup(links, balancer, routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
+		res, err = xrayconfig.BuildConfigWithServerIPv4Lookup(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
 	case replaceHoldActive() || tunnelStands():
-		res, err = xrayconfig.BuildConfigPreResolvedBy(links, balancer, routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
+		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
 	default:
-		res, err = xrayconfig.BuildConfig(links, balancer, routing, xrayconfig.InstanceLogLevel)
+		res, err = xrayconfig.BuildConfig(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
 	}
 	if err != nil {
-		return fmt.Errorf("[Xray] Link parse error: %w", err)
+		return nil, fmt.Errorf("[Xray] Link parse error: %w", err)
 	}
-	o.routing = routing
-	return x.startXrayConfig(res, res.PoolLinks, tun, dnsServer, logLevel, o, mark)
+	return res, nil
 }
 
-// startXrayConfig takes a built profile while coreMutex is held.
-func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) error {
-	routing := o.routing
-
+// startXray brings up an instance of the built profile, with its proxy
+// listener when the session is one of proxy mode. After an error nothing of it
+// is left.
+func (s *engineSession) startXray(res *xrayconfig.BuildResult) (_ *xrayRun, err error) {
+	o := s.opts
 	var managed *xrayManagedSession
 	if o.managedServerDNS {
-		var err error
 		managed, err = bindXrayManagedSession(res, appTraffic.route)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer func() {
-			if managed != nil {
+			if err != nil {
 				managed.release()
 			}
 		}()
@@ -204,7 +194,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	cfg := *res.Config
 
 	if len(cfg.OutboundConfigs) == 0 {
-		return fmt.Errorf("[Xray] No outbound built from link")
+		return nil, fmt.Errorf("[Xray] No outbound built from link")
 	}
 
 	if res.RouteIsBalancer {
@@ -225,12 +215,12 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	if o.proxyPort <= 0 && adapterAsksTheTunnel() {
 		o.dns.Servers = o.dns.NormalizedServers("")
 		if len(o.dns.Servers) == 0 {
-			o.dns.Servers = resolversOf(dnsServer)
+			o.dns.Servers = resolversOf(o.dnsServer)
 		}
 	}
-	xrayconfig.ApplyDNS(&cfg, o.dns, routing)
+	xrayconfig.ApplyDNS(&cfg, o.dns, o.routing)
 	if err := xrayconfig.ApplyMux(&cfg, res.OutboundTags, res.VisionTags, o.muxConcurrency, o.xudpConcurrency); err != nil {
-		return fmt.Errorf("[Xray] mux settings: %w", err)
+		return nil, fmt.Errorf("[Xray] mux settings: %w", err)
 	}
 	cfg.Stats = &xrayConf.StatsConfig{}
 	cfg.Policy = &xrayConf.PolicyConfig{
@@ -244,137 +234,82 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 
 	// Proxy mode: loopback SOCKS, no tun2socks/TUN - lets the caller verify a
 	// config (curl/browser) without admin rights.
+	endpoint := ""
 	if o.proxyPort > 0 {
-		endpoint, perr := xrayconfig.ApplyProxyInbound(&cfg, o.proxyPort, o.proxyUser, o.proxyPass)
-		if perr != nil {
-			return fmt.Errorf("[Xray] proxy inbound: %w", perr)
+		if endpoint, err = xrayconfig.ApplyProxyInbound(&cfg, o.proxyPort, o.proxyUser, o.proxyPass); err != nil {
+			return nil, fmt.Errorf("[Xray] proxy inbound: %w", err)
 		}
-		xrayconfig.ApplySniffing(&cfg, o.sniffing, routing.LocalNetworks)
-		builtCfg, berr := xrayconfig.BuildCoreConfig(&cfg, res.OutboundTags, o.fingerprint)
-		if berr != nil {
-			return fmt.Errorf("[Xray] Config build failed: %w", berr)
-		}
-		var err error
-		if x.xrayCoreInstance, err = x.newXraySession(builtCfg, res); err != nil {
-			return fmt.Errorf("[Xray] Core init failed: %w", err)
-		}
-		if err := x.attachXrayManagedSession(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
-			x.xrayRollback()
-			return fmt.Errorf("[Xray] managed outbound: %w", err)
-		}
-		managed = nil
-		stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
-		x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
-		x.xraySession.up(mark)
-		if err = startXrayProxy(endpoint, x.xrayCoreInstance.Start); err != nil {
-			x.xrayRollback()
-			if loopbackport.AddressInUse(err) {
-				return &portInUseError{address: endpoint}
-			}
-			return fmt.Errorf("[Xray] Startup failed: %w", err)
-		}
-		if !waitSocksReady(endpoint) {
-			x.xrayRollback()
-			return fmt.Errorf("[Xray] proxy SOCKS not ready at %s", endpoint)
-		}
-		_ = stats.Start()
-		x.initXrayServerState(res, links, o, stats)
-		x.configureIPResolve(ipResolveConfig{
-			enabled:             o.resolveIP,
-			urlV4:               o.ipEchoV4,
-			urlV6:               o.ipEchoV6,
-			skipV6:              o.dns.DisableIPv6,
-			dial:                x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark),
-			localNetworksDirect: o.routing.LocalNetworks,
-		})
-		x.startLiveness(livenessParams{
-			engine:  "xray",
-			timings: o.liveness,
-			traffic: x.xrayLivenessTraffic,
-			probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
-			reset:   x.xraySockets.Reset,
-		})
-		log.Printf("[Xray] Proxy mode: SOCKS5 at %s (no TUN)", endpoint)
-		return nil
+		xrayconfig.ApplySniffing(&cfg, o.sniffing, o.routing.LocalNetworks)
 	}
 
-	builtCfg, err := xrayconfig.BuildCoreConfig(&cfg, res.OutboundTags, o.fingerprint)
+	built, err := xrayconfig.BuildCoreConfig(&cfg, res.OutboundTags, o.fingerprint)
 	if err != nil {
-		return fmt.Errorf("[Xray] Config build failed: %w", err)
+		return nil, fmt.Errorf("[Xray] Config build failed: %w", err)
 	}
-	x.xrayCoreInstance, err = x.newXraySession(builtCfg, res)
+	sockets, err := xraydialer.BindSessionSockets(built, res, xrayServerRoute, xrayDirectRoute)
 	if err != nil {
-		return fmt.Errorf("[Xray] Core init failed: %w", err)
+		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	if err := x.attachXrayManagedSession(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
-		x.xrayRollback()
-		return fmt.Errorf("[Xray] managed outbound: %w", err)
+	run, err := newXrayRun(s, built, sockets, res.OutboundTags)
+	if err != nil {
+		sockets.Close()
+		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	managed = nil
-	stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
-	x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
+	run.tags = res.TrafficTags
+	defer func() {
+		if err != nil {
+			run.close()
+		}
+	}()
+	if err := run.attachManaged(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
+		return nil, fmt.Errorf("[Xray] managed outbound: %w", err)
+	}
 
 	log.Println("[Xray] Starting core")
-	x.xraySession.up(mark)
-	if err := x.xrayCoreInstance.Start(); err != nil {
-		x.xrayRollback()
-		return fmt.Errorf("[Xray] Startup failed: %w", err)
-	}
-	log.Println("[Xray] Core initialized")
-
-	sniffing, err := xrayconfig.AppSniffing(o.sniffing, routing.LocalNetworks)
-	if err != nil {
-		x.xrayRollback()
-		return fmt.Errorf("[Xray] sniffing: %w", err)
-	}
-	log.Println("[Xray] Starting the TUN layer")
-	if err := x.startXrayTunLayer(tun, xrayTunParams{
-		instance:  x.xrayCoreInstance,
-		sniffing:  sniffing,
-		routing:   routing,
-		mark:      mark,
-		dnsServer: dnsServer,
-		logLevel:  logLevel,
-	}); err != nil {
-		x.stopXrayTunLayer()
-		x.xrayRollback()
-		return fmt.Errorf("[Xray] %w", err)
-	}
-	if o.proxyPort <= 0 {
-		if err := noteTrafficBlockTunnel(); err != nil {
-			x.stopXrayTunLayer()
-			x.xrayRollback()
-			return fmt.Errorf("[Xray] traffic block: %w", err)
+	if endpoint == "" {
+		if err := run.inst.Start(); err != nil {
+			return nil, fmt.Errorf("[Xray] Startup failed: %w", err)
 		}
+	} else if err := startXrayProxy(endpoint, run.inst.Start); err != nil {
+		if loopbackport.AddressInUse(err) {
+			return nil, &portInUseError{address: endpoint}
+		}
+		return nil, fmt.Errorf("[Xray] Startup failed: %w", err)
+	} else if !waitSocksReady(endpoint) {
+		return nil, fmt.Errorf("[Xray] proxy SOCKS not ready at %s", endpoint)
+	} else {
+		log.Printf("[Xray] Proxy mode: SOCKS5 at %s (no TUN)", endpoint)
 	}
-
-	if err := stats.Start(); err != nil {
+	if err := run.stats.Start(); err != nil {
 		logfmt.Errorf("[Xray] Stats manager start error: %v", err)
 	}
+	return run, nil
+}
 
-	log.Println("[Xray] Started successfully, running")
-
-	x.initXrayServerState(res, links, o, stats)
-	x.configureIPResolve(ipResolveConfig{
+// exitEcho asks through the proxy, ahead of the routing tiers.
+func (r *xrayRun) exitEcho() ipResolveConfig {
+	o := r.session.opts
+	return ipResolveConfig{
 		enabled:             o.resolveIP,
 		urlV4:               o.ipEchoV4,
 		urlV6:               o.ipEchoV6,
 		skipV6:              o.dns.DisableIPv6,
-		dial:                x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark),
+		dial:                r.dial(xrayconfig.ExitEchoTag),
 		localNetworksDirect: o.routing.LocalNetworks,
-	})
-	// Probe inside xray, pinned to the proxy like the exit echo: a tier that
-	// rejects the probe host must not read as link-down. Dialing in-process
-	// also works on Android, where our own sockets bypass the VPN.
-	x.startLiveness(livenessParams{
-		engine:  "xray",
-		timings: o.liveness,
-		traffic: x.xrayLivenessTraffic,
-		probe:   tunnelProber(x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark), o.probeURL),
-		reset:   x.xraySockets.Reset,
-	})
+	}
+}
 
-	return nil
+// liveness probes inside xray, pinned to the proxy like the exit echo: a tier
+// that rejects the probe host must not read as link-down. Dialing in-process
+// also works on Android, where our own sockets bypass the VPN.
+func (r *xrayRun) liveness() livenessParams {
+	return livenessParams{
+		engine:  "xray",
+		timings: r.session.opts.liveness,
+		traffic: counted(r.users.read),
+		probe:   tunnelProber(r.dial(xrayconfig.ExitEchoTag), r.session.opts.probeURL),
+		reset:   r.sockets.Reset,
+	}
 }
 
 // waitSocksReady waits for the proxy-mode inbound to accept, for
@@ -393,53 +328,28 @@ func waitSocksReady(endpoint string) bool {
 	return false
 }
 
-func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*xrayCore.Instance, error) {
-	sockets, err := xraydialer.BindSessionSockets(cfg, res, xrayServerRoute, xrayDirectRoute)
-	if err != nil {
-		return nil, err
-	}
-	inst, err := x.newXrayInstance(cfg, res.OutboundTags)
-	if err != nil {
-		sockets.Close()
-		return nil, err
-	}
-	x.xraySockets = sockets
-	return inst, nil
-}
-
-// newXrayInstance builds the session's instance. The user's flows are counted at
+// newXrayRun builds the session's instance. The user's flows are counted at
 // its dispatcher against exitTags, the main exit's outbounds, for the liveness
 // loop.
-func (x *CoreController) newXrayInstance(cfg *xrayCore.Config, exitTags []string) (*xrayCore.Instance, error) {
-	counter := newXrayUserTraffic(exitTags)
+func newXrayRun(s *engineSession, cfg *xrayCore.Config, sockets *xraydialer.InstanceSockets, exitTags []string) (*xrayRun, error) {
+	run := &xrayRun{session: s, sockets: sockets, users: newXrayUserTraffic(exitTags)}
 	if !countUserTraffic(cfg) {
 		return nil, errors.New("config has no dispatcher to count the user's traffic at")
 	}
 	keepFakeAddresses(cfg)
-	life, cancel := context.WithCancel(context.WithValue(context.Background(), xrayUserTrafficKey{}, counter))
-	inst, err := xraydialer.NewSession(life, cfg)
+	run.life, run.endLife = context.WithCancel(context.WithValue(context.Background(), xrayUserTrafficKey{}, run.users))
+	inst, err := xraydialer.NewSession(run.life, cfg)
 	if err != nil {
-		cancel()
+		run.endLife()
 		return nil, err
 	}
-	counter.inst.Store(inst)
-	x.xrayUserTraffic.Store(counter)
-	x.xrayLife, x.xrayLifeCancel = life, cancel
+	run.inst = inst
+	run.users.inst.Store(inst)
+	run.stats, _ = inst.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 	// The instance registered its own log app as xray's handler, which holds
 	// the config's level for good; the core's follows the verbosity live.
 	registerCoreLogHandler()
-	return inst, nil
-}
-
-func (x *CoreController) endXrayLife() {
-	if x.xrayLifeCancel != nil {
-		x.xrayLifeCancel()
-		x.xrayLife, x.xrayLifeCancel = nil, nil
-	}
-	if x.xraySockets != nil {
-		x.xraySockets.Close()
-		x.xraySockets = nil
-	}
+	return run, nil
 }
 
 func xrayMuxTags(tags []string, o engineOpts) []xrayMuxTag {
@@ -453,94 +363,61 @@ func xrayMuxTags(tags []string, o engineOpts) []xrayMuxTag {
 	return mux
 }
 
-func (x *CoreController) attachXrayManagedSession(managed *xrayManagedSession, mux []xrayMuxTag) error {
+func (r *xrayRun) attachManaged(managed *xrayManagedSession, mux []xrayMuxTag) error {
 	if managed == nil {
-		return attachXrayMultiplex(x.xrayCoreInstance, nil, mux)
+		return attachXrayMultiplex(r.inst, nil, mux)
 	}
-	if err := managed.attach(x.xrayCoreInstance, mux...); err != nil {
+	if err := managed.attach(r.inst, mux...); err != nil {
 		return err
 	}
-	x.xrayManaged = managed
+	r.managed = managed
 	return nil
 }
 
-func (x *CoreController) releaseXrayManaged() {
-	if x.xrayManaged != nil {
-		x.xrayManaged.release()
-		x.xrayManaged = nil
-	}
-}
+// xrayCloseWait bounds the wait for an instance that does not close; its close
+// carries on.
+const xrayCloseWait = 5 * time.Second
 
-// xrayRollback undoes a start that got as far as creating the instance.
-func (x *CoreController) xrayRollback() {
-	x.xraySession.running.Store(false)
-	x.xrayTraffic.Store(nil)
-	x.xrayUserTraffic.Store(nil)
-	x.endXrayLife()
-	x.releaseXrayManaged()
-	if x.xrayCoreInstance != nil {
-		xraydialer.EndSession(x.xrayCoreInstance)
-		_ = xraydialer.Close(x.xrayCoreInstance)
-		x.xrayCoreInstance = nil
+func (r *xrayRun) close() {
+	r.closeFlows()
+	r.endLife()
+	r.sockets.Close()
+	if r.managed != nil {
+		r.managed.release()
+	}
+	xraydialer.EndSession(r.inst)
+	done := make(chan struct{})
+	started := time.Now()
+	go func() {
+		if err := xraydialer.Close(r.inst); err != nil {
+			logfmt.Errorf("[Xray] Core shutdown error: %v", err)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+		logTunStep("xray instance closed", started)
+	case <-time.After(xrayCloseWait):
+		logfmt.Warnf("[Xray] Xray core close timed out after %s", xrayCloseWait)
 	}
 	registerCoreLogHandler()
 }
 
-func (x *CoreController) xrayStop(stopGen int64) error {
-	return x.stopEngineInstance("xray", &x.xraySession, stopGen, x.xrayStopLocked)
-}
-
-// xrayStopLocked closes the TUN layer, the connections xray holds and the
-// instance. The caller holds coreMutex.
-func (x *CoreController) xrayStopLocked() {
-	x.stopXrayTunLayer()
-	x.endXrayLife()
-	x.releaseXrayManaged()
-
-	if x.xraySession.running.Load() {
-		stopping := x.xrayCoreInstance
-		xraydialer.EndSession(stopping)
-		done := make(chan struct{})
-		closeStarted := time.Now()
-		go func() {
-			if cerr := xraydialer.Close(stopping); cerr != nil {
-				logfmt.Errorf("[Xray] Core shutdown error: %v", cerr)
-			}
-			close(done)
-		}()
-		select {
-		case <-done:
-			logTunStep("xray instance closed", closeStarted)
-		case <-time.After(5 * time.Second):
-			logfmt.Warnf("[Xray] Xray core close timed out after 5s")
-		}
-		x.xrayCoreInstance = nil
-		x.xraySession.running.Store(false)
-		x.xrayTraffic.Store(nil)
-		x.xrayUserTraffic.Store(nil)
-		registerCoreLogHandler()
-	}
-
-	log.Println("[Xray] Core stopped")
-}
-
-// xrayTunnelDial dials inside the instance as the inbound tag names:
+// dial dials inside the instance as the inbound tag names:
 // ExitEchoTag takes the proxy ahead of the routing tiers, which is where the
 // liveness probe and the exit echo go; AppTrafficTag routes like the user's
-// traffic. Like mihomoTunnelDial it
-// refuses once the session that started at mark has ended.
-func (x *CoreController) xrayTunnelDial(inst *xrayCore.Instance, tag string, mark int64) tunnelDialFunc {
-	life := x.xrayLife
+// traffic. It refuses once the session is over.
+func (r *xrayRun) dial(tag string) tunnelDialFunc {
 	return func(ctx context.Context, _, addr string) (net.Conn, error) {
-		if x.sessionGen.Load() != mark {
+		if r.session.over.Load() {
 			return nil, errSessionEnded
 		}
 		ctx = session.ContextWithInbound(ctx, &session.Inbound{Tag: tag})
 		// xray ends the flow when its context is cancelled: the caller's, or
 		// the instance's with the session.
 		ctx, cancel := context.WithCancel(ctx)
-		endWithInstance := context.AfterFunc(life, cancel)
-		conn, err := xraydialer.DialTCP(ctx, inst, "", addr)
+		endWithInstance := context.AfterFunc(r.life, cancel)
+		conn, err := xraydialer.DialTCP(ctx, r.inst, "", addr)
 		if err != nil {
 			endWithInstance()
 			cancel()
@@ -570,23 +447,8 @@ func (*xrayDialConn) TcpMaskConn()        {}
 func (c *xrayDialConn) RawConn() net.Conn { return c.Conn }
 func (*xrayDialConn) Splice() bool        { return true }
 
-// xrayLivenessTraffic is what the liveness loop reads: the user's own flows
-// through the main exit, never the core's probes.
-func (x *CoreController) xrayLivenessTraffic() (rx, tx uint64, ok bool) {
-	counter := x.xrayUserTraffic.Load()
-	if counter == nil {
-		return 0, 0, false
-	}
-	rx, tx = counter.read()
-	return rx, tx, true
-}
-
-func (x *CoreController) getXrayTraffic() (uint64, uint64) {
-	src := x.xrayTraffic.Load()
-	if src == nil {
-		return 0, 0
-	}
-	return sumOutboundTraffic(xrayStatsSource{src.stats}, src.tags)
+func (r *xrayRun) traffic() (rx, tx uint64) {
+	return sumOutboundTraffic(xrayStatsSource{r.stats}, r.tags)
 }
 
 func sumOutboundTraffic(src statsSource, tags []string) (rx, tx uint64) {

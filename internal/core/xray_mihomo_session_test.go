@@ -11,8 +11,8 @@ func TestXrayStop_LeavesDisconnectedToALaterMihomoStart(t *testing.T) {
 	x := newMihomoSessionController(t)
 	reqA, _ := xrayProxyStart(t)
 	reqB, _ := mihomoProxyStart(t, mihomoSessionHome(t))
-	laterStartScenario(t, &x.xraySession, "xray", x.HandleXrayStart, x.HandleXrayStop, x.HandleMihomoStart,
-		func() bool { return x.mihomoSession.runsSession(1) }, reqA, reqB)
+	laterStartScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, x.HandleMihomoStart,
+		func() bool { return x.runsUnder("mihomo", 1) }, reqA, reqB)
 }
 
 // An earlier session's xray start still in flight does not hide the mihomo
@@ -22,9 +22,9 @@ func TestReplaySession_PrefersTheEngineThatIsUp(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	x := newMihomoSessionController(t)
 	life := recordLifecycle(t)
-	x.xraySession.startRequested(0)
-	t.Cleanup(func() { x.xraySession.startReturnedAt(0) })
-	x.mihomoSession.up(x.sessionGen.Load())
+	x.starts.begin(engineStart{"xray", 0})
+	t.Cleanup(func() { x.starts.end(engineStart{"xray", 0}) })
+	x.standIn("mihomo", x.sessionGen.Load())
 
 	const replays = 50
 	for range replays {

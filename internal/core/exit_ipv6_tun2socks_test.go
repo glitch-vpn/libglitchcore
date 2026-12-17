@@ -26,9 +26,9 @@ func (neverHandler) HandleUDP(adapter.UDPConn) {}
 // The bridge's TUN stack, which xray and mihomo on Windows run, judges an IPv6
 // SYN by what the exit is known to carry, before any handshake.
 func TestBridgeStackJudgesIPv6FlowsByTheExit(t *testing.T) {
-	checkStackJudgesByExit(t, func(t *testing.T, x *CoreController) synSession {
+	checkStackJudgesByExit(t, func(t *testing.T, session *engineSession) synSession {
 		link := channel.New(8, 1500, "")
-		s, err := core.CreateStack(&core.Config{LinkEndpoint: link, TransportHandler: neverHandler{}, TCPAdmission: bridgeAdmission(x.admitTCPFlow)})
+		s, err := core.CreateStack(&core.Config{LinkEndpoint: link, TransportHandler: neverHandler{}, TCPAdmission: bridgeAdmission(session.x.admitTCPFlow)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,9 +64,9 @@ var engineTCPAdmission core.TCPAdmission
 // session's bridge sets it again, and what it sets is the session's judgement.
 func TestPrepareBridgeEngine_SetsTheSessionsTCPAdmissionEachTime(t *testing.T) {
 	for session := 1; session <= 2; session++ {
-		x := &CoreController{}
-		x.exitIPv6.Store(exitIPv6Absent)
-		prepareBridgeEngine(&engine.Key{}, x.admitTCPFlow)
+		current := newTestSession()
+		current.exitIPv6.Store(exitIPv6Absent)
+		prepareBridgeEngine(&engine.Key{}, current.x.admitTCPFlow)
 		if engineTCPAdmission == nil {
 			t.Fatalf("session %d: no TCP admission set", session)
 		}

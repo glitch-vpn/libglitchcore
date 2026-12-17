@@ -31,10 +31,10 @@ func TestLiveness_ProbesPerHour(t *testing.T) {
 		run := func(t *testing.T, state string, setup func(link *fakeTunnel) (stop func()), limit int64) {
 			synctest.Test(t, func(t *testing.T) {
 				link := &fakeTunnel{latency: 150 * time.Millisecond}
-				x := &CoreController{}
+				s := newTestSession()
 				t0 := time.Now()
 				stop := setup(link)
-				startOn(x, link, timings)
+				startOn(s, link, timings)
 				time.Sleep(time.Hour)
 				got := link.probes.Load()
 				t.Logf("%s, %s: %d probes in an hour, at most %d in flight", name, state, got, link.mostInFlight.Load())
@@ -45,7 +45,7 @@ func TestLiveness_ProbesPerHour(t *testing.T) {
 					t.Fatalf("%s, %s: %d probes in flight at once, want at most %d", name, state, most, maxProbesInFlight)
 				}
 				stop()
-				x.stopLiveness()
+				s.stopLiveness()
 			})
 		}
 		t.Run(name+"/rest", func(t *testing.T) {
@@ -84,14 +84,14 @@ func TestLiveness_SilenceProbesBackOffFromTheFloorToTheIdleInterval(t *testing.T
 	timings := livenessExtremes["fast"]
 	synctest.Test(t, func(t *testing.T) {
 		link := &fakeTunnel{latency: 150 * time.Millisecond}
-		x := &CoreController{}
+		s := newTestSession()
 		t0 := time.Now()
-		startOn(x, link, timings)
+		startOn(s, link, timings)
 		stop := link.carry(time.Second, func() bool { return false })
 		time.Sleep(2 * time.Minute)
 		starts := link.startOffsets(t0)
 		stop()
-		x.stopLiveness()
+		s.stopLiveness()
 		t.Logf("starts: %v", starts)
 		var previous time.Duration
 		for i := 2; i < len(starts); i++ {
@@ -117,19 +117,19 @@ func TestLiveness_DownLinkIsProbedAtGrowingDistances(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		link := &fakeTunnel{latency: 300 * time.Millisecond}
 		link.cut.Store(true)
-		x := &CoreController{}
+		s := newTestSession()
 		t0 := time.Now()
-		startOn(x, link, timings)
+		startOn(s, link, timings)
 		time.Sleep(3 * time.Minute)
 		starts := link.startOffsets(t0)
 		t.Logf("starts: %v", starts)
 		link.cut.Store(false)
 		stop := link.carry(200*time.Millisecond, link.linkIsUp())
-		if took := waitState(t, x, liveness.StateUp, time.Minute); took > 2*time.Second {
+		if took := waitState(t, s, liveness.StateUp, time.Minute); took > 2*time.Second {
 			t.Fatalf("data arriving read as up after %v", took)
 		}
 		stop()
-		x.stopLiveness()
+		s.stopLiveness()
 		var previous time.Duration
 		for i := 3; i < len(starts); i++ {
 			gap := starts[i] - starts[i-1]
@@ -157,8 +157,8 @@ func TestLiveness_ProbeThatNeverAnswersIsNotAskedMoreOftenForDataArrivingInBurst
 				synctest.Test(t, func(t *testing.T) {
 					link := &fakeTunnel{latency: 150 * time.Millisecond}
 					link.cut.Store(true)
-					x := &CoreController{}
-					startOn(x, link, timings)
+					s := newTestSession()
+					startOn(s, link, timings)
 					stop := link.carry(every, func() bool { return true })
 					time.Sleep(time.Hour)
 					got := link.probes.Load()
@@ -167,7 +167,7 @@ func TestLiveness_ProbeThatNeverAnswersIsNotAskedMoreOftenForDataArrivingInBurst
 						t.Fatalf("%s, data every %v: %d probes in an hour, want at most %d", name, every, got, perHour+climb)
 					}
 					stop()
-					x.stopLiveness()
+					s.stopLiveness()
 				})
 			})
 		}
@@ -183,14 +183,14 @@ func TestLiveness_DownBackoffSurvivesDataThatReadsTheLinkUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		link := &fakeTunnel{latency: 150 * time.Millisecond}
 		link.cut.Store(true)
-		x := &CoreController{}
+		s := newTestSession()
 		t0 := time.Now()
-		startOn(x, link, timings)
+		startOn(s, link, timings)
 		stop := link.carry(2*time.Minute, func() bool { return true })
 		time.Sleep(30 * time.Minute)
 		starts := link.startOffsets(t0)
 		stop()
-		x.stopLiveness()
+		s.stopLiveness()
 		t.Logf("starts: %v", starts)
 		for i := 1; i < len(starts); i++ {
 			if starts[i] < 10*time.Minute {
@@ -211,8 +211,8 @@ func TestLiveness_FlowAnsweredRarelyIsProbedNoOftenerThanTheFloor(t *testing.T) 
 		t.Run(every.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				link := &fakeTunnel{latency: 150 * time.Millisecond}
-				x := &CoreController{}
-				startOn(x, link, defaultLivenessTimings())
+				s := newTestSession()
+				startOn(s, link, defaultLivenessTimings())
 				stopSends := link.carry(time.Second, func() bool { return false })
 				stopAnswers := link.carry(every, func() bool { return true })
 				time.Sleep(time.Hour)
@@ -223,7 +223,7 @@ func TestLiveness_FlowAnsweredRarelyIsProbedNoOftenerThanTheFloor(t *testing.T) 
 				}
 				stopSends()
 				stopAnswers()
-				x.stopLiveness()
+				s.stopLiveness()
 			})
 		})
 	}

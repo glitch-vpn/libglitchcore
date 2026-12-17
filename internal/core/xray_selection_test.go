@@ -86,17 +86,18 @@ func TestTagTrafficPicker_NoManager(t *testing.T) {
 }
 
 func TestInitXrayServerState_LeastPingNamesNoServerBeforeTraffic(t *testing.T) {
-	x := &CoreController{}
-	t.Cleanup(x.stopSelectionWatch)
+	s := newTestSession()
+	s.opts.strategy = xrayconfig.StrategyLeastPing
+	t.Cleanup(s.stopSelectionWatch)
 	links := []string{
 		"vless://11111111-1111-1111-1111-111111111111@192.0.2.1:443?security=tls#a",
 		"vless://11111111-1111-1111-1111-111111111111@192.0.2.2:443?security=tls#b",
 	}
-	res := &xrayconfig.BuildResult{OutboundTags: []string{"proxy-0", "proxy-1"}, RouteIsBalancer: true}
+	res := &xrayconfig.BuildResult{OutboundTags: []string{"proxy-0", "proxy-1"}, RouteIsBalancer: true, PoolLinks: links}
 
-	x.initXrayServerState(res, links, engineOpts{strategy: xrayconfig.StrategyLeastPing}, nil)
+	s.initXrayServerState(res, nil)
 
-	got, _ := x.serverSelJSON.Load().(string)
+	got, _ := s.serverSelJSON.Load().(string)
 	if got == "" {
 		t.Fatal("no server selection emitted")
 	}

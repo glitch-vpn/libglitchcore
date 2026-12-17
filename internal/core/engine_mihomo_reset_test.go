@@ -3,128 +3,106 @@
 package core
 
 import (
+	"context"
 	"errors"
-	"sync/atomic"
+	"io"
+	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/hub/executor"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
-	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
-// A direct flow and a reject stay up across a reset. A flow whose leaf dials a
-// server is closed: a pool member, a routing-tier server, a group's member and
-// a chain hop. The leaf is chain[0].
+// openFlows dials one flow through each outbound of cfg for the run's user.
+func openFlows(t *testing.T, cfg *mihomoCfg.Config) map[string]C.Conn {
+	t.Helper()
+	flows := map[string]C.Conn{}
+	for name, proxy := range cfg.Proxies {
+		flow, err := proxy.DialContext(t.Context(), &C.Metadata{NetWork: C.TCP, Type: C.TUN, SrcIP: netip.MustParseAddr("198.18.0.1"), DstIP: netip.MustParseAddr("203.0.113.7"), DstPort: 443})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		flows[name] = flow
+	}
+	return flows
+}
+
+func closedFlow(flow C.Conn) bool {
+	_, err := flow.Write([]byte("x"))
+	return err != nil
+}
+
+// pipeOutbound carries every flow over a pipe nobody reads past its close.
+type pipeOutbound struct{ *outbound.Base }
+
+func newPipeOutbound(name string, kind C.AdapterType) C.Proxy {
+	return adapter.NewProxy(pipeOutbound{outbound.NewBase(outbound.BaseOption{Name: name, Type: kind})})
+}
+
+func (p pipeOutbound) DialContext(context.Context, *C.Metadata) (C.Conn, error) {
+	here, there := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, there) }()
+	return outbound.NewConn(here, p), nil
+}
+
+func everyLeaf() *mihomoCfg.Config {
+	return &mihomoCfg.Config{Proxies: map[string]C.Proxy{
+		"DIRECT":  newPipeOutbound("DIRECT", C.Direct),
+		"REJECT":  newPipeOutbound("REJECT", C.Reject),
+		"proxy-0": newPipeOutbound("proxy-0", C.Vless),
+		"rt-a":    newPipeOutbound("rt-a", C.Vless),
+		"rg-b-0":  newPipeOutbound("rg-b-0", C.Trojan),
+	}}
+}
+
+// A direct flow and a reject stay up across a reset. A flow to a server is
+// closed: a pool member's, a routing-tier server's and a group's member's, and
+// one whose dial comes back only after the reset.
 func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	mihomoTestHome(t)
 	t.Cleanup(mihomoTeardown)
-	mihomoTunnel.OnRunning()
-	prevProxies, prevProviders := mihomoTunnel.Proxies(), mihomoTunnel.Providers()
-	mihomoTunnel.UpdateProxies(map[string]C.Proxy{
-		"DIRECT":  adapter.NewProxy(outbound.NewDirect()),
-		"REJECT":  adapter.NewProxy(outbound.NewReject()),
-		"proxy-0": adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "proxy-0", Type: C.Vless})),
-		"rt-a":    adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "rt-a", Type: C.Vless})),
-		"rg-b-0":  adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "rg-b-0", Type: C.Trojan})),
-		"rc-c-1":  adapter.NewProxy(outbound.NewBase(outbound.BaseOption{Name: "rc-c-1", Type: C.Shadowsocks})),
-	}, nil)
-	t.Cleanup(func() { mihomoTunnel.UpdateProxies(prevProxies, prevProviders) })
+	run := &mihomoRun{session: &engineSession{}, exit: []string{"proxy-0"}}
+	run.raw, _ = mihomoCfg.UnmarshalRawConfig([]byte(mihomoTeardownConfig))
+	cfg := everyLeaf()
+	run.followOutbounds(cfg)
+	flows := openFlows(t, cfg)
 
-	direct := &flowTracker{id: "direct-flow", chain: C.Chain{"DIRECT", "glitch"}}
-	reject := &flowTracker{id: "reject-flow", chain: C.Chain{"REJECT"}}
-	server := &flowTracker{id: "server-flow", chain: C.Chain{"proxy-0", "glitch"}}
-	tier := &flowTracker{id: "tier-server", chain: C.Chain{"rt-a", "glitch"}}
-	member := &flowTracker{id: "group-member", chain: C.Chain{"rg-b-0", "rb-b", "glitch"}}
-	hop := &flowTracker{id: "chain-hop", chain: C.Chain{"rc-c-1", "rc-c-0"}}
-	for _, flow := range []*flowTracker{direct, reject, server, tier, member, hop} {
-		statistic.DefaultManager.Join(flow)
-	}
-	t.Cleanup(func() {
-		for _, flow := range []*flowTracker{direct, reject, server, tier, member, hop} {
-			_ = flow.Close()
-		}
-	})
+	run.resetConnections()
 
-	parse := func() (*mihomoCfg.Config, error) {
-		if mihomoTunnel.Status() == mihomoTunnel.Suspend {
-			t.Error("tunnel suspended while parsing")
+	for name, flow := range flows {
+		toServer := name != "DIRECT" && name != "REJECT"
+		if closedFlow(flow) != toServer {
+			t.Errorf("%s closed = %v, want %v", name, !toServer, toServer)
 		}
-		return mihomoCfg.Parse([]byte(mihomoTeardownConfig))
+		_ = flow.Close()
 	}
-	var x CoreController
-	mark := x.sessionGen.Load()
-	x.mihomoSession.up(mark)
-	x.resetMihomoConnections(mark, parse, func(cfg *mihomoCfg.Config, force bool) {
-		if mihomoTunnel.Status() != mihomoTunnel.Suspend {
-			t.Errorf("tunnel status %s during the swap", mihomoTunnel.Status())
-		}
-		executor.ApplyConfig(cfg, force)
-	})
-	if direct.closed.Load() {
-		t.Fatal("direct flow closed by reset")
-	}
-	if reject.closed.Load() {
-		t.Fatal("reject flow closed by reset")
-	}
-	for _, flow := range []*flowTracker{server, tier, member, hop} {
-		if !flow.closed.Load() {
-			t.Fatalf("%s survived the reset", flow.id)
-		}
+	if _, err := cfg.Proxies["rt-a"].DialContext(t.Context(), &C.Metadata{Type: C.TUN, SrcIP: netip.MustParseAddr("198.18.0.1")}); !errors.Is(err, errSessionEnded) {
+		t.Errorf("a dial the reset overtook = %v, want it refused", err)
 	}
 }
 
 func TestMihomoResetParseErrorDoesNotSuspend(t *testing.T) {
 	mihomoTunnel.OnRunning()
 	t.Cleanup(func() { mihomoTunnel.OnRunning() })
+	run := &mihomoRun{session: &engineSession{}, raw: &mihomoCfg.RawConfig{Rule: []string{"NO-SUCH-RULE"}}}
+	cfg := everyLeaf()
+	run.followOutbounds(cfg)
+	flows := openFlows(t, cfg)
 
-	var x CoreController
-	mark := x.sessionGen.Load()
-	x.mihomoSession.up(mark)
-	parsed := false
-	applied := false
-	x.resetMihomoConnections(mark, func() (*mihomoCfg.Config, error) {
-		parsed = true
-		if mihomoTunnel.Status() != mihomoTunnel.Running {
-			t.Errorf("tunnel status %s while parsing", mihomoTunnel.Status())
-		}
-		return nil, errors.New("bad config")
-	}, func(*mihomoCfg.Config, bool) { applied = true })
-	if !parsed || applied {
-		t.Fatalf("parsed %v, applied %v", parsed, applied)
-	}
+	run.resetConnections()
+
 	if mihomoTunnel.Status() != mihomoTunnel.Running {
 		t.Fatalf("tunnel status %s after a parse error", mihomoTunnel.Status())
 	}
-}
-
-type flowTracker struct {
-	id     string
-	chain  C.Chain
-	closed atomic.Bool
-}
-
-func (f *flowTracker) ID() string { return f.id }
-
-func (f *flowTracker) Close() error {
-	if !f.closed.Swap(true) {
-		statistic.DefaultManager.Leave(f)
+	for name, flow := range flows {
+		if closedFlow(flow) {
+			t.Errorf("%s was closed for a config that did not parse", name)
+		}
+		_ = flow.Close()
 	}
-	return nil
 }
-
-func (f *flowTracker) Info() *statistic.TrackerInfo {
-	return &statistic.TrackerInfo{Chain: f.chain}
-}
-
-func (f *flowTracker) Chains() C.Chain { return f.chain }
-
-func (f *flowTracker) ProviderChains() C.Chain { return nil }
-
-func (f *flowTracker) AppendToChains(C.ProxyAdapter) {}
-
-func (f *flowTracker) RemoteDestination() string { return "" }

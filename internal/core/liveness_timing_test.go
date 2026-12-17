@@ -102,18 +102,18 @@ func (f *fakeTunnel) carry(period time.Duration, answered func() bool) (stop fun
 
 func (f *fakeTunnel) linkIsUp() func() bool { return func() bool { return !f.cut.Load() } }
 
-func linkIs(x *CoreController, want liveness.State) bool {
-	return liveness.State(x.linkState.Load()) == want
+func linkIs(s *engineSession, want liveness.State) bool {
+	return liveness.State(s.linkState.Load()) == want
 }
 
-func startOn(x *CoreController, f *fakeTunnel, timings livenessTimings) {
-	x.startLiveness(livenessParams{engine: "test", timings: timings, probe: f.probe, traffic: f.traffic})
+func startOn(s *engineSession, f *fakeTunnel, timings livenessTimings) {
+	s.startLiveness(livenessParams{engine: "test", timings: timings, probe: f.probe, traffic: f.traffic})
 }
 
-func waitState(t *testing.T, x *CoreController, want liveness.State, within time.Duration) time.Duration {
+func waitState(t *testing.T, s *engineSession, want liveness.State, within time.Duration) time.Duration {
 	t.Helper()
 	start := time.Now()
-	for !linkIs(x, want) {
+	for !linkIs(s, want) {
 		time.Sleep(100 * time.Millisecond)
 		if time.Since(start) > within {
 			t.Fatalf("link not %v within %v", want, within)
@@ -130,19 +130,19 @@ func TestLiveness_CutUnderTrafficReadsAsDownWithinTwiceQuickAndTimeout(t *testin
 	for offset := time.Duration(0); offset < 4*time.Second; offset += 500 * time.Millisecond {
 		synctest.Test(t, func(t *testing.T) {
 			link := &fakeTunnel{latency: 300 * time.Millisecond}
-			x := &CoreController{}
-			startOn(x, link, timings)
+			s := newTestSession()
+			startOn(s, link, timings)
 			stop := link.carry(200*time.Millisecond, link.linkIsUp())
 			time.Sleep(20*time.Second + offset)
-			waitState(t, x, liveness.StateUp, time.Second)
+			waitState(t, s, liveness.StateUp, time.Second)
 			link.cut.Store(true)
-			took := waitState(t, x, liveness.StateDown, 2*time.Minute)
+			took := waitState(t, s, liveness.StateDown, 2*time.Minute)
 			t.Logf("cut %v after the start: down after %v", offset, took)
 			if took > limit {
 				t.Fatalf("cut under traffic read as down after %v, want within %v", took, limit)
 			}
 			stop()
-			x.stopLiveness()
+			s.stopLiveness()
 		})
 	}
 }
@@ -154,17 +154,17 @@ func TestLiveness_CutWhileIdleReadsAsDownByTheNextIdleProbe(t *testing.T) {
 	for offset := time.Duration(0); offset < timings.idle; offset += 3 * time.Second {
 		synctest.Test(t, func(t *testing.T) {
 			link := &fakeTunnel{latency: 300 * time.Millisecond}
-			x := &CoreController{}
-			startOn(x, link, timings)
+			s := newTestSession()
+			startOn(s, link, timings)
 			time.Sleep(timings.idle + offset)
-			waitState(t, x, liveness.StateUp, time.Second)
+			waitState(t, s, liveness.StateUp, time.Second)
 			link.cut.Store(true)
-			took := waitState(t, x, liveness.StateDown, 5*time.Minute)
+			took := waitState(t, s, liveness.StateDown, 5*time.Minute)
 			t.Logf("idle cut %v: down after %v", offset, took)
 			if took > limit {
 				t.Fatalf("idle cut read as down after %v, want within %v", took, limit)
 			}
-			x.stopLiveness()
+			s.stopLiveness()
 		})
 	}
 }
@@ -176,30 +176,30 @@ func TestLiveness_SlowIdleLinkIsNeverDownWithinTheProbeTimeout(t *testing.T) {
 	for _, latency := range []time.Duration{timings.stall + time.Second, timings.probeTimeout - 500*time.Millisecond} {
 		synctest.Test(t, func(t *testing.T) {
 			link := &fakeTunnel{latency: latency}
-			x := &CoreController{}
-			startOn(x, link, timings)
+			s := newTestSession()
+			startOn(s, link, timings)
 			for range 40 {
 				time.Sleep(timings.idle / 2)
-				if linkIs(x, liveness.StateDown) {
+				if linkIs(s, liveness.StateDown) {
 					t.Fatalf("an idle link answering in %v read as down", latency)
 				}
 			}
-			x.stopLiveness()
+			s.stopLiveness()
 		})
 	}
 	raised := timings
 	raised.probeTimeout = 40 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		link := &fakeTunnel{latency: 3 * timings.probeTimeout}
-		x := &CoreController{}
-		startOn(x, link, raised)
+		s := newTestSession()
+		startOn(s, link, raised)
 		for range 40 {
 			time.Sleep(timings.idle / 2)
-			if linkIs(x, liveness.StateDown) {
+			if linkIs(s, liveness.StateDown) {
 				t.Fatal("a link answering in three of the default timeouts read as down with the timeout raised")
 			}
 		}
-		x.stopLiveness()
+		s.stopLiveness()
 	})
 }
 
@@ -210,17 +210,17 @@ func TestLiveness_LinkThatCarriesDataIsNeverDown(t *testing.T) {
 	for _, latency := range []time.Duration{old * 3 / 2, 2 * old, 3 * old, time.Hour} {
 		synctest.Test(t, func(t *testing.T) {
 			link := &fakeTunnel{latency: latency}
-			x := &CoreController{}
-			startOn(x, link, defaultLivenessTimings())
+			s := newTestSession()
+			startOn(s, link, defaultLivenessTimings())
 			stop := link.carry(700*time.Millisecond, func() bool { return true })
 			for range 600 {
 				time.Sleep(time.Second)
-				if linkIs(x, liveness.StateDown) {
+				if linkIs(s, liveness.StateDown) {
 					t.Fatalf("a link carrying data, probes answering in %v, read as down", latency)
 				}
 			}
 			stop()
-			x.stopLiveness()
+			s.stopLiveness()
 		})
 	}
 }
@@ -230,18 +230,18 @@ func TestLiveness_LinkThatCarriesDataIsNeverDown(t *testing.T) {
 func TestLiveness_SaturatedLinkSendsNoProbesAndIsUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		link := &fakeTunnel{latency: time.Hour}
-		x := &CoreController{}
-		startOn(x, link, defaultLivenessTimings())
+		s := newTestSession()
+		startOn(s, link, defaultLivenessTimings())
 		stop := link.carry(100*time.Millisecond, func() bool { return true })
 		time.Sleep(10 * time.Minute)
-		if !linkIs(x, liveness.StateUp) {
+		if !linkIs(s, liveness.StateUp) {
 			t.Fatal("saturated link not up")
 		}
 		if got := link.probes.Load(); got > 2 {
 			t.Fatalf("a saturated link was probed %d times", got)
 		}
 		stop()
-		x.stopLiveness()
+		s.stopLiveness()
 	})
 }
 
@@ -249,8 +249,8 @@ func TestLiveness_SaturatedLinkSendsNoProbesAndIsUp(t *testing.T) {
 func TestLiveness_OneLostProbeIsNotDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		x := &CoreController{}
-		x.startLiveness(livenessParams{engine: "test", probe: func(ctx context.Context) (time.Duration, error) {
+		s := newTestSession()
+		s.startLiveness(livenessParams{engine: "test", probe: func(ctx context.Context) (time.Duration, error) {
 			if calls.Add(1) == 2 {
 				return 0, errors.New("reset")
 			}
@@ -258,11 +258,11 @@ func TestLiveness_OneLostProbeIsNotDown(t *testing.T) {
 		}})
 		for range 200 {
 			time.Sleep(time.Second)
-			if linkIs(x, liveness.StateDown) {
+			if linkIs(s, liveness.StateDown) {
 				t.Fatal("one failed probe read as down")
 			}
 		}
-		x.stopLiveness()
+		s.stopLiveness()
 	})
 }
 
@@ -273,38 +273,38 @@ func TestLiveness_RestoredLinkReadsAsUpQuickly(t *testing.T) {
 	t.Run("data arrives", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			link := &fakeTunnel{latency: 300 * time.Millisecond}
-			x := &CoreController{}
-			startOn(x, link, timings)
+			s := newTestSession()
+			startOn(s, link, timings)
 			stop := link.carry(200*time.Millisecond, link.linkIsUp())
 			time.Sleep(10 * time.Second)
 			link.cut.Store(true)
-			waitState(t, x, liveness.StateDown, time.Minute)
+			waitState(t, s, liveness.StateDown, time.Minute)
 			link.cut.Store(false)
-			if took := waitState(t, x, liveness.StateUp, time.Minute); took > timings.quick {
+			if took := waitState(t, s, liveness.StateUp, time.Minute); took > timings.quick {
 				t.Fatalf("restored link under traffic read as up after %v, want within %v", took, timings.quick)
 			}
 			stop()
-			x.stopLiveness()
+			s.stopLiveness()
 		})
 	})
 	for offset := time.Duration(0); offset < 14*time.Second; offset += time.Second {
 		synctest.Test(t, func(t *testing.T) {
 			link := &fakeTunnel{latency: 300 * time.Millisecond}
 			link.cut.Store(true)
-			x := &CoreController{}
-			startOn(x, link, timings)
+			s := newTestSession()
+			startOn(s, link, timings)
 			time.Sleep(time.Minute + offset)
-			if !linkIs(x, liveness.StateDown) {
+			if !linkIs(s, liveness.StateDown) {
 				t.Fatal("dead link not down")
 			}
 			link.cut.Store(false)
 			// A down link is asked about at growing distances up to the idle
 			// interval; the user's own traffic, which reads up at once, is the
 			// first to know.
-			if took, limit := waitState(t, x, liveness.StateUp, time.Minute), timings.idle+timings.quick+link.latency+time.Second; took > limit {
+			if took, limit := waitState(t, s, liveness.StateUp, time.Minute), timings.idle+timings.quick+link.latency+time.Second; took > limit {
 				t.Fatalf("restored idle link read as up after %v, want within %v", took, limit)
 			}
-			x.stopLiveness()
+			s.stopLiveness()
 		})
 	}
 }

@@ -101,14 +101,14 @@ func collectEvents(t *testing.T, code int32) func() []string {
 }
 
 func TestTriggerIPResolve_EmitsAndDedupes(t *testing.T) {
-	ctl := &CoreController{}
+	s := newTestSession()
 	events := collectEvents(t, IPEvent)
 
 	srv4 := echoServer(t, "203.0.113.7")
-	ctl.configureIPResolve(ipResolveConfig{
+	s.configureIPResolve(ipResolveConfig{
 		enabled: true, urlV4: srv4.URL, skipV6: true, dial: directTestDial,
 	})
-	ctl.triggerIPResolve("test")
+	s.triggerIPResolve("test")
 
 	deadline := time.Now().Add(10 * time.Second)
 	for len(events()) == 0 && time.Now().Before(deadline) {
@@ -122,14 +122,14 @@ func TestTriggerIPResolve_EmitsAndDedupes(t *testing.T) {
 		t.Fatalf("payload = %s", msgs[0])
 	}
 
-	ctl.triggerIPResolve("again")
+	s.triggerIPResolve("again")
 	time.Sleep(300 * time.Millisecond)
 	if got := events(); len(got) != 1 {
 		t.Fatalf("dedupe failed: %v", got)
 	}
 
-	ctl.stopIPResolve()
-	ctl.triggerIPResolve("after-stop")
+	s.stopIPResolve()
+	s.triggerIPResolve("after-stop")
 	time.Sleep(300 * time.Millisecond)
 	if got := events(); len(got) != 1 {
 		t.Fatalf("emitted after stop: %v", got)
@@ -137,10 +137,10 @@ func TestTriggerIPResolve_EmitsAndDedupes(t *testing.T) {
 }
 
 func TestTriggerIPResolve_DisabledDoesNothing(t *testing.T) {
-	ctl := &CoreController{}
+	s := newTestSession()
 	events := collectEvents(t, IPEvent)
-	ctl.configureIPResolve(ipResolveConfig{enabled: false, dial: directTestDial})
-	ctl.triggerIPResolve("test")
+	s.configureIPResolve(ipResolveConfig{enabled: false, dial: directTestDial})
+	s.triggerIPResolve("test")
 	time.Sleep(200 * time.Millisecond)
 	if got := events(); len(got) != 0 {
 		t.Fatalf("disabled resolver emitted: %v", got)

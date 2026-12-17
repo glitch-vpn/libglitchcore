@@ -41,34 +41,38 @@ func tunnelSYNSession(t *testing.T) synSession {
 // The tunnel judges an IPv6 SYN by what the exit is known to carry, before any
 // handshake.
 func TestTunnelJudgesIPv6FlowsByTheExit(t *testing.T) {
-	checkStackJudgesByExit(t, func(t *testing.T, x *CoreController) synSession {
-		setSingTunAdmission(x.admitTCPFlow)
+	checkStackJudgesByExit(t, func(t *testing.T, s *engineSession) synSession {
+		setSingTunAdmission(s.x.admitTCPFlow)
 		t.Cleanup(func() { setSingTunAdmission(nil) })
 		return tunnelSYNSession(t)
 	})
 }
 
-// The session's own arming and stop reach the stack, with no test installing
-// the admission by hand.
-func TestConfigureIPResolve_ArmsTheTunnelAndStopDisarmsIt(t *testing.T) {
-	x := &CoreController{}
-	x.configureIPResolve(ipResolveConfig{enabled: true})
+// The controller's own tunnel and its close reach the stack, with no test
+// installing the admission by hand.
+func TestClaimTunnel_JudgesFlowsByTheSessionUntilTheTunnelCloses(t *testing.T) {
+	s := newTestSession()
+	s.configureIPResolve(ipResolveConfig{enabled: true})
+	t.Cleanup(s.stopIPResolve)
+	if err := s.x.claimTunnel(tunnelSpec{}, &tunCopy{fd: 0}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.x.closeTunnel)
 	armed := tunnelSYNSession(t)
 	armed.send()
 	if flags, answered := armed.answer(300 * time.Millisecond); answered {
 		t.Fatalf("a session awaiting its echo answered an IPv6 SYN with flags %#x", flags)
 	}
-	x.exitIPv6.Store(exitIPv6Absent)
+	s.exitIPv6.Store(exitIPv6Absent)
 	armed.send()
 	if flags, answered := armed.answer(time.Second); !answered || flags&tcpFlagRST == 0 {
 		t.Fatalf("an exit without IPv6: flags %#x (answered %v), want a reset", flags, answered)
 	}
 
-	x.stopIPResolve()
-	x.exitIPv6.Store(exitIPv6Absent) // were the hook left in place, this would reset the SYN
+	s.x.closeTunnel() // were the hook left in place, the next SYN would be reset
 	stopped := tunnelSYNSession(t)
 	stopped.send()
 	if flags, answered := stopped.answer(time.Second); !answered || flags&tcpFlagSYN == 0 {
-		t.Fatalf("after the session stopped: flags %#x (answered %v), want SYN+ACK", flags, answered)
+		t.Fatalf("after the tunnel closed: flags %#x (answered %v), want SYN+ACK", flags, answered)
 	}
 }

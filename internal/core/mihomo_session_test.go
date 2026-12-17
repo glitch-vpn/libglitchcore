@@ -37,26 +37,20 @@ func mihomoSessionHome(t *testing.T) string {
 func newMihomoSessionController(t *testing.T) *CoreController {
 	t.Helper()
 	x := &CoreController{}
-	t.Cleanup(func() {
-		x.stopStats()
-		x.coreMutex.Lock()
-		defer x.coreMutex.Unlock()
-		x.endSessionLoops()
-		x.mihomoStopLocked()
-	})
+	t.Cleanup(x.closeCurrent)
 	return x
 }
 
 func TestMihomoStop_TakenWhileALaterStartWaits(t *testing.T) {
 	x := newMihomoSessionController(t)
 	req, _ := mihomoProxyStart(t, mihomoSessionHome(t))
-	queuedStopScenario(t, x, "mihomo", &x.mihomoSession, x.HandleMihomoStart, x.HandleMihomoStop, req)
+	queuedStopScenario(t, x, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, req)
 }
 
 func TestMihomoStop_ReportsDisconnectedOnceTheStartItEndedReturned(t *testing.T) {
 	x := newMihomoSessionController(t)
 	req, _ := mihomoProxyStart(t, mihomoSessionHome(t))
-	stopDuringStartScenario(t, &x.mihomoSession, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, x.HandleMihomoIsRunning, req)
+	stopDuringStartScenario(t, x, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, x.HandleMihomoIsRunning, req)
 }
 
 func TestMihomoStop_LeavesDisconnectedToALaterStartThatComesUpFirst(t *testing.T) {
@@ -65,8 +59,8 @@ func TestMihomoStop_LeavesDisconnectedToALaterStartThatComesUpFirst(t *testing.T
 	home := mihomoSessionHome(t)
 	reqA, _ := mihomoProxyStart(t, home)
 	reqB, _ := mihomoProxyStart(t, home)
-	laterStartScenario(t, &x.mihomoSession, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, x.HandleMihomoStart,
-		func() bool { return x.mihomoSession.runsSession(1) }, reqA, reqB)
+	laterStartScenario(t, x, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, x.HandleMihomoStart,
+		func() bool { return x.runsUnder("mihomo", 1) }, reqA, reqB)
 }
 
 func TestMihomoStop_DoesNotWaitForAStartBegunAfterIt(t *testing.T) {
@@ -75,7 +69,7 @@ func TestMihomoStop_DoesNotWaitForAStartBegunAfterIt(t *testing.T) {
 	home := mihomoSessionHome(t)
 	reqA, _ := mihomoProxyStart(t, home)
 	reqB, _ := mihomoProxyStart(t, home)
-	stopNotWaitingForLaterStartScenario(t, &x.mihomoSession, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, reqA, reqB)
+	stopNotWaitingForLaterStartScenario(t, x, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, reqA, reqB)
 }
 
 func TestMihomoStart_IsCountedBeforeItAnnouncesConnecting(t *testing.T) {
@@ -84,7 +78,7 @@ func TestMihomoStart_IsCountedBeforeItAnnouncesConnecting(t *testing.T) {
 	home := mihomoSessionHome(t)
 	reqA, _ := mihomoProxyStart(t, home)
 	reqB, _ := mihomoProxyStart(t, home)
-	connectingAnnouncedAfterTheStartIsCountedScenario(t, &x.mihomoSession, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, reqA, reqB)
+	connectingAnnouncedAfterTheStartIsCountedScenario(t, x, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, reqA, reqB)
 }
 
 func TestMihomoStart_ReplacesTheInstanceOfAStoppedSession(t *testing.T) {
@@ -94,7 +88,7 @@ func TestMihomoStart_ReplacesTheInstanceOfAStoppedSession(t *testing.T) {
 	reqA, addrA := mihomoProxyStart(t, home)
 	reqB, addrB := mihomoProxyStart(t, home)
 
-	replaceScenario(t, "mihomo", &x.mihomoSession, x.HandleMihomoStart, x.HandleMihomoStop, reqA, reqB)
+	replaceScenario(t, x, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, reqA, reqB)
 
 	if !listens(addrB) {
 		t.Fatal("B's proxy is not up")
@@ -106,12 +100,12 @@ func TestMihomoStart_ReplacesTheInstanceOfAStoppedSession(t *testing.T) {
 
 func TestMihomoStop_LeavesTheInstanceOfALaterStart(t *testing.T) {
 	x := &CoreController{}
-	x.mihomoSession.up(2)
+	x.standIn("mihomo", 2)
 
-	if err := x.mihomoStop(2); !errors.Is(err, errStopSuperseded) {
+	if err := x.closeSessionBefore("mihomo", 2); !errors.Is(err, errStopSuperseded) {
 		t.Fatalf("stop of generation 2 over an instance started under 2: %v", err)
 	}
-	if !x.mihomoSession.running.Load() {
+	if !x.runs("mihomo") {
 		t.Fatal("the stop marked the later session's engine stopped")
 	}
 }

@@ -140,9 +140,8 @@ func (ownTrafficStartEngine) ID() string { return "own-traffic-fixture" }
 func (ownTrafficStartEngine) Start(*CoreController, EngineStartRequest) int32 {
 	return glitchCoreResultSuccess
 }
-func (ownTrafficStartEngine) Stop(*CoreController) int32                     { return glitchCoreResultError }
-func (ownTrafficStartEngine) IsRunning(*CoreController) int32                { return glitchCoreResultError }
-func (ownTrafficStartEngine) Traffic(*CoreController) (uint64, uint64, bool) { return 0, 0, false }
+func (ownTrafficStartEngine) Stop(*CoreController) int32      { return glitchCoreResultError }
+func (ownTrafficStartEngine) IsRunning(*CoreController) int32 { return glitchCoreResultError }
 
 func TestOwnTrafficStaleSeedDoesNotBlockEngineStart(t *testing.T) {
 	engine := ownTrafficStartEngine{}
