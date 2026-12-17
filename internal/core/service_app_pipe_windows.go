@@ -170,4 +170,5 @@ func (a *pipeAccess) stopSessionIfAppGone(generation uint64, user *windows.SID, 
 	}
 	logfmt.Warnf("[service] stopping the %s session: the app's event pipe closed", session.engineID)
 	stopRunningEngine(session.engineID)
+	endReplaceHold("the app is gone")
 }

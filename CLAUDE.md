@@ -220,6 +220,36 @@ of a pool, the pool's other names are not asked. Mihomo binds its own sockets an
 servers' addresses within the tunnel's route coverage, subject to the
 profile's LAN policy.
 
+A hold between sessions (`trafficblock_replace.go`) applies the same filters
+while one session takes the place of another, whatever the switch says. The
+caller asks for it with `{"holdSeconds":1-30,"localNetworks":bool}` before it
+stops the old session, and `SetTrafficBlock` answers 0 once the filters stand.
+They go in with one transaction, whole or not at all; with any other answer
+nothing is held, the old session runs on untouched, and the caller goes on.
+
+- It ends by itself at the first of: the start requested since is up (where the
+  engine's start finishes, with the adapter's routes set and the stack reading)
+  or failed or was refused, a second stop (the first one after the request is
+  the old session's), the limit, `{"holdSeconds":0}`, a repair, another served
+  user, the app's event pipe gone past its grace, the service's stop. A start
+  that was under way before the request ends nothing.
+- Its filters live in a dynamic WFP session under a sublayer of their own and
+  name no provider, so they go with the process. Never give them a persistent
+  object, a registry mark or a stored record.
+- It is no state of the switch, and event 601 does not speak of it: the caller
+  has the result code, and the session's own events tell when it ends.
+- The list is the switch's (`betweenSessionsFilters`), with the local networks
+  the caller names, as the switch is set, while the switch is off. A hold parks
+  no adapter, so frames from connectorless adapters, the hotspot's guests
+  included, are held as at boot.
+- While the switch is on the hold lays nothing. A turn-off during a hold lays
+  its filters before the switch's go, and a turn-on lifts them after.
+- Names of the new session's servers are asked of the physical interface's
+  resolvers, as with the switch on, and one that does not resolve is kept for
+  the dial, as with it off.
+- The client refuses it (4) without the service and over a proxy session of its
+  own process, and ends the service's when a proxy session takes over.
+
 ### Hotspot sharing (Windows)
 
 `PrepareHotspot()` and `SetHotspotSharing(json)` (`{"on","blockWhileTunnelDown","blockedClients":[MAC…]}`,

@@ -28,7 +28,7 @@ func trafficBlockUsesPhysicalDNS() bool {
 func init() {
 	systemLookup := lookupIPv4
 	lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
-		if trafficBlockUsesPhysicalDNS() {
+		if trafficBlockUsesPhysicalDNS() || replaceHoldActive() {
 			return lookupPhysicalIPv4(ctx, host)
 		}
 		return systemLookup(ctx, host)

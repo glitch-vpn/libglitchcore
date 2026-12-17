@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"runtime"
+	"slices"
 	"testing"
 	"unsafe"
 
@@ -173,5 +174,64 @@ func TestWFPStaticFilterAddAndRemove(t *testing.T) {
 	}
 	if err := remove(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+const fwpEInUse uint32 = 0x8032000A
+
+// The hold's whole filter set, each filter limited to an interface that does
+// not exist, so nothing on the machine is held: BFE takes every one of them
+// with the switch off, another session cannot remove them, and closing the
+// session, as the end of the process does, leaves none.
+func TestWFPHoldBetweenSessionsGoesWithItsSession(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("needs an elevated process")
+	}
+	const noInterface = uint64(0x00FFFFFE00000000)
+	mac := [6]byte{0x02, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe}
+	filters := betweenSessionsFilters(outsideTunnelSpec{
+		ServiceSID: "S-1-5-80-1-2-3-4-5", TunLUID: noInterface, LocalNetworks: true,
+		HotspotLUID: noInterface, UplinkMACs: [][6]byte{mac},
+	})
+	for i, filter := range filters {
+		scope := outsideTunnelCondition{Field: "interface", LUID: noInterface}
+		if filter.Layer == outsideTunnelFrame {
+			scope = outsideTunnelCondition{Field: "interfaceMAC", Raw: mac[:]}
+		}
+		if !slices.ContainsFunc(filter.Conditions, func(c outsideTunnelCondition) bool { return c.Field == scope.Field }) {
+			filters[i].Conditions = append(slices.Clone(filter.Conditions), scope)
+		}
+	}
+	var sublayer windows.GUID
+	previous := openFilterSession
+	t.Cleanup(func() { openFilterSession = previous })
+	openFilterSession = func(flags uint32) (filterSession, error) {
+		session, err := openWFPFilterSession(flags)
+		if err == nil {
+			sublayer = session.sublayer
+		}
+		return session, err
+	}
+	lift, err := layDynamicFilters(filters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer, err := openStaticWFP()
+	if err != nil {
+		lift()
+		t.Fatal(err)
+	}
+	defer procFwpmEngineClose.Call(uintptr(observer))
+	remove := func() uint32 {
+		result, _, _ := procFwpmSubLayerDeleteByKey.Call(uintptr(observer), uintptr(unsafe.Pointer(&sublayer)))
+		return fwpmStatus(result)
+	}
+	if status := remove(); status != fwpEWrongSession && status != fwpEInUse {
+		lift()
+		t.Fatalf("removing the hold from another session: 0x%08X", status)
+	}
+	lift()
+	if status := remove(); status != fwpESublayerNotFound {
+		t.Fatalf("the hold outlived its session: 0x%08X", status)
 	}
 }

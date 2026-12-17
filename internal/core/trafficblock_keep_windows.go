@@ -88,6 +88,10 @@ func expireTrafficBlockWait(gen uint64) {
 }
 
 func performTrafficBlockChangeLocked(change trafficBlockChange) error {
+	if !change.View.On {
+		sessionReplace.coverSwitchOff()
+	}
+	defer sessionReplace.yieldToSwitch()
 	var spec outsideTunnelSpec
 	switch change.Kind {
 	case trafficBlockInstall:
@@ -102,7 +106,7 @@ func performTrafficBlockChangeLocked(change trafficBlockChange) error {
 		spec = trafficBlock.spec
 	case trafficBlockDelete:
 		blockAdapter.pause()
-		if err := deleteTrafficBlock(); err != nil {
+		if err := deleteInstalledTrafficBlock(); err != nil {
 			publishTrafficBlockLocked(heldOn(), heldLocal(), err, change.Force)
 			return err
 		}

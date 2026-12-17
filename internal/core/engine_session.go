@@ -145,6 +145,7 @@ func (x *CoreController) beginStart(s *engineSession, tunFd int) (mark int64, tu
 	}
 	mark = x.sessionGen.Load()
 	s.startRequested(mark)
+	noteReplaceStart(mark)
 	return mark, tun, func() {
 		tun.release()
 		s.startReturnedAt(mark)
@@ -212,6 +213,7 @@ func (x *CoreController) abortStaleEngineSession(s *engineSession, mark int64) b
 
 // replyAlreadyRunning answers a start of the session already running.
 func (x *CoreController) replyAlreadyRunning(label string) int32 {
+	endReplaceHold("the session is up already")
 	x.emitStatus(EngineAlreadyRunning, fmt.Sprintf("[%s] Already running", label))
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", label))
@@ -265,16 +267,20 @@ func (x *CoreController) reportFailedStart(label string, mark int64, err error) 
 	x.endProxySession()
 }
 
-// finishStart is the tail of every engine's start goroutine.
+// finishStart is the tail of every engine's start goroutine. A hold between
+// sessions ends here, where the TUN layer stands with its addresses and routes
+// and the engine reads from it.
 func (x *CoreController) finishStart(s *engineSession, label string, mark int64, err error) {
-	if errors.Is(err, errSessionEnded) {
-		log.Printf("[%s] stopped before startup; not starting", label)
-		return
-	}
 	if err != nil {
+		finishReplaceStart(mark, "the start did not come up")
+		if errors.Is(err, errSessionEnded) {
+			log.Printf("[%s] stopped before startup; not starting", label)
+		}
 		return
 	}
-	if x.abortStaleEngineSession(s, mark) {
+	stale := x.abortStaleEngineSession(s, mark)
+	finishReplaceStart(mark, "the start finished")
+	if stale {
 		log.Printf("[%s] stopped during startup; not publishing connected state", label)
 		return
 	}
@@ -285,6 +291,7 @@ func (x *CoreController) finishStart(s *engineSession, label string, mark int64,
 // stopEngineSession is every engine's stop handler: stop is the engine's own
 // stop, given the generation this stop moved the session to.
 func (x *CoreController) stopEngineSession(s *engineSession, label string, stop func(stopGen int64) error) int32 {
+	noteReplaceStop()
 	if !s.engaged() {
 		x.emitStatus(EngineStopRejectedNotRunning, fmt.Sprintf("[%s] Stop rejected: not running", label))
 		return glitchCoreResultError

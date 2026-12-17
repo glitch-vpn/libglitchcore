@@ -46,6 +46,22 @@ func TestPhysicalLookupResolvesFirstHopsOnly(t *testing.T) {
 	}
 }
 
+func TestPreResolvingKeepsTheNamesTheResolverDoesNotKnow(t *testing.T) {
+	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+		if host == "two.example" {
+			return []net.IP{net.ParseIP("192.0.2.12")}, nil
+		}
+		return nil, errors.New("no IPv4 address")
+	}
+	res, err := BuildConfigPreResolvedBy([]string{linkOne, linkTwo}, BalancerOptions{}, routing.Profile{}, "none", lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.PoolLinks, []string{linkOne, linkTwo}) || !slices.Equal(res.DialIPv4s, []string{"one.example", "192.0.2.12"}) {
+		t.Fatalf("pool = %v, route pins = %v, want both links and only the second pinned by address", res.PoolLinks, res.DialIPv4s)
+	}
+}
+
 func TestPhysicalLookupSkipsUnresolvedPoolEntries(t *testing.T) {
 	unreachable := errors.New("resolver unreachable")
 	lookup := func(_ context.Context, host string) ([]net.IP, error) {

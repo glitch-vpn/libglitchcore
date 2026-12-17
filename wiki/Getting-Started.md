@@ -240,6 +240,29 @@ filters are active. Repair may stop the service to release its dynamic frame
 permit. Xray resolves first-hop names through the physical interface's DNS
 servers while the switch is on. Trial IDs fit in a JSON safe integer.
 
+**Replacing a session**
+
+`SetTrafficBlock` also takes `{"holdSeconds":1-30,"localNetworks":bool}`: until
+the next session is up, the service holds the traffic outside the tunnel by the
+switch's rules, whatever the switch says. `localNetworks` is the switch's
+setting. The order of calls:
+
+1. `SetTrafficBlock({"holdSeconds":30,"localNetworks":…})`. 0 says that the
+   traffic is held; on any other answer nothing of it is, the running session is
+   untouched, and the caller goes on.
+2. One `EngineStop` of the old session, and its 504.
+3. `EngineStart` of the new one.
+
+The hold ends by itself when that start is up, fails or is refused, at a second
+`EngineStop`, at its limit, and with the service's process, however that ends.
+A caller that gives up between the stop and the start sends
+`{"holdSeconds":0}`. Asking again starts it over. It leaves the switch as it
+is, and no event speaks of it. `holdSeconds` outside 0-30, or sent with any
+field but `localNetworks`, answers 2, as a core without it does; with no service,
+or while a proxy session runs in the calling process, the answer is 4, and 5
+when the service needs a restart. While it lasts, guests of the PC's hotspot and
+WSL reach nothing.
+
 **Traffic block limits**
 
 - A more specific route can beat the sink, including one from DHCP option 121, a short subnet mask, an ICMP or NDP redirect, or a router advertisement's on-link prefix or specific route.

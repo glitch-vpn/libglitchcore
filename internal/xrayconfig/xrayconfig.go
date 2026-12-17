@@ -105,6 +105,15 @@ func BuildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 	return buildConfig(links, opts, routing, xrayLogLevel, preResolveIPv4)
 }
 
+// BuildConfigPreResolvedBy is BuildConfig with the caller's resolver: a name it
+// does not resolve is kept for the dial.
+func BuildConfigPreResolvedBy(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, lookup func(context.Context, string) ([]net.IP, error)) (*BuildResult, error) {
+	return buildConfig(links, opts, routing, xrayLogLevel, func(host string) (string, error) {
+		address, _ := resolveServerIPv4(context.Background(), host, lookup)
+		return address, nil
+	})
+}
+
 func BuildProbeConfig(ctx context.Context, link string) (*BuildResult, error) {
 	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(host string) (string, error) {
 		address, _ := resolveServerIPv4(ctx, host, lookupIPv4)

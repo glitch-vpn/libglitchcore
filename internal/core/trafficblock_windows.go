@@ -205,10 +205,11 @@ func trafficBlockSpec(sid string, local bool) outsideTunnelSpec {
 func noteTrafficBlockTunnel() error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
+	luid, err := desktopTunLUID()
 	if !trafficBlock.on {
+		sessionReplace.followTunnel(luid)
 		return nil
 	}
-	luid, err := desktopTunLUID()
 	ready := err == nil && luid != 0
 	next := trafficBlock.spec
 	unchanged := false
@@ -629,14 +630,18 @@ func oneUpHotspotLUID() (uint64, bool) {
 }
 
 func openStaticWFP() (windows.Handle, error) {
+	return openTrafficBlockWFP("GlitchVpnCore traffic block", 0)
+}
+
+func openTrafficBlockWFP(display string, flags uint32) (windows.Handle, error) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		return 0, errors.New("the traffic block needs a 64-bit Windows")
 	}
-	name, err := windows.UTF16PtrFromString("GlitchVpnCore traffic block")
+	name, err := windows.UTF16PtrFromString(display)
 	if err != nil {
 		return 0, err
 	}
-	session := &fwpmSession{DisplayData: fwpmDisplayData{Name: name}, TxnWaitTimeoutMillis: 15000}
+	session := &fwpmSession{Flags: flags, DisplayData: fwpmDisplayData{Name: name}, TxnWaitTimeoutMillis: 15000}
 	var engine windows.Handle
 	result, _, _ := procFwpmEngineOpen.Call(0, rpcAuthnWinNT, 0, uintptr(unsafe.Pointer(session)), uintptr(unsafe.Pointer(&engine)))
 	runtime.KeepAlive(session)
@@ -663,8 +668,10 @@ func wfpTxn(engine windows.Handle, fn func() error) error {
 	return nil
 }
 
-// deleteInstalledTrafficBlock and trafficBlockProviderPresent are the repair
-// verb's engine calls. A test replaces them and must not open the engine.
+// installTrafficBlock, deleteInstalledTrafficBlock and
+// trafficBlockProviderPresent are engine calls of the switch and of the repair
+// verb. A test replaces them and must not open the engine.
+var installTrafficBlock = installTrafficBlockWFP
 var deleteInstalledTrafficBlock = deleteTrafficBlock
 var trafficBlockProviderPresent = readTrafficBlockProviderPresent
 
@@ -731,7 +738,7 @@ func deleteTrafficBlock() error {
 	return wfpTxn(engine, func() error { return deleteOutsideTunnelObjects(engine) })
 }
 
-func installTrafficBlock(spec outsideTunnelSpec, rec trafficBlockRecord) error {
+func installTrafficBlockWFP(spec outsideTunnelSpec, rec trafficBlockRecord) error {
 	sid, err := currentServiceSID()
 	if err != nil || sid == "" {
 		if err == nil {
@@ -1317,7 +1324,7 @@ func trafficBlockWFPFilter(key windows.GUID, name *uint16, flags uint32, layer w
 		WeightValue: uint64(weight),
 		ActionType:  action,
 	}
-	if flags != 0 {
+	if flags&(fwpmFilterFlagPersistent|fwpmFilterFlagBoottime) != 0 {
 		filter.ProviderKey = &outsideTunnelProvider
 	}
 	return filter

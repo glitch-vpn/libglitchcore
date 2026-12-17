@@ -414,6 +414,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 		<-trafficBlockDone
 		trafficBlockMu.Lock()
 		disarmTrafficBlockWaitLocked()
+		sessionReplace.end("the service stops")
 		if err := blockAdapter.unpark(); err != nil {
 			logfmt.Errorf("[traffic] close kill switch adapter: %v", err)
 		}
@@ -529,6 +530,7 @@ func (s *glitchService) onServedUserChange() {
 	s.hideTraffic()
 	s.access.disarmAppPipeGrace()
 	s.stopSessionOfAnotherUser()
+	endReplaceHold("another user is served")
 	s.access.armAppPipeGraceIfStarterUnsubscribed()
 	s.commandConnections.closeNotAdmitted(s.access.admitsLocked)
 	s.eventConnections.closeNotAdmitted(s.access.admitsLocked)
@@ -916,6 +918,38 @@ func handleCommandConnection(ctx context.Context, conn net.Conn, access *pipeAcc
 	}
 }
 
+func startEngine(ctl *CoreController, raw json.RawMessage) pipeResponse {
+	var payload struct {
+		EngineID      string `json:"engineId"`
+		Request       string `json:"request"`
+		MTU           int    `json:"mtu"`
+		UDPTimeoutSec int    `json:"udpTimeoutSec"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return pipeResponse{OK: false, Error: fmt.Sprintf("invalid payload: %v", err)}
+	}
+	var req EngineStartRequest
+	if err := json.Unmarshal([]byte(payload.Request), &req); err != nil {
+		return pipeResponse{OK: false, Error: fmt.Sprintf("invalid request: %v", err)}
+	}
+	if proxyWithoutCredentials(req) {
+		return pipeResponse{OK: false, Error: proxyWithoutCredentialsReply}
+	}
+	if refusal := stageGeoAssets(&req); refusal != "" {
+		return pipeResponse{OK: false, Error: refusal}
+	}
+	applyTun2SocksConfig(payload.MTU, payload.UDPTimeoutSec)
+	// In the service build useServiceIPC is false, so engineStart runs
+	// locally and dispatches to the engine's own Handle*Start.
+	result := runFFICall(func() int32 {
+		return ctl.engineStart(payload.EngineID, req)
+	})
+	if result != glitchCoreResultSuccess {
+		return pipeResponse{OK: false, Error: fmt.Sprintf("engine %q start failed: code %d", payload.EngineID, result)}
+	}
+	return pipeResponse{OK: true}
+}
+
 func stopEngine(engineID string) pipeResponse {
 	ctl := globalController.Load()
 	if ctl == nil {
@@ -962,35 +996,11 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 	case "ping":
 		return pipeResponse{OK: true, Data: map[string]string{"message": "pong"}}
 	case "engine_start":
-		var payload struct {
-			EngineID      string `json:"engineId"`
-			Request       string `json:"request"`
-			MTU           int    `json:"mtu"`
-			UDPTimeoutSec int    `json:"udpTimeoutSec"`
+		response := startEngine(ctl, cmd.Payload)
+		if !response.OK {
+			endReplaceHold("the start was refused")
 		}
-		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
-			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid payload: %v", err)}
-		}
-		var req EngineStartRequest
-		if err := json.Unmarshal([]byte(payload.Request), &req); err != nil {
-			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid request: %v", err)}
-		}
-		if proxyWithoutCredentials(req) {
-			return pipeResponse{OK: false, Error: proxyWithoutCredentialsReply}
-		}
-		if refusal := stageGeoAssets(&req); refusal != "" {
-			return pipeResponse{OK: false, Error: refusal}
-		}
-		applyTun2SocksConfig(payload.MTU, payload.UDPTimeoutSec)
-		// In the service build useServiceIPC is false, so engineStart runs
-		// locally and dispatches to the engine's own Handle*Start.
-		result := runFFICall(func() int32 {
-			return ctl.engineStart(payload.EngineID, req)
-		})
-		if result != glitchCoreResultSuccess {
-			return pipeResponse{OK: false, Error: fmt.Sprintf("engine %q start failed: code %d", payload.EngineID, result)}
-		}
-		return pipeResponse{OK: true}
+		return response
 	case "engine_stop":
 		var payload struct {
 			EngineID string `json:"engineId"`
@@ -1057,6 +1067,8 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		ctl.replayTrafficBlock()
 		return pipeResponse{OK: true}
 	case "sync_traffic_block":
+		// Repair asks for it, and is the way out of every block.
+		endReplaceHold("the traffic block was repaired")
 		if err := performTrafficBlockSync(); err != nil {
 			return pipeResponse{OK: false, Error: logfmt.Scrub(err.Error())}
 		}
@@ -1070,7 +1082,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		}
 		var request trafficBlockRequest
 		if err := json.Unmarshal([]byte(payload.Request), &request); err != nil {
-			if errors.Is(err, errTrafficBlockNeedsOn) || errors.Is(err, errTrafficBlockKeepWindow) {
+			if errors.Is(err, errTrafficBlockNeedsOn) || errors.Is(err, errTrafficBlockKeepWindow) || errors.Is(err, errReplaceHold) {
 				return pipeResponse{OK: true, Data: map[string]int32{"result": trafficBlockBadRequest}}
 			}
 			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid request: %v", err)}

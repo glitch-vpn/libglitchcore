@@ -11,6 +11,14 @@ const trafficBlockSupported = false
 
 func noteTrafficBlockTunnel() error { return nil }
 
+func heldOn() bool { return false }
+
+func heldLocal() bool { return false }
+
+var layReplaceHold = func(bool) (replaceHoldFilters, error) {
+	return replaceHoldFilters{}, errors.New("the traffic block is a Windows facility")
+}
+
 func commitTrafficBlock(trafficBlockRequest) error {
 	return errors.New("the traffic block is a Windows facility")
 }

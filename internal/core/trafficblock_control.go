@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
@@ -14,13 +15,17 @@ var trafficBlockMu sync.Mutex
 
 // trafficBlockRequest is the JSON of SetTrafficBlock. on is required: a
 // missing or null on is not a turn-off. keepWithinSeconds (1-60) makes a
-// turn-on wait for keep; the same request with keep confirms it.
+// turn-on wait for keep; the same request with keep confirms it. holdSeconds
+// makes it a request of replaceHold instead, which says nothing of the switch:
+// 1-30 holds the traffic between two sessions, 0 ends that, and only
+// localNetworks may go with it.
 type trafficBlockRequest struct {
 	On                bool   `json:"on"`
 	LocalNetworks     bool   `json:"localNetworks"`
 	Keep              bool   `json:"keep"`
 	KeepWithinSeconds int    `json:"keepWithinSeconds,omitempty"`
 	Trial             uint64 `json:"trial,omitempty"`
+	HoldSeconds       *int   `json:"holdSeconds,omitempty"`
 }
 
 func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
@@ -30,9 +35,18 @@ func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 		Keep              bool   `json:"keep"`
 		KeepWithinSeconds *int   `json:"keepWithinSeconds"`
 		Trial             uint64 `json:"trial,omitempty"`
+		HoldSeconds       *int   `json:"holdSeconds"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
+	}
+	if raw.HoldSeconds != nil {
+		if raw.On != nil || raw.Keep || raw.KeepWithinSeconds != nil || raw.Trial != 0 ||
+			*raw.HoldSeconds < 0 || *raw.HoldSeconds > replaceHoldMax {
+			return errReplaceHold
+		}
+		*r = trafficBlockRequest{LocalNetworks: raw.LocalNetworks, HoldSeconds: raw.HoldSeconds}
+		return nil
 	}
 	if raw.On == nil {
 		return errTrafficBlockNeedsOn
@@ -47,6 +61,7 @@ func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 	r.LocalNetworks = raw.LocalNetworks
 	r.Keep = raw.Keep
 	r.Trial = raw.Trial
+	r.HoldSeconds = nil
 	r.KeepWithinSeconds = 0
 	if raw.KeepWithinSeconds != nil {
 		r.KeepWithinSeconds = *raw.KeepWithinSeconds
@@ -101,9 +116,11 @@ var errTrafficBlockNeedsOn = errors.New("the traffic block request needs on")
 // automatically. BFE disables its persistent filters (FWPM_FILTER_FLAG_DISABLED).
 var errTrafficBlockNotAutomatic = errors.New("the service is not set to start automatically")
 
-// SetTrafficBlock is the PC-wide kill switch. The JSON is trafficBlockRequest.
-// It is refused off Windows and, on Windows, without the service: the block
-// is not installed in an elevated app process.
+// SetTrafficBlock is the PC-wide kill switch, and the hold between two
+// sessions. The JSON is trafficBlockRequest. It is refused off Windows and, on
+// Windows, without the service: the block is not installed in an elevated app
+// process. A hold is refused as well while this process runs a proxy session,
+// which has no tunnel to replace.
 func SetTrafficBlock(requestJSON string) int32 {
 	if !trafficBlockSupported {
 		return trafficBlockUnsupported
@@ -113,10 +130,18 @@ func SetTrafficBlock(requestJSON string) int32 {
 		return trafficBlockBadRequest
 	}
 	if useServiceIPC {
+		if request.HoldSeconds != nil {
+			if ctl := globalController.Load(); ctl != nil && ctl.anyLocalEngineRunning() {
+				return trafficBlockNoService
+			}
+		}
 		code, err := serviceSetTrafficBlock(requestJSON)
 		if err != nil {
 			logfmt.Warnf("[traffic] service set failed: %v", err)
 			return trafficBlockNoService
+		}
+		if request.HoldSeconds != nil && code == ResultSuccess {
+			serviceHoldAsked.Store(*request.HoldSeconds > 0)
 		}
 		return code
 	}
@@ -130,7 +155,25 @@ func SetTrafficBlock(requestJSON string) int32 {
 	return runFFICall(func() int32 { return ctl.applyTrafficBlock(request) })
 }
 
+// serviceHoldAsked says that this client's service was asked to hold between
+// sessions and has not been sent a start since.
+var serviceHoldAsked atomic.Bool
+
+// endServiceHoldForProxy ends the service's hold when the session taking over
+// is a proxy session: it runs in this process, and the service never sees it.
+func endServiceHoldForProxy() {
+	if !serviceHoldAsked.Swap(false) {
+		return
+	}
+	if _, err := serviceSetTrafficBlock(`{"holdSeconds":0}`); err != nil {
+		logfmt.Warnf("[traffic] service hold not ended: %v", err)
+	}
+}
+
 func (x *CoreController) applyTrafficBlock(request trafficBlockRequest) int32 {
+	if request.HoldSeconds != nil {
+		return trafficBlockResult(commitReplaceHold(*request.HoldSeconds, request.LocalNetworks))
+	}
 	return trafficBlockResult(commitTrafficBlock(request))
 }
 

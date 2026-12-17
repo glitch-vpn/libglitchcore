@@ -173,6 +173,8 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		res, err = xrayconfig.BuildConfigWithManagedServerDials(links, balancer, routing, xrayconfig.InstanceLogLevel)
 	case trafficBlockUsesPhysicalDNS():
 		res, err = xrayconfig.BuildConfigWithServerIPv4Lookup(links, balancer, routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
+	case replaceHoldActive():
+		res, err = xrayconfig.BuildConfigPreResolvedBy(links, balancer, routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
 	default:
 		res, err = xrayconfig.BuildConfig(links, balancer, routing, xrayconfig.InstanceLogLevel)
 	}

@@ -2,6 +2,7 @@ package core
 
 import (
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -272,6 +273,19 @@ func TestDisabledBlockAllIsNotOn(t *testing.T) {
 func TestEngineStartIgnoresTheRetiredBlockKey(t *testing.T) {
 	if _, err := optsFromRequest(EngineStartRequest{Opts: map[string]string{"blockOutsideTunnel": "1"}}, "xray"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHoldBetweenSessionsUsesTheSwitchsFilters(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		spec := outsideTunnelSpec{
+			ServiceSID: "S-1-5-80-9", TunLUID: 7, LocalNetworks: local,
+			HotspotLUID: 8, HotspotMAC: [6]byte{2, 2}, UplinkMACs: [][6]byte{{2, 1}},
+		}
+		want := slices.DeleteFunc(outsideTunnelFilters(spec), func(f outsideTunnelFilter) bool { return f.Name == "permit hotspot frames" })
+		if got := betweenSessionsFilters(spec); !reflect.DeepEqual(got, want) {
+			t.Errorf("local networks %t: the hold's filters are not the switch's without the guests' frames:\n%+v\n%+v", local, got, want)
+		}
 	}
 }
 

@@ -153,6 +153,14 @@ func outsideTunnelFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
 	return append(filters, outsideTunnelFrameFilters(spec, false)...)
 }
 
+// betweenSessionsFilters is the persistent set for a hold between sessions. A
+// hold parks no adapter, and a parked one is what keeps the guests' traffic
+// from the uplink, so their frames are held as they are at boot.
+func betweenSessionsFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
+	spec.HotspotMAC = [6]byte{}
+	return outsideTunnelFilters(spec)
+}
+
 func outsideTunnelBootFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
 	return append(outsideTunnelBaseFilters(spec), outsideTunnelFrameFilters(spec, true)...)
 }

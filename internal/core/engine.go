@@ -322,6 +322,7 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
 	}
 	if useServiceIPC && proxyPortFromOpts(req.Opts) <= 0 {
+		serviceHoldAsked.Store(false)
 		InvalidateOwnTraffic()
 		if err := serviceEngineStart(id, req); err != nil {
 			logfmt.Errorf("[Engine] service start failed for %q: %v", id, err)
@@ -334,6 +335,9 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 			return glitchCoreResultError
 		}
 		return glitchCoreResultSuccess
+	}
+	if useServiceIPC {
+		endServiceHoldForProxy()
 	}
 	return e.Start(x, req)
 }
