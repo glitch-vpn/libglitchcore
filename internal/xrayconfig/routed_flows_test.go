@@ -286,6 +286,8 @@ func TestApply_NamedFlowNeverGoesDirectOnLocalNetworks(t *testing.T) {
 				{"normal named flow", AppTrafficTag, tcp, "mixed.test", 443, OutboundTag},
 				{"force local address", ForceProxyTag, tcp, "10.255.255.1", 443, directTag},
 				{"normal local address", AppTrafficTag, tcp, "10.255.255.1", 443, directTag},
+				{"force carrier-grade NAT address", ForceProxyTag, tcp, "100.64.0.1", 443, OutboundTag},
+				{"normal carrier-grade NAT address", AppTrafficTag, tcp, "100.64.0.1", 443, OutboundTag},
 			})
 		})
 	}

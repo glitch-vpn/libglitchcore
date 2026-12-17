@@ -52,17 +52,16 @@ func ProcessRules(p Profile) map[string]string {
 }
 
 // LocalNetworkCIDRs are routed direct so LAN/router/loopback stay reachable
-// while the tunnel is up.
+// while the tunnel is up. The carrier-grade NAT range (100.64/10) is left out:
+// it reaches overlay networks and ISP equipment, not the user's LAN.
 var LocalNetworkCIDRs = []string{
-	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 	"169.254.0.0/16", "127.0.0.0/8", "fc00::/7", "fe80::/10", "::1/128",
 }
 
 // LocalNetworkTunBypass is what stays off a TUN's routes when the profile keeps
-// local networks direct. Narrower than LocalNetworkCIDRs on purpose: the
-// carrier-grade NAT range (100.64/10) reaches overlay networks and ISP
-// equipment, not the user's LAN, and loopback and link-local never leave the
-// host.
+// local networks direct. Loopback and link-local never leave the host, so they
+// need no route of their own.
 var LocalNetworkTunBypass = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
 // Tier is one rule group; Steps gives the rules it is evaluated as.

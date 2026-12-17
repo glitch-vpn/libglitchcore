@@ -269,6 +269,8 @@ func TestBuildConfig_NamedFlowNeverGoesDirectOnLocalNetworks(t *testing.T) {
 		{"normal named flow with a local address", "", C.TCP, "mixed.test", "10.255.255.1", "", "target"},
 		{"force local address goes direct", f, C.TCP, "", "10.255.255.1", "", "DIRECT"},
 		{"normal local address goes direct", "", C.TCP, "", "10.255.255.1", "", "DIRECT"},
+		{"force carrier-grade NAT address", f, C.TCP, "", "100.64.0.1", "", "target"},
+		{"normal carrier-grade NAT address", "", C.TCP, "", "100.64.0.1", "", "target"},
 	})
 }
 
