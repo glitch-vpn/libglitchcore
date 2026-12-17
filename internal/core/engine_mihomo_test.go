@@ -153,14 +153,10 @@ func TestMihomoTunnelDial_RefusesOnceItsStartsSessionEnded(t *testing.T) {
 	}
 }
 
-func TestEnsureMihomoHome_RefusesWithoutADir(t *testing.T) {
+func TestGeoHome_RefusesWithoutADir(t *testing.T) {
 	t.Setenv(xrayAsset, "")
-	before := mihomoHomeDir
-	err := ensureMihomoHome("")
+	_, err := geoHome("")
 	if err == nil || !strings.Contains(err.Error(), "geoAssetsDir") {
-		t.Fatalf("ensureMihomoHome(\"\") = %v, want an error naming geoAssetsDir", err)
-	}
-	if mihomoHomeDir != before {
-		t.Errorf("home moved to %q on a refused start", mihomoHomeDir)
+		t.Fatalf("geoHome(\"\") = %v, want an error naming geoAssetsDir", err)
 	}
 }

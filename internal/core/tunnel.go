@@ -31,9 +31,8 @@ type tunnelSpec struct {
 	localNetworksDirect bool
 }
 
-func tunnelSpecOf(prof routing.Profile) tunnelSpec {
-	mtu, _ := currentTun2SocksConfig()
-	return tunnelSpec{mtu: mtu, ipv6: !prof.DisableIPv6, localNetworksDirect: prof.LocalNetworks}
+func tunnelSpecOf(o engineOpts) tunnelSpec {
+	return tunnelSpec{mtu: o.tunMTU, ipv6: !o.routing.DisableIPv6, localNetworksDirect: o.routing.LocalNetworks}
 }
 
 // tunnel is the device the machine's traffic enters and the stack that reads

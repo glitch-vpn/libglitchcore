@@ -3,11 +3,13 @@
 package core
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -251,8 +253,10 @@ func refuseReparsePoint(handle windows.Handle, path, what string) error {
 // engines read nothing else from the folder. Each start
 // gets a fresh folder, since both engines drop their geo matchers only when
 // the folder changes; earlier starts' folders are removed first, as far as
-// nothing holds them open.
-func (h serviceHome) stageSession(callerGeoDir string) (string, error) {
+// nothing holds them open and they are not among inUse. With same, the folder of
+// the session this one is to take the place of, that one serves again when it
+// holds what the caller has: the rules then read the same lists.
+func (h serviceHome) stageSession(callerGeoDir, same string, inUse []string) (string, error) {
 	if h.root == "" {
 		return "", errors.New(serviceHomeUnavailableReply)
 	}
@@ -265,7 +269,10 @@ func (h serviceHome) stageSession(callerGeoDir string) (string, error) {
 		return "", err
 	}
 	windows.CloseHandle(handle)
-	removeEarlierSessions(sessions)
+	if same != "" && sameGeoFiles(callerGeoDir, same) {
+		return same, nil
+	}
+	removeEarlierSessions(sessions, inUse)
 	session, err := os.MkdirTemp(sessions, "")
 	if err != nil {
 		return "", err
@@ -294,13 +301,16 @@ func (h serviceHome) stageSession(callerGeoDir string) (string, error) {
 
 // removeEarlierSessions empties the sessions folder. An entry that is not a
 // plain folder is unlinked as itself, never walked into.
-func removeEarlierSessions(sessions string) {
+func removeEarlierSessions(sessions string, inUse []string) {
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
 		path := filepath.Join(sessions, entry.Name())
+		if slices.Contains(inUse, path) {
+			continue
+		}
 		if !entry.Type().IsDir() {
 			os.Remove(path)
 			continue
@@ -308,6 +318,59 @@ func removeEarlierSessions(sessions string) {
 		// mihomo holds the first session's cache.db open for the life of the
 		// process, so that folder stays until the service restarts.
 		os.RemoveAll(path)
+	}
+}
+
+// sameGeoFiles reports whether the folder the service staged holds the files
+// the caller's does. One it cannot tell about is another.
+func sameGeoFiles(callerGeoDir, staged string) bool {
+	found := callerGeoDir == ""
+	for _, fileName := range geoAssetFileNames {
+		ours, err := os.Open(filepath.Join(staged, fileName))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		defer ours.Close()
+		if callerGeoDir == "" {
+			if ours != nil {
+				return false
+			}
+			continue
+		}
+		path := filepath.Join(callerGeoDir, fileName)
+		handle, err := openWithoutFollowing(path, windows.GENERIC_READ, false)
+		if errors.Is(err, os.ErrNotExist) && ours == nil {
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		theirs := os.NewFile(uintptr(handle), path)
+		defer theirs.Close()
+		if ours == nil || !sameContents(ours, theirs) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func sameContents(a, b *os.File) bool {
+	ofA, errA := a.Stat()
+	ofB, errB := b.Stat()
+	if errA != nil || errB != nil || ofA.Size() != ofB.Size() {
+		return false
+	}
+	partA, partB := make([]byte, 1<<20), make([]byte, 1<<20)
+	for {
+		n, errA := io.ReadFull(a, partA)
+		m, errB := io.ReadFull(b, partB)
+		if !bytes.Equal(partA[:n], partB[:m]) {
+			return false
+		}
+		if errA != nil || errB != nil {
+			return errors.Is(errA, io.EOF) || errors.Is(errA, io.ErrUnexpectedEOF)
+		}
 	}
 }
 
@@ -342,9 +405,13 @@ func copyWithoutFollowing(src, dst string) error {
 // line reaches the caller's event pipe as the reply does, and either would
 // tell the caller what lies behind a path of theirs the service could not
 // take.
-func stageGeoAssets(req *EngineStartRequest) (refusal string) {
+func stageGeoAssets(ctl *CoreController, req *EngineStartRequest) (refusal string) {
 	callerGeoDir := geoAssetsDirOpt(req.Opts["geoAssetsDir"])
-	session, err := serviceDataHome.stageSession(callerGeoDir)
+	running, inUse := ctl.geoFoldersInUse()
+	if !sessionSwapAsked(*req) {
+		running = ""
+	}
+	session, err := serviceDataHome.stageSession(callerGeoDir, running, inUse)
 	if err != nil {
 		refusal = geoAssetsRefusedReply
 		if serviceDataHome.root == "" {

@@ -19,6 +19,12 @@ type engineSession struct {
 	links []string
 	opts  engineOpts
 	run   engineRun
+	// rules are the session's as they were asked for, before its engine filled
+	// in opts.
+	rules flowRules
+	// tookOver: the session took the place of a running one. A stop that names
+	// the other engine was asked by a caller not told yet, and means this one.
+	tookOver bool
 	// over is set as the session's end begins: it dials nothing from then on,
 	// though its engine is closed later.
 	over atomic.Bool
@@ -85,6 +91,12 @@ func (s *engineSession) emit(code int32, message string) {
 // outlives it. Its engine runs on until the second half closes it.
 func (s *engineSession) end() {
 	s.over.Store(true)
+	s.stopLoops()
+}
+
+// stopLoops ends what the core keeps beside the engine, and forgets what it
+// found out.
+func (s *engineSession) stopLoops() {
 	s.stopLiveness()
 	s.stopSelectionWatch()
 	s.stopIPResolve()

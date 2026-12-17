@@ -13,7 +13,8 @@ consumed by the Flutter plugin
 version + sha256. Platforms: Android, Windows, Linux.
 
 The FFI shell is `main.go` (package main, cgo exports). Everything else lives
-under `internal/`. One `CoreController`, one engine at a time.
+under `internal/`. One `CoreController`, one session at a time, which another
+can take the place of while the tunnel stands (*Changing the session*).
 
 ### Decisions already made — do not re-litigate
 
@@ -128,6 +129,7 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 500–507 | Engine lifecycle | text; `[<engine>] <what>`. 504 ends with `: TUN still open` when xray's TUN layer did not close within the stop's 5 s: an old reader can still take packets from the platform's TUN |
 | 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first) and the service has answered, so what was set on the service is to be set again |
 | 509 | ServiceGone | text `[service] Gone`; Windows client builds: the service process that took the client's last subscription or engine start is no longer the service's (not running, uninstalled, or another process id). Once for each process, within half a second of its end, and before 508 when another process took its place. A pipe that breaks, is busy or refuses access with the same process behind it says nothing. It tells nothing about a session: the caller asks `EngineIsRunning` |
+| 510 | SessionSwapEvent | `{"phase":"switching"\|"switched"\|"failed","engine","from"[,"reason":"start"\|"superseded"][,"text"]}` — the steps of a change of session under a standing tunnel, see *Changing the session*. `text` comes with `start` |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
 | 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
 
@@ -162,8 +164,8 @@ an IPv4 one and an IPv6-only one is not; a socket on another loopback address,
 on `[::1]`, or another program's outgoing connection that has the port as its
 local port is no conflict.
 
-`EngineStart` and `EngineIsRunning` return 0, 1 or 2
-(`glitchCoreResult*`). 2 is `glitchCoreResultServiceUnavailable`, on Windows
+`EngineStart` and `EngineIsRunning` return 0, 1 or 2, and a start with
+`"swap":"1"` also 3 (`glitchCoreResult*`). 2 is `glitchCoreResultServiceUnavailable`, on Windows
 client builds only. A start returns it when the service did not get the request
 or its answer did not arrive, and emits no 502; a start the service refused is
 1 with its 502. `EngineIsRunning` returns it when the service gave no usable
@@ -212,6 +214,53 @@ of its system lookups. A start applies the config first and opens
 the tunnel last, so the first flow meets a running engine; a stop closes the
 tunnel first. `outsideNetwork` exists only where the core routes the tunnel
 itself: netlink, which its monitor needs, is closed to apps on Android.
+
+### Changing the session
+
+`EngineStart` with the opt `"swap":"1"` puts a session in the place of the
+running one, of the same engine or the other, and the tunnel stands through it
+(`session_change.go`, `session_handover.go`). It is no reconnect: not one of
+500–504 is sent, so the hotspot, the clock and the app's status do not move.
+
+- It answers 3 (`glitchCoreResultReplace`), with nothing touched and nothing
+  said, when the tunnel cannot stand: no session is up, either side is a proxy
+  session, the request brings a new `tunFd`, or `tunnelSpec` differs. The
+  caller then stops and starts, with its hold (*Traffic block*). The
+  tun2socks variant always answers 3 and lacks the capability `sessionSwap`. A
+  Windows client asks the service whether it knows the opt (`ping`) before it
+  sends it, and answers 3 itself for one that does not.
+- Every other answer begins a change: 510 `switching`, then one end, before
+  the next change begins. `switched` comes after 304 and the new session's 302,
+  and 303 follows once its link is up; stats (300) are the old session's before
+  it and the new one's, from nothing, after it. `failed` leaves the old session
+  as it was: `start` with the reason, where the new engine did not start, or
+  `superseded`, since the last change asked for wins. A stop ends the session
+  and the change with it; after its 503 no 510 comes.
+- No question is asked of the new server first. Flows move as soon as its engine
+  runs, and the link's state comes from liveness, as after any start.
+- The new engine starts beside the old one (`prepare`), under `coreMutex`.
+  `handOver` is the one moment: `sessionGen` moves by compare-and-swap against
+  a stop, and the `flowSwitch` points at the new session. What a client hears
+  is ordered by `turn`, held across the events; the sink must not call back
+  into a start, a stop or a replay from one.
+- The old session is *retired*: for `sessionDrain` it goes on carrying its
+  flows, then its server connections and its engine are closed. Its direct
+  flows go on until the app closes them, through any number of later changes,
+  as long as the rules are the same (`flowRules`: routing, DNS, sniffing, the geo
+  folder); with others they go with the drain. A stop ends every retired
+  session.
+- mihomo holds one config for the process. A mihomo session is prepared as a
+  parsed config and begins with `ApplyConfig`, which suspends mihomo's tunnel:
+  `mihomoGate` holds the flows that arrive meanwhile, and `mihomoDoor` takes in
+  again one that was already past it. Whatever applies a config while flows can
+  arrive shuts that gate. `mihomoRuns` says whose config is in; only that
+  session empties mihomo as it leaves.
+- Two WireGuard devices with one key take the server's answers from each other,
+  so a retired session that shares a key with the new one gets no drain
+  (`sharesPeer`).
+- The service stages a change's geo files in the running session's own folder
+  when they are the same, and never removes the folder of a session that runs
+  or is about to.
 
 ### Fake addresses
 
@@ -400,12 +449,15 @@ through it.
 
 ### Controller concurrency
 
-- `coreMutex` guards engine start/stop bodies; quick flags are atomics.
+- `coreMutex` guards the bodies of starts, changes and stops; quick flags are
+  atomics. Locks are taken in the order `coreMutex`, `turn`, `statsMu`,
+  `mihomoParseMu`, `mihomoConfigMu`.
   `emitStatus` takes only the deferred queue's leaf lock, never held across a
   callback, and is safe under `coreMutex`.
-- `mihomoConfigMu` serializes Mihomo config changes with liveness resets. A
-  reset holds it without taking `coreMutex`, which may be held by a stop
-  waiting on liveness.
+- `mihomoConfigMu` serializes what Mihomo runs: starts, changes, stops and
+  liveness resets. A reset holds it without taking `coreMutex`, which may be
+  held by a stop waiting on liveness. The parsing of a config, long with large
+  lists, has `mihomoParseMu` instead.
 - While an FFI export runs (`inFFICall`), callbacks are deferred to one
   goroutine that delivers them in order (`deferredStatus`) — never invoke the
   sink synchronously from a leaf FFI call, and never drop an event for it.

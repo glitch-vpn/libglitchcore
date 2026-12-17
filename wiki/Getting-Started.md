@@ -177,6 +177,7 @@ Everything the caller needs to render arrives on the status port as
 |---|---|
 | 500–507 | engine lifecycle: connecting, connected, error, disconnecting, disconnected, already running, conflict, stop rejected |
 | 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state, the logs' verbosity, the connection inspector, the memory limit) has to be set again |
+| 510 | `{"phase":"switching"\|"switched"\|"failed","engine","from","reason","text"}` — the steps of a change of session under a standing tunnel, see *Changing the server without a reconnect* |
 | 509 | `[service] Gone`: on Windows, the service process the client used has ended or another one took its place; sent once for each process, and before 508. Ask `EngineIsRunning` whether a session survives |
 | 300 / 301 | traffic + memory stats (1 Hz), stats error; rx/tx are the session's proxied traffic on every engine, direct-routed traffic excluded |
 | 302 | connected server: name, host, port, protocol, and the whole pool |
@@ -239,6 +240,30 @@ Event 601 can report an adapter error with `on:true` because the frame
 filters are active. Repair may stop the service to release its dynamic frame
 permit. Xray resolves its servers' names through the physical interface's DNS
 servers while the switch is on or a tunnel is up. Trial IDs fit in a JSON safe integer.
+
+**Changing the server without a reconnect**
+
+Where `CoreCapabilities` lists `sessionSwap`, `EngineStart` with the opt
+`"swap":"1"` over a running session puts the new one in its place and leaves
+the tunnel standing. The new engine starts beside the old one; from then on new
+connections go through it, and those to the old server are closed two seconds
+later. Connections that go direct are kept while the routing, DNS and sniffing
+settings and the geo files are the same. The engine may be the other one.
+
+| Answer | Meaning |
+|---|---|
+| 0 | The change is under way. Event 510 says how it ends |
+| 1 | The request is no good. Event 510 has said so, and the old session runs on |
+| 2 | The service did not answer, as for any start |
+| 3 | The tunnel cannot stand through this change: no session is up, one of the two is a proxy session, or IPv6, the MTU, `localNetworksDirect` or the `tunFd` differ. Nothing was touched; stop the session and start the new one |
+
+Events: 510 `switching`; 302 with the new server; 510 `switched`; 303 once the
+link is up. Instead of `switched` a change can end in `failed`, with the old
+session running as before: `reason` `start`, and why in `text`, or
+`superseded` when another change was asked for meanwhile, which wins. None of
+500–504 is sent, unless the session is stopped: `EngineStop` at any moment ends
+the session and the change, with 503 and 504 and no more 510. Traffic and
+duration start from nothing at `switched`.
 
 **Replacing a session**
 

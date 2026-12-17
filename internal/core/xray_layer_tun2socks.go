@@ -14,7 +14,7 @@ import (
 // xrayFeed holds nothing here: the bridge ends its flows as it stops.
 type xrayFeed struct{}
 
-func (xrayFeed) closeFlows() {}
+func (xrayFeed) endFlows(func(sessionFlow) bool) {}
 
 // openXrayTunLayer puts the tun2socks bridge in front of the instance: one
 // bridge proxy per inbound tag a flow can enter by.

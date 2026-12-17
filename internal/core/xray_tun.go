@@ -26,9 +26,9 @@ var errNoTunFd = errors.New("no TUN fd")
 // xrayFeed is what feeds a run: the tunnel's flows, nil in proxy mode.
 type xrayFeed struct{ flows *xrayTunHandler }
 
-func (f xrayFeed) closeFlows() {
+func (f xrayFeed) endFlows(refuses func(sessionFlow) bool) {
 	if f.flows != nil {
-		f.flows.closeUDPFlows()
+		f.flows.flows.end(refuses)
 	}
 }
 
@@ -42,7 +42,7 @@ func (x *CoreController) openXrayTunLayer(platform *tunCopy, run *xrayRun) error
 	if platform.fd < 0 && runtime.GOOS != "windows" {
 		return errNoTunFd
 	}
-	if err := x.claimTunnel(tunnelSpecOf(run.session.opts.routing), platform); err != nil {
+	if err := x.claimTunnel(tunnelSpecOf(run.session.opts), platform); err != nil {
 		return fmt.Errorf("open tun: %w", err)
 	}
 	return x.tunnel.open(run.flows)

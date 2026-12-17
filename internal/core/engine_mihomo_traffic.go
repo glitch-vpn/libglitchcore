@@ -6,8 +6,8 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/netip"
 	"slices"
-	"sync"
 	"sync/atomic"
 
 	"github.com/metacubex/mihomo/adapter"
@@ -72,7 +72,7 @@ func (r *mihomoRun) followOutbounds(cfg *mihomoCfg.Config) {
 			continue
 		}
 		leaf := mihomoLeafClass(outbound.Type())
-		followed := &followedOutbound{ProxyAdapter: outbound.ProxyAdapter, flows: &r.flows, kind: mihomoFlowKind{leaf, r.configs}}
+		followed := &followedOutbound{ProxyAdapter: outbound.ProxyAdapter, run: r, leaf: leaf, config: r.parsed}
 		switch {
 		case leaf == mihomoLeafGroup:
 			continue
@@ -88,9 +88,10 @@ func (r *mihomoRun) followOutbounds(cfg *mihomoCfg.Config) {
 // followedOutbound is a leaf outbound whose flows are its session's.
 type followedOutbound struct {
 	C.ProxyAdapter
-	flows *mihomoFlows
-	kind  mihomoFlowKind
-	count *mihomoCount // nil for an outbound that reaches no server
+	run    *mihomoRun
+	leaf   mihomoLeaf
+	config int          // the session's config the outbound is of
+	count  *mihomoCount // nil for an outbound that reaches no server
 }
 
 // ofNoUser is true of a dial mihomo or the core makes for itself: its DNS
@@ -104,8 +105,8 @@ func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata
 	if err != nil || ofNoUser(metadata) {
 		return conn, err
 	}
-	flow := &countedConn{Conn: conn, flows: o.flows, count: o.count}
-	if !o.flows.add(flow, o.kind) {
+	flow := &mihomoTCPFlow{Conn: conn, outbound: o}
+	if !o.run.flows.add(flow) {
 		_ = conn.Close()
 		return nil, errSessionEnded
 	}
@@ -117,79 +118,22 @@ func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.
 	if err != nil || ofNoUser(metadata) {
 		return conn, err
 	}
-	flow := &countedPacketConn{PacketConn: conn, flows: o.flows, count: o.count}
-	if !o.flows.add(flow, o.kind) {
-		_ = conn.Close()
+	flow := &mihomoUDPFlow{PacketConn: conn, outbound: o, app: netip.AddrPortFrom(metadata.SrcIP.Unmap(), metadata.SrcPort),
+		host: metadata.Host, first: netip.AddrPortFrom(metadata.DstIP.Unmap(), metadata.DstPort)}
+	o.run.sockets.Store(flow.app, flow)
+	if !o.run.flows.add(flow) {
+		_ = flow.Close()
 		return nil, errSessionEnded
 	}
 	return flow, nil
 }
 
-// mihomoFlows are the flows a session's outbounds carry, from their dial to
-// their close.
-type mihomoFlows struct {
-	mu   sync.Mutex
-	open map[io.Closer]mihomoFlowKind
-	// servedSince is the first config whose outbounds may still reach a
-	// server; ended refuses every flow. A dial under way as either moves is
-	// closed when it comes back.
-	servedSince int
-	ended       bool
-}
-
-// mihomoFlowKind is what carries a flow: an outbound of the session's config
-// of that number.
-type mihomoFlowKind struct {
-	leaf   mihomoLeaf
-	config int
-}
-
-func (f *mihomoFlows) add(flow io.Closer, kind mihomoFlowKind) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.refusesLocked(kind) {
-		return false
-	}
-	if f.open == nil {
-		f.open = map[io.Closer]mihomoFlowKind{}
-	}
-	f.open[flow] = kind
-	return true
-}
-
-func (f *mihomoFlows) refusesLocked(kind mihomoFlowKind) bool {
-	return f.ended || kind.leaf == mihomoLeafServer && kind.config < f.servedSince
-}
-
-func (f *mihomoFlows) forget(flow io.Closer) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.open, flow)
-}
-
-// endServersBefore ends the flows that outbounds of an earlier config carry to
-// a server.
-func (f *mihomoFlows) endServersBefore(config int) {
-	f.close(func() { f.servedSince = config })
-}
-
-func (f *mihomoFlows) end() {
-	f.close(func() { f.ended = true })
-}
-
-// close ends the open flows that are refused once narrow has run.
-func (f *mihomoFlows) close(narrow func()) {
-	f.mu.Lock()
-	narrow()
-	var refused []io.Closer
-	for flow, kind := range f.open {
-		if f.refusesLocked(kind) {
-			refused = append(refused, flow)
-		}
-	}
-	f.mu.Unlock()
-	for _, flow := range refused {
-		_ = flow.Close()
+// toServerBefore picks the flows that outbounds of an earlier config than that
+// carry to a server.
+func toServerBefore(config int) func(sessionFlow) bool {
+	return func(flow sessionFlow) bool {
+		o := flow.(interface{ carrier() *followedOutbound }).carrier()
+		return o.leaf == mihomoLeafServer && o.config < config
 	}
 }
 
@@ -205,87 +149,111 @@ func (c *mihomoCount) received(n int64) {
 	}
 }
 
-// countedConn counts on every path the relay takes: plain and buffer reads
+// mihomoTCPFlow counts on every path the relay takes: plain and buffer reads
 // and writes, and the count functions it collects when it unwraps a
 // connection for a direct copy. It is not replaceable, or the relay would
 // unwrap past it and the bytes would go uncounted.
-type countedConn struct {
+type mihomoTCPFlow struct {
 	C.Conn
-	flows *mihomoFlows
-	count *mihomoCount
+	outbound *followedOutbound
 }
 
-func (c *countedConn) Close() error {
-	c.flows.forget(c)
+func (c *mihomoTCPFlow) carrier() *followedOutbound { return c.outbound }
+
+func (c *mihomoTCPFlow) direct() bool { return c.outbound.leaf == mihomoLeafDirect }
+
+func (c *mihomoTCPFlow) Close() error {
+	c.outbound.run.flows.forget(c)
 	return c.Conn.Close()
 }
 
-func (c *countedConn) Read(b []byte) (int, error) {
+func (c *mihomoTCPFlow) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	c.count.received(int64(n))
+	c.outbound.count.received(int64(n))
 	return n, err
 }
 
-func (c *countedConn) Write(b []byte) (int, error) {
+func (c *mihomoTCPFlow) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
-	c.count.sent(int64(n))
+	c.outbound.count.sent(int64(n))
 	return n, err
 }
 
-func (c *countedConn) ReadBuffer(buffer *buf.Buffer) error {
+func (c *mihomoTCPFlow) ReadBuffer(buffer *buf.Buffer) error {
 	err := c.Conn.ReadBuffer(buffer)
-	c.count.received(int64(buffer.Len()))
+	c.outbound.count.received(int64(buffer.Len()))
 	return err
 }
 
-func (c *countedConn) WriteBuffer(buffer *buf.Buffer) error {
+func (c *mihomoTCPFlow) WriteBuffer(buffer *buf.Buffer) error {
 	n := buffer.Len()
 	err := c.Conn.WriteBuffer(buffer)
-	c.count.sent(int64(n))
+	c.outbound.count.sent(int64(n))
 	return err
 }
 
-func (c *countedConn) UnwrapReader() (io.Reader, []N.CountFunc) {
-	return c.Conn, []N.CountFunc{func(n int64) { c.count.received(n) }}
+func (c *mihomoTCPFlow) UnwrapReader() (io.Reader, []N.CountFunc) {
+	return c.Conn, []N.CountFunc{func(n int64) { c.outbound.count.received(n) }}
 }
 
-func (c *countedConn) UnwrapWriter() (io.Writer, []N.CountFunc) {
-	return c.Conn, []N.CountFunc{func(n int64) { c.count.sent(n) }}
+func (c *mihomoTCPFlow) UnwrapWriter() (io.Writer, []N.CountFunc) {
+	return c.Conn, []N.CountFunc{func(n int64) { c.outbound.count.sent(n) }}
 }
 
-func (c *countedConn) ReaderReplaceable() bool { return false }
+func (c *mihomoTCPFlow) ReaderReplaceable() bool { return false }
 
-func (c *countedConn) WriterReplaceable() bool { return false }
+func (c *mihomoTCPFlow) WriterReplaceable() bool { return false }
 
-func (c *countedConn) Upstream() any { return c.Conn }
+func (c *mihomoTCPFlow) Upstream() any { return c.Conn }
 
-type countedPacketConn struct {
+// mihomoUDPFlow is every datagram of one app's socket: mihomo keeps them on the
+// outbound its first one took.
+type mihomoUDPFlow struct {
 	C.PacketConn
-	flows *mihomoFlows
-	count *mihomoCount
+	outbound *followedOutbound
+	app      netip.AddrPort
+	// Where the first datagram went, by name or by address.
+	host  string
+	first netip.AddrPort
 }
 
-func (c *countedPacketConn) Close() error {
-	c.flows.forget(c)
+func (c *mihomoUDPFlow) carrier() *followedOutbound { return c.outbound }
+
+func (c *mihomoUDPFlow) direct() bool { return c.outbound.leaf == mihomoLeafDirect }
+
+func (c *mihomoUDPFlow) Close() error {
+	c.outbound.run.sockets.CompareAndDelete(c.app, c)
+	c.outbound.run.flows.forget(c)
 	return c.PacketConn.Close()
 }
 
-func (c *countedPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+// goesTo reports whether destination is the one the flow was opened for.
+func (c *mihomoUDPFlow) goesTo(destination netip.AddrPort) bool {
+	if destination.Port() != c.first.Port() {
+		return false
+	}
+	if name, ok := fakeAddressName(destination.Addr()); ok {
+		return name == c.host
+	}
+	return destination.Addr().Unmap() == c.first.Addr()
+}
+
+func (c *mihomoUDPFlow) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, addr, err := c.PacketConn.ReadFrom(b)
-	c.count.received(int64(n))
+	c.outbound.count.received(int64(n))
 	return n, addr, err
 }
 
-func (c *countedPacketConn) WaitReadFrom() ([]byte, func(), net.Addr, error) {
+func (c *mihomoUDPFlow) WaitReadFrom() ([]byte, func(), net.Addr, error) {
 	data, put, addr, err := c.PacketConn.WaitReadFrom()
-	c.count.received(int64(len(data)))
+	c.outbound.count.received(int64(len(data)))
 	return data, put, addr, err
 }
 
-func (c *countedPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+func (c *mihomoUDPFlow) WriteTo(b []byte, addr net.Addr) (int, error) {
 	n, err := c.PacketConn.WriteTo(b, addr)
-	c.count.sent(int64(n))
+	c.outbound.count.sent(int64(n))
 	return n, err
 }
 
-func (c *countedPacketConn) Upstream() any { return c.PacketConn }
+func (c *mihomoUDPFlow) Upstream() any { return c.PacketConn }

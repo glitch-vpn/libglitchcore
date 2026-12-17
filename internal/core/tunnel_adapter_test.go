@@ -14,8 +14,6 @@ import (
 
 	"github.com/metacubex/gvisor/pkg/tcpip/link/channel"
 	tun "github.com/metacubex/sing-tun"
-
-	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 // adapterTun is a tunnel's device: closing it ends the tunnel and not the
@@ -36,7 +34,7 @@ func (d adapterTun) Close() error {
 
 // openAdapterTunnel claims and opens a tunnel as an engine's start does.
 func openAdapterTunnel(x *CoreController) error {
-	if err := x.claimTunnel(tunnelSpecOf(routing.Profile{}), &tunCopy{fd: -1}); err != nil {
+	if err := x.claimTunnel(tunnelSpecOf(engineOpts{}), &tunCopy{fd: -1}); err != nil {
 		return err
 	}
 	return x.tunnel.open(&namedSession{})

@@ -58,7 +58,7 @@ func TestMihomoFlows_OfTwoSessionsDoNotMix(t *testing.T) {
 	newer, newerFlows := open()
 	_, _ = olderFlows["proxy-0"].Write(make([]byte, 70))
 	_, _ = newerFlows["proxy-0"].Write(make([]byte, 3))
-	older.flows.end()
+	older.flows.end(everyFlow)
 	for name, flow := range olderFlows {
 		if !closedFlow(flow) {
 			t.Errorf("%s of the ended session stands", name)

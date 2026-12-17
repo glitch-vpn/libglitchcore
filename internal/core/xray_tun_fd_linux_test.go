@@ -101,7 +101,7 @@ func TestXrayTunLayer_CarriesTCPOverThePlatformsFd(t *testing.T) {
 	inst := startTunInstance(t, prof, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, tcpEcho(t))
 	x := &CoreController{}
 	tunEnd, appEnd := fdPair(t)
-	if err := x.openXrayTunLayer(&tunCopy{fd: tunEnd}, &xrayRun{session: &engineSession{opts: engineOpts{routing: prof}}, inst: inst.Instance}); err != nil {
+	if err := x.openXrayTunLayer(&tunCopy{fd: tunEnd}, &xrayRun{session: &engineSession{opts: engineOpts{routing: prof, tunMTU: defaultTunMTU}}, inst: inst.Instance}); err != nil {
 		t.Fatalf("start the layer: %v", err)
 	}
 	t.Cleanup(x.closeTunnel)
@@ -145,7 +145,7 @@ func TestXrayTunLayer_LeavesNoEventfdsOrFdsAcrossSessions(t *testing.T) {
 	session := func() {
 		tunEnd, appEnd := fdPair(t)
 		defer unix.Close(appEnd)
-		if err := x.openXrayTunLayer(&tunCopy{fd: tunEnd}, &xrayRun{session: &engineSession{opts: engineOpts{routing: prof}}, inst: inst.Instance}); err != nil {
+		if err := x.openXrayTunLayer(&tunCopy{fd: tunEnd}, &xrayRun{session: &engineSession{opts: engineOpts{routing: prof, tunMTU: defaultTunMTU}}, inst: inst.Instance}); err != nil {
 			t.Fatalf("start the layer: %v", err)
 		}
 		x.closeTunnel()

@@ -771,6 +771,31 @@ func ResolvesNamesLocally(links []string) bool {
 	return false
 }
 
+// DeviceKeys are the private keys of the WireGuard and AmneziaWG devices a
+// session brings up, for its exit and for the servers its routes name.
+func DeviceKeys(links []string, prof routing.Profile) []string {
+	if prof.Targets != nil {
+		for _, server := range prof.Targets.Servers {
+			links = append(links[:len(links):len(links)], server.Link)
+		}
+	}
+	var keys []string
+	for _, link := range links {
+		if !awgconfig.IsLink(strings.TrimSpace(link)) {
+			continue
+		}
+		ini, err := awgconfig.NormalizeToINI(link)
+		if err != nil {
+			continue
+		}
+		device, _ := awgconfig.ParseINI(ini)
+		if key, err := awgconfig.KeyBytes(device["privatekey"]); err == nil {
+			keys = append(keys, string(key))
+		}
+	}
+	return keys
+}
+
 // policyKey is an entry's name in mihomo's nameserver-policy form: a suffix as
 // "+.name", an exact name as itself, a geosite list by its code. A keyword or
 // a regular expression has no form there and an address matches no query, so

@@ -178,6 +178,8 @@ var (
 func (x *CoreController) replyAlreadyRunning(s *engineSession) int32 {
 	label := engineDisplayName(s.engine)
 	endReplaceHold("the session is up already")
+	x.turn.Lock()
+	defer x.turn.Unlock()
 	x.emitStatus(EngineAlreadyRunning, fmt.Sprintf("[%s] Already running", label))
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", label))
@@ -208,7 +210,7 @@ func (x *CoreController) startSession(engine string, req EngineStartRequest, lin
 		}
 		return x.replyAlreadyRunning(current)
 	}
-	s := &engineSession{x: x, engine: engine, opts: o}
+	s := &engineSession{x: x, engine: engine, opts: o, rules: flowRulesOf(o)}
 	if s.links, err = links(req.Config); err != nil {
 		x.emitEngineError(label, "invalid config", err)
 		return glitchCoreResultError
@@ -264,18 +266,26 @@ func (x *CoreController) prepareStartLocked(s *engineSession) (already bool, err
 	return false, nil
 }
 
+// sessionWatches is what the core keeps beside a session's engine.
+type sessionWatches struct {
+	// selectServer names the server in use, and goes on following it.
+	selectServer func()
+	echo         ipResolveConfig
+	link         livenessParams
+}
+
 // watch makes the session the controller's current one and begins what the
 // core keeps beside its engine. The exit echo is armed before the liveness loop
 // starts: a link-up that comes first finds nothing armed and is dropped, and
 // the session never gets an IPEvent.
-func (x *CoreController) watch(s *engineSession, selectServer func(), echo ipResolveConfig, link livenessParams) {
+func (x *CoreController) watch(s *engineSession, w sessionWatches) {
 	x.current.Store(s)
 	if x.sessionGen.Load() != s.mark {
 		s.over.Store(true)
 	}
-	selectServer()
-	s.configureIPResolve(echo)
-	s.startLiveness(link)
+	w.selectServer()
+	s.configureIPResolve(w.echo)
+	s.startLiveness(w.link)
 }
 
 // closeCurrentLocked is the second half of the current session's end: its
@@ -288,6 +298,7 @@ func (x *CoreController) closeCurrentLocked() {
 	s.end()
 	x.closeTunnelLayer()
 	s.run.close()
+	x.endRetiredSessions()
 	x.current.Store(nil)
 	log.Printf("[%s] stopped", engineDisplayName(s.engine))
 }
@@ -336,13 +347,12 @@ func (x *CoreController) finishStart(s *engineSession, err error) {
 		}
 		return
 	}
-	stale := x.sessionGen.Load() != s.mark
-	if stale {
+	finishReplaceStart(s.mark, "the start finished")
+	x.turn.Lock()
+	defer x.turn.Unlock()
+	if x.sessionGen.Load() != s.mark {
 		// The stop can have run before the start armed the session's loops.
 		s.end()
-	}
-	finishReplaceStart(s.mark, "the start finished")
-	if stale {
 		log.Printf("[%s] stopped during startup; not publishing connected state", label)
 		return
 	}
@@ -355,10 +365,19 @@ func (x *CoreController) finishStart(s *engineSession, err error) {
 func (x *CoreController) stopSession(engine string) int32 {
 	label := engineDisplayName(engine)
 	noteReplaceStop()
+	x.turn.Lock()
+	defer x.turn.Unlock()
+	current := x.current.Load()
+	// Either engine of a change is the session's, for a caller that has not
+	// heard how it went.
+	if current != nil && (x.change != nil || current.tookOver) {
+		engine, label = current.engine, engineDisplayName(current.engine)
+	}
 	if !x.engaged(engine) {
 		x.emitStatus(EngineStopRejectedNotRunning, fmt.Sprintf("[%s] Stop rejected: not running", label))
 		return glitchCoreResultError
 	}
+	x.change = nil
 	x.stopStats()
 	stopGen := x.endCurrentSession()
 	x.emitStatus(EngineDisconnecting, fmt.Sprintf("[%s] Disconnecting", label))
