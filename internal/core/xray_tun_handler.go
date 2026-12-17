@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	tun "github.com/metacubex/sing-tun"
 	sbuf "github.com/metacubex/sing/common/buf"
 	SM "github.com/metacubex/sing/common/metadata"
 	SN "github.com/metacubex/sing/common/network"
@@ -18,11 +17,10 @@ import (
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport"
 
-	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
-// xrayTunHandler takes sing-tun's flows into xray: the app's under the app
+// xrayTunHandler takes the tunnel's flows into xray: the app's under the app
 // tag, a flow whose process a rule names under the force-proxy or
 // force-direct tag, so the tiers' blocks still meet it.
 type xrayTunHandler struct {
@@ -38,7 +36,7 @@ type xrayTunHandler struct {
 	udpFlows map[xrayUDPKey]*xrayUDPFlow
 }
 
-var _ tun.Handler = (*xrayTunHandler)(nil)
+var _ sessionFlows = (*xrayTunHandler)(nil)
 
 // inboundFor picks the inbound a flow from src enters by.
 func (h *xrayTunHandler) inboundFor(network string, src netip.AddrPort) (*xrayInbound, error) {
@@ -56,13 +54,6 @@ func (h *xrayTunHandler) inboundFor(network string, src netip.AddrPort) (*xrayIn
 		}
 	}
 	return h.app, nil
-}
-
-// PrepareConnection is asked for ICMP alone on the gVisor stack. No route
-// declines the echo request, so the stack drops it: nothing answers a ping
-// the exit never carried.
-func (h *xrayTunHandler) PrepareConnection(string, SM.Socksaddr, SM.Socksaddr, tun.DirectRouteContext, time.Duration) (tun.DirectRouteDestination, error) {
-	return nil, nil
 }
 
 func (h *xrayTunHandler) NewConnection(_ context.Context, conn net.Conn, metadata SM.Metadata) error {
@@ -253,8 +244,4 @@ func (h *xrayTunHandler) closeUDPFlows() {
 	for _, flow := range flows {
 		flow.close()
 	}
-}
-
-func (h *xrayTunHandler) NewError(_ context.Context, err error) {
-	logfmt.Warnf("[tun] %v", err)
 }
