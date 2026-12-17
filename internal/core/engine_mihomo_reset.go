@@ -11,7 +11,6 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/listener"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 )
@@ -38,9 +37,6 @@ func (x *CoreController) resetMihomoConnections(mark int64, parse func() (*mihom
 		return
 	}
 	mihomoTunnel.OnSuspend()
-	// ApplyConfig always examines the TUN. Its equality check uses the last
-	// applied settings, including the fd already owned by the listener.
-	cfg.General.Tun = listener.LastTunConf
 	closeMihomoProxies()
 	closeMihomoConnections(false)
 	resolvers := []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}

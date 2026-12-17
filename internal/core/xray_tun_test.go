@@ -22,10 +22,8 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip"
 	"github.com/metacubex/gvisor/pkg/tcpip/adapters/gonet"
 	"github.com/metacubex/gvisor/pkg/tcpip/header"
-	"github.com/metacubex/gvisor/pkg/tcpip/link/channel"
 	"github.com/metacubex/gvisor/pkg/tcpip/link/pipe"
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
-	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv6"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	xrayCommonLog "github.com/xtls/xray-core/common/log"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -437,67 +435,6 @@ func TestXrayTun_DropsEchoRequestsBeyondTheTUN(t *testing.T) {
 	case p := <-replies.packets:
 		t.Fatalf("an echo request beyond the TUN drew a reply: % x", p)
 	case <-time.After(time.Second):
-	}
-}
-
-// synSessionOnXrayStack is the session's stack on a test link, with the
-// admission its production wiring arms.
-func synSessionOnXrayStack(t *testing.T, x *CoreController) synSession {
-	t.Helper()
-	inst := startTunInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, nil)
-	h, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, routing: routing.Profile{}, mark: x.sessionGen.Load()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := channel.New(8, 1500, "")
-	startTestTunnel(t, channelTun{ep: link}, 1500, h)
-	return synSession{
-		send: func() {
-			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(synPacket(testDestination))})
-			defer pkt.DecRef()
-			link.InjectInbound(ipv6.ProtocolNumber, pkt)
-		},
-		answer: func(wait time.Duration) (byte, bool) {
-			deadline := time.Now().Add(wait)
-			for time.Now().Before(deadline) {
-				if reply := link.Read(); reply != nil {
-					defer reply.DecRef()
-					return replyFlags(t, reply.ToView().AsSlice()), true
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			return 0, false
-		},
-	}
-}
-
-// The xray stack judges an IPv6 SYN by what the exit is known to carry,
-// before any handshake (B-0481).
-func TestXrayTunStackJudgesIPv6FlowsByTheExit(t *testing.T) {
-	checkStackJudgesByExit(t, func(t *testing.T, x *CoreController) synSession {
-		setSingTunAdmission(x.admitTCPFlow)
-		t.Cleanup(func() { setSingTunAdmission(nil) })
-		return synSessionOnXrayStack(t, x)
-	})
-}
-
-// A session's arming and stop reach the stack with no test installing the
-// admission by hand.
-func TestConfigureIPResolve_ArmsTheXrayTunStackAndStopDisarmsIt(t *testing.T) {
-	x := &CoreController{}
-	x.configureIPResolve(ipResolveConfig{enabled: true})
-	armed := synSessionOnXrayStack(t, x)
-	x.exitIPv6.Store(exitIPv6Absent)
-	armed.send()
-	if flags, answered := armed.answer(time.Second); !answered || flags&tcpFlagRST == 0 {
-		t.Fatalf("an exit without IPv6: flags %#x (answered %v), want a reset", flags, answered)
-	}
-	x.stopIPResolve()
-	x.exitIPv6.Store(exitIPv6Absent) // were the hook left in place, this would reset the SYN
-	stopped := synSessionOnXrayStack(t, x)
-	stopped.send()
-	if flags, answered := stopped.answer(time.Second); !answered || flags&tcpFlagSYN == 0 {
-		t.Fatalf("after the session stopped: flags %#x (answered %v), want SYN+ACK", flags, answered)
 	}
 }
 

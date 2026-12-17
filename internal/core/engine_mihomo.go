@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -19,14 +18,12 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
-	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 	"github.com/metacubex/mihomo/common/observable"
 	"github.com/metacubex/mihomo/component/geodata"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
-	"github.com/metacubex/mihomo/listener"
 	"github.com/metacubex/mihomo/listener/inner"
 	mihomoLog "github.com/metacubex/mihomo/log"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
@@ -307,47 +304,6 @@ func (x *CoreController) HandleMihomoStart(req EngineStartRequest) int32 {
 	return glitchCoreResultSuccess
 }
 
-// mihomoTunInbound is mihomo's own TUN. An fd is a platform's VpnService TUN
-// (Android), left as that platform sets it up. Without one mihomo creates the
-// adapter on any platform that has none from its caller, and the user's MTU
-// and UDP timeout (SetTun2SocksConfig) apply; mihomo reads the app behind the
-// adapter's flows, so the process rules lead. On Windows the strict route
-// keeps DNS from leaving by another interface than the TUN: auto-route gives
-// the adapter its DNS and metric, and the strict route stops Windows'
-// multi-homed resolution and an on-link LAN resolver from answering past the
-// hijack.
-func mihomoTunInbound(dns dnsconfig.Config, fd int) *mihomoconfig.TunInbound {
-	tin := &mihomoconfig.TunInbound{MTU: defaultTunMTU, DNS: dns}
-	if fd >= 0 {
-		// The start's copy: sing-tun closes the fd it's given on teardown,
-		// but ParcelFileDescriptor/NE still owns the original. Until
-		// ApplyConfig takes it, the start's done closes it; left open, it
-		// keeps the platform's VPN interface up after the plugin closes its
-		// own fd.
-		tin.FileDescriptor = fd
-		return tin
-	}
-	tin.Device = desktopAdapterName
-	tin.MTU, tin.UDPTimeoutSec = currentTun2SocksConfig()
-	tin.ProcessFirst = true
-	tin.StrictRoute = runtime.GOOS == "windows"
-	if tin.StrictRoute {
-		tin.RouteAddress = parkedRoutes(false, false)
-	}
-	return tin
-}
-
-func buildMihomoRawConfig(links []string, inbound mihomoconfig.Inbound, opts mihomoconfig.Options, prof routing.Profile) (*mihomoCfg.RawConfig, error) {
-	raw, err := mihomoconfig.BuildRawConfig(links, inbound, opts, prof)
-	if err != nil {
-		return nil, err
-	}
-	if inbound.Tun != nil && len(inbound.Tun.RouteAddress) > 0 {
-		raw.Tun.RouteAddress = parkedRoutes(false, prof.LocalNetworks)
-	}
-	return raw, nil
-}
-
 func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts, mark int64) (err error) {
 	engineStartGate("mihomo", mark)
 	x.coreMutex.Lock()
@@ -367,8 +323,7 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 
 	// Inbound: proxyPort>0 = loopback mixed, no TUN. Bridge (when tun2socks is
 	// linked; Windows + Android via env) = mihomo's tunnel fed in process by a
-	// tun2socks-bridged platform TUN, avoiding mihomo's sing-tun (Wintun
-	// conflict / Android packages.xml block). Else native sing-tun.
+	// tun2socks-bridged platform TUN. Else the core's tunnel feeds it.
 	var inbound mihomoconfig.Inbound
 	var bridge *bridgeSetup
 	switch {
@@ -390,23 +345,18 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		if len(dns.NormalizedServers("")) == 0 {
 			dns.Servers = []string{dnsconfig.DefaultResolver}
 		}
-		tin := mihomoTunInbound(dns, tun.fd)
-		if tun.fd >= 0 {
+		// A platform that hands over an fd routes by app itself; on the
+		// core's own adapter mihomo reads the app behind a flow.
+		ownAdapter := tun.fd < 0
+		if !ownAdapter {
 			// Android cmfa: seed mihomo's system resolver so bootstrap/proxy
 			// hostname resolution works (no-op elsewhere).
 			seedMihomoSystemDNS(plainDNSServers(dns))
 		}
-		inbound = mihomoconfig.Inbound{Tun: tin}
-	}
-
-	// The adapter first: a name another process holds fails the start before
-	// any config is built, and the gate is free again.
-	if inbound.Tun != nil && inbound.Tun.Device != "" {
-		release, err := claimDesktopAdapter()
-		if err != nil {
+		inbound = mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: dns, ProcessFirst: ownAdapter}}
+		if err := x.claimTunnel(tunnelSpecOf(prof), tun); err != nil {
 			return fmt.Errorf("[mihomo] %w", err)
 		}
-		x.desktopAdapterRelease = release
 	}
 
 	// Home dir must be set before BuildConfig - ParseRawConfig loads geo at parse
@@ -415,16 +365,16 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	// override.
 	applyGeoAssetsDir(o.geoAssetsDir)
 	if err := ensureMihomoHome(o.geoAssetsDir); err != nil {
-		x.releaseDesktopAdapter()
+		x.closeTunnel()
 		return fmt.Errorf("[mihomo] %w", err)
 	}
 	startMihomoLogBridge()
 
-	raw, err := buildMihomoRawConfig(links, inbound,
+	raw, err := mihomoconfig.BuildRawConfig(links, inbound,
 		mihomoconfig.Options{Strategy: o.strategy, DisableSniffing: !o.sniffing, ProbeURL: o.probeURL, Fingerprint: o.fingerprint, HopResolver: hopResolver(dns)}, prof)
 	if err != nil {
 		stopMihomoLogBridge()
-		x.releaseDesktopAdapter()
+		x.closeTunnel()
 		return fmt.Errorf("[mihomo] config build: %w", err)
 	}
 	exitNames := mihomoconfig.ProxyNames(links)
@@ -452,7 +402,7 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	if err != nil {
 		mihomoConfigMu.Unlock()
 		stopMihomoLogBridge()
-		x.releaseDesktopAdapter()
+		x.closeTunnel()
 		return fmt.Errorf("[mihomo] config build: %w", err)
 	}
 
@@ -461,15 +411,13 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	}
 	mihomoSessionTraffic.startSession()
 
-	log.Println("[mihomo] applying config")
-	if bridge == nil {
-		tun.take()
+	if x.tunnel != nil {
+		dialMihomoBesideTunnel(x.tunnel)
 	}
-	// ApplyConfig is void but blocks through TUN creation; a cleared TUN Enable
-	// flag is the only success signal (checked below, native TUN mode only).
+
+	log.Println("[mihomo] applying config")
 	applyStarted := time.Now()
 	apply(cfg, true)
-	tunStarted := listener.GetTunConf().Enable
 	var bindErr error
 	if proxyInbound != nil {
 		bindErr = listenProxyInbound(proxyInbound, o.proxyPort)
@@ -480,23 +428,30 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		return bindErr
 	}
 	logTunStep("mihomo config applied", applyStarted)
-	if bridge == nil && proxyPort <= 0 && !tunStarted {
-		mihomoTeardown()
-		x.releaseDesktopAdapter()
-		return fmt.Errorf("[mihomo] TUN listener failed to start (see mihomo logs)")
-	}
-	if bridge != nil {
+	switch {
+	case x.tunnel != nil:
+		flows, err := newMihomoFlows()
+		if err == nil {
+			err = x.tunnel.open(flows)
+		}
+		if err != nil {
+			x.closeTunnel()
+			mihomoTeardown()
+			return fmt.Errorf("[mihomo] %w", err)
+		}
+	case bridge != nil:
 		if err := x.mihomoStartBridge(bridge, prof, dns, tun.take(), mark); err != nil {
 			mihomoTeardown()
 			return fmt.Errorf("[mihomo] tun2socks bridge: %w", err)
 		}
-	} else if proxyPort > 0 {
+	case proxyPort > 0:
 		log.Printf("[mihomo] Proxy mode: mixed SOCKS/HTTP at 127.0.0.1:%d (no TUN)", proxyPort)
 	}
 	if proxyPort <= 0 {
 		if err := noteTrafficBlockTunnel(); err != nil {
+			x.mihomoStopBridge()
+			x.closeTunnel()
 			mihomoTeardown()
-			x.releaseDesktopAdapter()
 			return fmt.Errorf("[mihomo] traffic block: %w", err)
 		}
 	}
@@ -605,13 +560,14 @@ const mihomoTeardownConfig = "log-level: silent"
 func mihomoTeardown() {
 	mihomoConfigMu.Lock()
 	defer mihomoConfigMu.Unlock()
-	// The listeners and the TUN close first, so the resolver stands until no
-	// packet can arrive: a query between the two would otherwise be answered
-	// by mihomo's system client, plain.
+	// The caller has closed the tunnel and the listeners close first, so the
+	// resolver stands until no packet can arrive: a query between the two would
+	// otherwise be answered by mihomo's system client, plain.
 	shutdownStarted := time.Now()
 	closeProxyInbound()
 	executor.Shutdown()
-	logTunStep("mihomo listeners and TUN shut down", shutdownStarted)
+	logTunStep("mihomo listeners shut down", shutdownStarted)
+	forgetMihomoTunnel()
 	closeMihomoProxies()
 	mihomoDirectLookup.set(nil)
 	if empty, err := mihomoCfg.Parse([]byte(mihomoTeardownConfig)); err == nil {
@@ -643,8 +599,8 @@ func (x *CoreController) mihomoStopLocked() {
 		return
 	}
 	x.mihomoStopBridge()
+	x.closeTunnel()
 	mihomoTeardown()
-	x.releaseDesktopAdapter()
 	x.mihomoSession.running.Store(false)
 	log.Println("[mihomo] stopped")
 }

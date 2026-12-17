@@ -12,4 +12,6 @@ import (
 type tunLayerState struct {
 	isTun2socksRunning atomic.Bool
 	tun2socksKey       *engine.Key
+	// Releases desktopAdapterGate for the bridge's adapter; guarded by coreMutex.
+	desktopAdapterRelease func()
 }

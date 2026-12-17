@@ -13,7 +13,7 @@ import (
 )
 
 // Stubs: a build without the with_tun2socks tag (or without xray) runs mihomo on
-// its native sing-tun everywhere and never links the bridge for it.
+// the core's tunnel everywhere and never links the bridge for it.
 func (x *CoreController) mihomoUsesBridge(int) bool { return false }
 
 // bridgeSetup is the bridge's per-session setup, which no build of this kind

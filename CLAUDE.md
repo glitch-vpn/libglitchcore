@@ -21,7 +21,7 @@ under `internal/`. One `CoreController`, one engine at a time.
 |---|---|
 | FFI surface | **Frozen by default.** New data flows ride the status port as new event codes; new knobs ride `EngineStart`'s `Opts` map. A new C export is a last resort: it changes `libglitchcore.h`, forces ffigen regen in the plugin (CI fails on drift) and needs a service IPC command on Windows |
 | Engine composition | Negative build tags `no_xray` / `no_mihomo`; the tagless build links everything. `with_gvisor` is always on in real builds and tests |
-| TUN layer | One per binary, never both. The main variant (no tag) runs both engines on our sing-tun fork (`github.com/glitch-vpn/sing-tun`): mihomo natively, xray on the core's own tunnel (*The tunnel*), fed from sing-tun's gVisor stack into its dispatcher, and links no tun2socks; sing-tun's Wintun binding creates the adapter. The tag `with_tun2socks` puts both on the tun2socks bridge instead, with the bridge's own Wintun binding. "One Wintun binding" means one binding drives the adapter in a process: a package a build links but never calls (sing-tun's Wintun in the alternative, reached through mihomo's listener) does not count. On Windows the main variant's binding loads the `wintun.dll` beside the module that holds the core, by full path and never from the search path (the tun2socks variant's upstream binding loads by name from the executable's directory); no copy of Wintun is built into a binary. The service and an elevated in-process core create the adapter once, in the background (`KeepDesktopAdapter`, which `InitializeController` and the service call, never `Initialize`, so a test cannot create one), under `desktopAdapterGate`; the fork's `New` starts every session of both engines on it, and a session's close clears the routes, addresses and DNS set by hand and leaves the device (and what Windows gives an interface), which goes with the process or the service's orderly stop. A connect tries a failed create again under the gate (`claimDesktopAdapter`, both engines), and a connect that finds the name held by another process fails before either engine builds anything, with the reason in the status (`errAdapterHeld`, naming the other core), rather than run on an adapter that goes with its owner. The keeper is built only where sing-tun drives the TUN (the tun2socks bridge creates its own adapter). xray-core's TUN, WireGuard and masque packages link `golang.zx2c4.com/wintun`, which no config the core builds uses: `go.mod` replaces it with `third_party/wintun`, a stub that refuses every call in the main variant and the upstream binding, copied, under `with_tun2socks`; the CI guard holds the linked package to the stub's file list. `make build TUN_LAYER=tun2socks` builds the alternative. CI builds and tests every composition in both variants |
+| TUN layer | One per binary, never both. The main variant (no tag) runs both engines on our sing-tun fork (`github.com/glitch-vpn/sing-tun`): the core's own tunnel (*The tunnel*) hands each the flows of sing-tun's gVisor stack, xray at its dispatcher and mihomo at its TUN listener's handler, and it links no tun2socks; sing-tun's Wintun binding creates the adapter. The tag `with_tun2socks` puts both on the tun2socks bridge instead, with the bridge's own Wintun binding. "One Wintun binding" means one binding drives the adapter in a process: a package a build links but never calls (sing-tun's Wintun in the alternative, reached through mihomo's listener) does not count. On Windows the main variant's binding loads the `wintun.dll` beside the module that holds the core, by full path and never from the search path (the tun2socks variant's upstream binding loads by name from the executable's directory); no copy of Wintun is built into a binary. The service and an elevated in-process core create the adapter once, in the background (`KeepDesktopAdapter`, which `InitializeController` and the service call, never `Initialize`, so a test cannot create one), under `desktopAdapterGate`; the fork's `New` starts every session of both engines on it, and a session's close clears the routes, addresses and DNS set by hand and leaves the device (and what Windows gives an interface), which goes with the process or the service's orderly stop. A connect tries a failed create again under the gate (`claimDesktopAdapter`, both engines), and a connect that finds the name held by another process fails before a device is opened, with the reason in the status (`errAdapterHeld`, naming the other core), rather than run on an adapter that goes with its owner. The keeper is built only where sing-tun drives the TUN (the tun2socks bridge creates its own adapter). xray-core's TUN, WireGuard and masque packages link `golang.zx2c4.com/wintun`, which no config the core builds uses: `go.mod` replaces it with `third_party/wintun`, a stub that refuses every call in the main variant and the upstream binding, copied, under `with_tun2socks`; the CI guard holds the linked package to the stub's file list. `make build TUN_LAYER=tun2socks` builds the alternative. CI builds and tests every composition in both variants |
 | Licensing | Repo is MIT; compositions with mihomo are GPL-3.0 combined works via `sing`, and so is every main-variant composition with xray, which links sing-tun. Only the xray-only tun2socks variant is GPL-free (the person, 2026-11-05). CI `go list -deps` guards keep excluded engines out of the link, and tun2socks out of the main variant |
 | Deploy builds | A release's libraries come from CI's `make build` (Docker). A Windows machine with mingw and the Dart headers builds the Windows DLL, the service and Wintun into `build_output/ffi/windows` by hand, with the Makefile's tags and ldflags, for an app walked on a local link (`LIBGLITCHCORE_LOCAL`) before a release |
 | Windows elevation | Client library forwards engine commands to the `GlitchVpnCore` system service over named pipes (`useServiceIPC`); proxy mode stays in-process |
@@ -202,6 +202,16 @@ sessions need different tunnels goes there and nowhere else. A connection stays
 with the session that took it; a datagram goes to the one pointed at when it
 arrives. An echo request is dropped in the switch, for every engine.
 
+Mihomo's own TUN stays off (`raw.Tun` is never enabled). What its listener did
+beside the flows is here: `newMihomoFlows` is its handler, with every query for
+port 53 answered by its resolver; `dialMihomoBesideTunnel`, called before the
+config is applied, binds its sockets by `outsideNetwork`, resets its resolvers'
+connections when the default interface changes, and keeps the tunnel's own
+resolver out of its system lookups. A start applies the config first and opens
+the tunnel last, so the first flow meets a running engine; a stop closes the
+tunnel first. `outsideNetwork` exists only where the core routes the tunnel
+itself: netlink, which its monitor needs, is closed to apps on Android.
+
 ### Fake addresses
 
 An app keeps the address fake-ip gave it for longer than a session lasts, so
@@ -230,7 +240,7 @@ config holds no interface for a server. A transport that dials by a way of its
 own has to be brought there (`server_route_test.go` lists those that do pass).
 An address on a network of the machine's own is reached by that network's
 adapter (`interfaceOutside`). With no default route any other dial is refused. A
-loopback server stays unbound. Mihomo binds its own the same way.
+loopback server stays unbound. Mihomo's sockets ask the same function.
 
 The direct outbounds' sockets ask `xrayDirectRoute` in the same place, so they
 too leave by the interface that is the default as they open. They are not the
@@ -384,9 +394,8 @@ continues it. Each reset wakes a fresh probe, including a reset requested by
 Android's `GlitchVpnService.nativeEngineUnderlyingNetwork`. Xray closes
 the session's tracked TCP and UDP sockets. Mihomo parses its session config
 again, closes the old outbounds and the tracked flows that end at a server
-outbound, and applies the new outbounds with `force=false` and the already
-applied TUN settings. Mihomo keeps the listener when its TUN config compares
-equal.
+outbound, and applies the new outbounds with `force=false`. The tunnel stands
+through it.
 
 ### Controller concurrency
 

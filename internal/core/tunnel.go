@@ -45,6 +45,7 @@ type tunnel struct {
 	platform *tunCopy
 	// Frees desktopAdapterGate, once the device's Close has returned.
 	releaseAdapter func()
+	outside        *outsideNetwork // nil where the platform routes
 	flows          flowSwitch
 	device         tun.Tun
 	stack          tun.Stack
@@ -63,8 +64,7 @@ var (
 
 // claimTunnel takes what the tunnel will stand on. Without a platform's fd that
 // is the desktop adapter: it waits for the previous session's Close, or for the
-// keeper's create, and fails when another process holds the name, so a start
-// hears of it before it builds an engine.
+// keeper's create, and fails when another process holds the name.
 func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 	t := &tunnel{spec: spec, platform: platform, releaseAdapter: func() {}}
 	if platform.fd < 0 {
@@ -73,8 +73,13 @@ func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 		if err != nil {
 			return err
 		}
-		t.releaseAdapter = release
 		logTunStep("adapter gate waited", started)
+		outside, err := followOutsideNetwork()
+		if err != nil {
+			release()
+			return fmt.Errorf("follow the default interface: %w", err)
+		}
+		t.releaseAdapter, t.outside = release, outside
 	}
 	x.tunnel = t
 	return nil
@@ -105,7 +110,12 @@ func (x *CoreController) closeTunnel() {
 // open puts the tunnel up with its flows going to session. After an error the
 // caller still closes the tunnel.
 func (t *tunnel) open(session sessionFlows) error {
-	options := tunnelOptions(runtime.GOOS, t.spec, t.platform.take())
+	spec := t.spec
+	spec.ipv6 = spec.ipv6 && machineHasIPv6()
+	options := tunnelOptions(runtime.GOOS, spec, t.platform.take())
+	if t.outside != nil {
+		options.InterfaceMonitor = t.outside.monitor
+	}
 	started := time.Now()
 	device, err := newTunDevice(options)
 	if err != nil {
@@ -148,6 +158,9 @@ func (t *tunnel) close() {
 		_ = t.device.Close()
 		logTunStep("device closed", started)
 	}
+	if t.outside != nil {
+		t.outside.close()
+	}
 	t.releaseAdapter()
 }
 
@@ -178,6 +191,8 @@ func tunnelOptions(goos string, spec tunnelSpec, platformFd int) tun.Options {
 	// query by its port.
 	options.DNSMode = tun.DNSModeHijack
 	if goos != "windows" {
+		options.IPRoute2TableIndex = tun.DefaultIPRoute2TableIndex
+		options.IPRoute2RuleIndex = tun.DefaultIPRoute2RuleIndex
 		if spec.localNetworksDirect {
 			for _, cidr := range routing.LocalNetworkTunBypass {
 				options.Inet4RouteExcludeAddress = append(options.Inet4RouteExcludeAddress, netip.MustParsePrefix(cidr))

@@ -154,12 +154,11 @@ func mihomoFakeSession(t *testing.T, socksPort int, dns dnsconfig.Config) fakeSe
 	t.Helper()
 	// mihomo answers no AAAA on a machine without IPv6, which a CI runner is.
 	t.Setenv("SKIP_SYSTEM_IPV6_CHECK", "1")
-	inbounds := mihomoconfig.Inbound{Tun: mihomoTunInbound(dns, 42)}
+	inbounds := mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: dns}}
 	cfg, err := mihomoconfig.BuildConfig([]string{vlessTestLink}, inbounds, mihomoconfig.Options{}, routing.Profile{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.General.Tun.Enable = false
 	cfg.General.FindProcessMode = process.FindProcessOff
 	target := mihomoconfig.Target([]string{vlessTestLink})
 	if cfg.Proxies[target], err = adapter.ParseProxy(map[string]any{
