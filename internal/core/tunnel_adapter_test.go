@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,6 +39,46 @@ func openAdapterTunnel(x *CoreController) error {
 		return err
 	}
 	return x.tunnel.open(&namedSession{})
+}
+
+// Disconnected says that the TUN is still open while the Close a stop gave up
+// on has not returned, whichever engine reports it.
+func TestReportDisconnected_SaysThatTheTunIsStillOpen(t *testing.T) {
+	prev := tunnelCloseWait
+	t.Cleanup(func() { tunnelCloseWait = prev })
+	tunnelCloseWait = 50 * time.Millisecond
+	closeReturns := make(chan struct{})
+	var closed atomic.Int32
+	replaceTunDevice(t, func(tun.Options) (tun.Tun, error) {
+		return adapterTun{channelTun: channelTun{ep: channel.New(8, 1500, "")}, closed: &closed, closeReturns: closeReturns}, nil
+	})
+	var reports []string
+	setStatusSink(func(code int32, text string) {
+		if code == EngineDisconnected {
+			reports = append(reports, text)
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+
+	x := &CoreController{}
+	if err := openAdapterTunnel(x); err != nil {
+		t.Fatal(err)
+	}
+	x.closeTunnel()
+	x.reportDisconnected("Xray", 1)
+	x.reportDisconnected("mihomo", 1)
+	close(closeReturns)
+	select {
+	case <-x.tunClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tunnel did not close")
+	}
+	x.reportDisconnected("Xray", 1)
+
+	want := []string{"[Xray] Disconnected: TUN still open", "[mihomo] Disconnected: TUN still open", "[Xray] Disconnected"}
+	if !slices.Equal(reports, want) {
+		t.Fatalf("reports = %q, want %q", reports, want)
+	}
 }
 
 // A stop gives up on a Close that hangs and reports the tunnel closed. The
