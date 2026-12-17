@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"slices"
@@ -210,7 +211,7 @@ func TestLogPipeline_ScrubsBeforeThePayload(t *testing.T) {
 
 	var lifecycle []string
 	setStatusSink(func(code int32, message string) { lifecycle = append(lifecycle, message) })
-	globalController.Load().emitStatus(EngineError, `[Xray] Failed to start: parse "`+link+`": invalid port`)
+	globalController.Load().emitStatus(EngineError, startFailureText("Xray", errors.New(`parse "`+link+`": invalid port`)))
 	if len(lifecycle) != 1 || lifecycle[0] != `[Xray] Failed to start: parse "vless://[redacted]": invalid port` {
 		t.Fatalf("EngineError text = %q", lifecycle)
 	}

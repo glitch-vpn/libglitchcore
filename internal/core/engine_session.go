@@ -41,6 +41,10 @@ type engineSession struct {
 // asked for, by a start queued behind it; the stop leaves it to that session.
 var errStopSuperseded = errors.New("a later start owns the engine")
 
+// errEngineConflict ends a start that found the other engine running; the
+// start has said so already.
+var errEngineConflict = errors.New("another engine is already running")
+
 // engaged: running or starting, read without coreMutex, which a start or a
 // stop holds for its whole run; callers reach it from a UI thread.
 func (s *engineSession) engaged() bool {
@@ -237,13 +241,28 @@ func (x *CoreController) prepareStartLocked(s *engineSession, mark int64, stopLo
 
 func startFailureText(label string, err error) string {
 	if errors.Is(err, errAdapterHeld) {
-		return fmt.Sprintf("[%s] Adapter held: %v", label, err)
+		return fmt.Sprintf("[%s] Adapter held: %s", label, logfmt.Scrub(err.Error()))
 	}
 	var taken *portInUseError
 	if errors.As(err, &taken) {
 		return fmt.Sprintf("[%s] Port in use: %s", label, taken.address)
 	}
-	return fmt.Sprintf("[%s] Failed to start: %v", label, err)
+	return fmt.Sprintf("[%s] Failed to start: %s", label, logfmt.Scrub(err.Error()))
+}
+
+// A failed start finishes reporting under coreMutex before another start can
+// take over its redaction and session state.
+func (x *CoreController) reportFailedStart(label string, mark int64, err error) {
+	if err == nil {
+		return
+	}
+	message := startFailureText(label, err)
+	logfmt.Errorf("%s", message)
+	if x.sessionGen.CompareAndSwap(mark, mark+1) {
+		x.clearSessionEvents()
+		x.emitStatus(EngineError, message)
+	}
+	x.endProxySession()
 }
 
 // finishStart is the tail of every engine's start goroutine.
@@ -253,10 +272,6 @@ func (x *CoreController) finishStart(s *engineSession, label string, mark int64,
 		return
 	}
 	if err != nil {
-		message := startFailureText(label, err)
-		logfmt.Errorf("%s", message)
-		x.clearSessionState()
-		x.emitStatus(EngineError, message)
 		return
 	}
 	if x.abortStaleEngineSession(s, mark) {
@@ -286,7 +301,7 @@ func (x *CoreController) stopEngineSession(s *engineSession, label string, stop 
 		}
 		if err != nil {
 			logfmt.Errorf("[%s] Failed to stop: %v", label, err)
-			x.emitStatus(EngineError, fmt.Sprintf("[%s] Failed to stop: %v", label, err))
+			x.emitEngineError(label, "Failed to stop", err)
 			return
 		}
 		s.awaitStartsBefore(stopGen)
@@ -319,6 +334,10 @@ func (x *CoreController) stopEngineInstance(engine string, s *engineSession, sto
 	if s.supersedes(stopGen) {
 		return errStopSuperseded
 	}
+	running := s.running.Load()
 	stopLocked()
+	if running {
+		x.endProxySession()
+	}
 	return nil
 }

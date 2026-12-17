@@ -308,14 +308,13 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		logfmt.Errorf("[Engine] start rejected: unknown engine %q", id)
 		return glitchCoreResultError
 	}
-	x.proxySession.Store(proxyPortFromOpts(req.Opts) > 0)
 	policy, seedErr := ownTrafficFromRequest(req)
 	if seedErr != nil {
 		reason := owntraffic.Reason(seedErr)
 		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", reason)
 		if ownTrafficEnabled() && ownTrafficAdapterFor(id).open != nil {
 			if x != nil {
-				x.emitStatus(EngineError, fmt.Sprintf("[%s] invalid opts: ownTraffic: %v", engineDisplayName(id), reason))
+				x.emitEngineError(engineDisplayName(id), "invalid opts: ownTraffic", reason)
 			}
 			return glitchCoreResultError
 		}

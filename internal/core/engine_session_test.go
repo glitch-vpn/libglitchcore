@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 )
@@ -28,6 +30,32 @@ func TestStartFailureText(t *testing.T) {
 		if got := startFailureText("Xray", test.err); got != test.want {
 			t.Errorf("startFailureText(%v) = %q, want %q", test.err, got, test.want)
 		}
+	}
+}
+
+func TestEmitStatus_PreservesLifecycleTextAndScrubsErrorDetails(t *testing.T) {
+	x := &CoreController{}
+	t.Cleanup(logfmt.ForgetSessionSecretsForTest)
+	logfmt.AddSessionSecrets("Xray", "Connected", "in", "127", "Failed", "Adapter", "bad-login")
+	want := []string{
+		"[Xray] Connected",
+		"[Xray] Port in use: 127.0.0.1:1080",
+		"[Xray] Failed to start: rejected [redacted]",
+		"[Xray] Adapter held: [redacted]: " + errAdapterHeld.Error(),
+		"[Xray] invalid opts: [redacted]",
+		"failed with [redacted]",
+	}
+	var got []string
+	setStatusSink(func(_ int32, text string) { got = append(got, text) })
+	t.Cleanup(func() { setStatusSink(nil) })
+	x.emitStatus(EngineConnected, "[Xray] Connected")
+	x.emitStatus(EngineError, startFailureText("Xray", &portInUseError{address: "127.0.0.1:1080"}))
+	x.emitStatus(EngineError, startFailureText("Xray", errors.New("rejected bad-login")))
+	x.emitStatus(EngineError, startFailureText("Xray", fmt.Errorf("bad-login: %w", errAdapterHeld)))
+	x.emitEngineError("Xray", "invalid opts", errors.New("bad-login"))
+	x.emitStatus(StatsError, "failed with bad-login")
+	if !slices.Equal(got, want) {
+		t.Fatalf("events = %q, want %q", got, want)
 	}
 }
 

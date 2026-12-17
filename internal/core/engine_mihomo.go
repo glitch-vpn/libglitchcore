@@ -269,12 +269,12 @@ func (x *CoreController) HandleMihomoStart(req EngineStartRequest) int32 {
 	if x.mihomoSession.runsSession(x.sessionGen.Load()) {
 		o, err := optsFromRequest(req, "mihomo")
 		if err != nil {
-			x.emitStatus(EngineError, fmt.Sprintf("[mihomo] invalid opts: %v", err))
+			x.emitEngineError("mihomo", "invalid opts", err)
 			return glitchCoreResultError
 		}
 		if o.proxyPort <= 0 {
 			if err := noteTrafficBlockTunnel(); err != nil {
-				x.emitStatus(EngineError, fmt.Sprintf("[mihomo] traffic block: %v", err))
+				x.emitEngineError("mihomo", "traffic block", err)
 				return glitchCoreResultError
 			}
 		}
@@ -285,12 +285,12 @@ func (x *CoreController) HandleMihomoStart(req EngineStartRequest) int32 {
 	// session they protect (EngineError clears client session state).
 	o, err := optsFromRequest(req, "mihomo")
 	if err != nil {
-		x.emitStatus(EngineError, fmt.Sprintf("[mihomo] invalid opts: %v", err))
+		x.emitEngineError("mihomo", "invalid opts", err)
 		return glitchCoreResultError
 	}
 	links, err := splitEngineLinks(req.Config)
 	if err != nil {
-		x.emitStatus(EngineError, fmt.Sprintf("[mihomo] invalid config: %v", err))
+		x.emitEngineError("mihomo", "invalid config", err)
 		return glitchCoreResultError
 	}
 
@@ -348,7 +348,7 @@ func buildMihomoRawConfig(links []string, inbound mihomoconfig.Inbound, opts mih
 	return raw, nil
 }
 
-func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts, mark int64) error {
+func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts, mark int64) (err error) {
 	engineStartGate("mihomo", mark)
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
@@ -359,8 +359,11 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		return err
 	}
 	if x.xraySession.running.Load() {
-		return fmt.Errorf("[mihomo] another engine is already running")
+		x.emitStatus(EngineConflictOtherCore, "[mihomo] Start rejected: another engine is running")
+		return errEngineConflict
 	}
+	x.beginProxySession(o)
+	defer func() { x.reportFailedStart("mihomo", mark, err) }()
 
 	// Inbound: proxyPort>0 = loopback mixed, no TUN. Bridge (when tun2socks is
 	// linked; Windows + Android via env) = mihomo's tunnel fed in process by a

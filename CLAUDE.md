@@ -51,11 +51,17 @@ under `internal/`. One `CoreController`, one engine at a time.
 5. **No config contents in logs or event payloads.** Share links and INI
    configs carry credentials. `ServerEvent` deliberately exposes identity only
    (name/host/port/protocol); keep it that way unless an opt explicitly asks
-   for more. A wrapped error can still quote a link, so every log line and
-   every lifecycle or stats-error text passes `logfmt.Scrub` on its way out
-   (`emitLog` before the JSON is built, `emitStatus` for the text codes); a
-   new free-text path goes through one of the two. Live-test links live
-   outside the repo (`GLITCH_LIVE_LINKS_FILE`), never committed.
+   for more. A wrapped error can still quote a link, so every log line passes
+   `logfmt.Scrub` on its way out (`emitLog`, before the JSON is built), and so
+   does the foreign text put into a status: a stats error in `emitStatus`, an
+   engine's error in `startFailureText` and `emitEngineError`. The lifecycle
+   words the app matches (`Connected`, `Port in use: …`) are the core's own and
+   are never scrubbed; a new free-text path goes through one of these. A proxy
+   session's login and password are no pattern's to find, so the engine's start
+   registers them with `logfmt.AddSessionSecrets` once it is the session that
+   runs (`beginProxySession`). Nothing removes a value: a client connection of
+   an ended session still writes it, and the next session adds its own. Live-test
+   links live outside the repo (`GLITCH_LIVE_LINKS_FILE`), never committed.
 6. **Cross-process routing is local-first.** `engineStop` / `engineIsRunning`
    / `startStats` / `stopStats` act on the in-process engine when one runs and
    forward to the service only otherwise. A proxy-mode session must never
@@ -136,7 +142,9 @@ When another process holds the desktop adapter, the text is
 socket holds ends with `[<engine>] Port in use: 127.0.0.1:<port>`, with nothing
 left running: xray reads it from its listener's bind error, and the core binds
 mihomo's proxy listener itself (`listenProxyInbound`), since mihomo's executor
-only logs a failed bind.
+only logs a failed bind. The proxy login that `Scrub` removes (as given,
+percent-encoded, and as `login:password` in base64) stays removed for the life
+of the process; the engine's start adds the login of the session that runs.
 
 On Windows a port held by a socket on the IPv4 wildcard (a dual-stack IPv6 one
 too), one held exclusively and one in a reserved range (WSAEACCES on the bind)

@@ -79,12 +79,16 @@ var errSessionEnded = errors.New("session ended")
 
 // clearSessionState returns the generation it moved the session to.
 func (x *CoreController) clearSessionState() int64 {
-	InvalidateOwnTraffic()
 	gen := x.sessionGen.Add(1)
+	x.clearSessionEvents()
+	return gen
+}
+
+func (x *CoreController) clearSessionEvents() {
+	InvalidateOwnTraffic()
 	x.stopSelectionWatch()
 	x.stopIPResolve()
 	x.serverSelJSON.Store("")
-	return gen
 }
 
 // endSessionLoops undoes what a session armed. A stop's own cleanup can run

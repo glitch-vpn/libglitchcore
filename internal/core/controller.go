@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -180,10 +181,14 @@ func (x *CoreController) emitStatus(code int32, message string) {
 	if sharing := x.hotspot.Load(); sharing != nil {
 		sharing.notify(code)
 	}
-	if carriesErrorText(code) {
+	if code == StatsError {
 		message = logfmt.Scrub(message)
 	}
 	postStatus(code, message)
+}
+
+func (x *CoreController) emitEngineError(label, reason string, err error) {
+	x.emitStatus(EngineError, fmt.Sprintf("[%s] %s: %s", label, reason, logfmt.Scrub(err.Error())))
 }
 
 func postStatus(code int32, message string) {
@@ -199,19 +204,6 @@ func postStatus(code int32, message string) {
 		return
 	}
 	callback(code, message)
-}
-
-// Lifecycle and stats-error texts wrap engine errors, and a parse error quotes
-// the link it rejected. A JSON payload's free-text fields are scrubbed where
-// they are built (log lines in emitLog, the IP errors in ipresolve).
-func carriesErrorText(code int32) bool {
-	switch code {
-	case StatsError, EngineConnecting, EngineConnected, EngineError, EngineDisconnecting,
-		EngineDisconnected, EngineAlreadyRunning, EngineConflictOtherCore, EngineStopRejectedNotRunning:
-		return true
-	default:
-		return false
-	}
 }
 
 func (x *CoreController) updateConnectedAt(code int32) {

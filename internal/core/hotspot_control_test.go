@@ -150,7 +150,7 @@ func TestSetHotspotSharingStartsFromTheEnginePhase(t *testing.T) {
 }
 
 // A session started in proxy mode has no tunnel: the order sees it through the
-// controller's flag, which engineStart sets. Without it a session that says it
+// controller's flag, which the engine's start sets. Without it a session that says it
 // is up and has no adapter is a tunnel that has not come, and forwards nothing.
 func TestSetHotspotSharingKnowsAProxySession(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -165,9 +165,7 @@ func TestSetHotspotSharingKnowsAProxySession(t *testing.T) {
 			useFakeHotspotOS(t, x)
 			events := captureHotspotEvents(t)
 
-			registerEngine(refusingEngine{})
-			t.Cleanup(func() { delete(engineRegistry, refusingEngine{}.ID()) })
-			x.engineStart(refusingEngine{}.ID(), EngineStartRequest{Opts: tc.opts})
+			x.beginProxySession(engineOpts{proxyPort: proxyPortFromOpts(tc.opts)})
 			x.emitStatus(EngineConnected, "connected")
 
 			if got := x.setHotspotSharing(hotspotSharingRequest{On: true}); got != ResultSuccess {
@@ -177,16 +175,6 @@ func TestSetHotspotSharingKnowsAProxySession(t *testing.T) {
 		})
 	}
 }
-
-// refusingEngine starts nothing: engineStart records the session's mode before
-// it asks the engine.
-type refusingEngine struct{}
-
-func (refusingEngine) ID() string                                      { return "hotspot-refusing" }
-func (refusingEngine) Start(*CoreController, EngineStartRequest) int32 { return glitchCoreResultError }
-func (refusingEngine) Stop(*CoreController) int32                      { return glitchCoreResultError }
-func (refusingEngine) IsRunning(*CoreController) int32                 { return glitchCoreResultError }
-func (refusingEngine) Traffic(*CoreController) (uint64, uint64, bool)  { return 0, 0, false }
 
 // An order created later reads the phase inside its own lock, so an event that
 // arrives through setPhase meanwhile is not overwritten by an older reading.

@@ -69,12 +69,12 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 	if x.xraySession.runsSession(x.sessionGen.Load()) {
 		o, err := optsFromRequest(req, "xray")
 		if err != nil {
-			x.emitStatus(EngineError, fmt.Sprintf("[Xray] invalid opts: %v", err))
+			x.emitEngineError("Xray", "invalid opts", err)
 			return glitchCoreResultError
 		}
 		if o.proxyPort <= 0 {
 			if err := noteTrafficBlockTunnel(); err != nil {
-				x.emitStatus(EngineError, fmt.Sprintf("[Xray] traffic block: %v", err))
+				x.emitEngineError("Xray", "traffic block", err)
 				return glitchCoreResultError
 			}
 		}
@@ -85,7 +85,7 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 	// session they protect (EngineError clears client session state).
 	o, err := optsFromRequest(req, "xray")
 	if err != nil {
-		x.emitStatus(EngineError, fmt.Sprintf("[Xray] invalid opts: %v", err))
+		x.emitEngineError("Xray", "invalid opts", err)
 		return glitchCoreResultError
 	}
 	mark, tun, done, err := x.beginStart(&x.xraySession, req.TunFD)
@@ -150,7 +150,7 @@ func dropXrayGeoMatchersOnFolderChange() error {
 	return nil
 }
 
-func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) error {
+func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) (err error) {
 	engineStartGate("xray", mark)
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
@@ -159,8 +159,11 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		return err
 	}
 	if x.mihomoSession.running.Load() {
-		return fmt.Errorf("[Xray] another engine is already running")
+		x.emitStatus(EngineConflictOtherCore, "[Xray] Start rejected: another engine is running")
+		return errEngineConflict
 	}
+	x.beginProxySession(o)
+	defer func() { x.reportFailedStart("Xray", mark, err) }()
 	log.Println("[Xray] Initializing core")
 
 	// Before cfg.Build(): xray resolves geoip.dat/geosite.dat lazily from the
@@ -183,7 +186,6 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	routing.DomainStrategy = ds
 	balancer := xrayconfig.BalancerOptions{Strategy: o.strategy, ProbeURL: o.probeURL}
 	var res *xrayconfig.BuildResult
-	var err error
 	switch {
 	case o.managedServerDNS:
 		res, err = xrayconfig.BuildConfigWithManagedServerDials(links, balancer, routing, xrayconfig.InstanceLogLevel)

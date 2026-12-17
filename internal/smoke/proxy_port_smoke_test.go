@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/core"
+	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
 
 // Made-up login of a proxy session; the password is longer than any run
@@ -89,11 +90,16 @@ func TestSmoke_ProxyPortTakenFailsTheStart(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer held.Close()
-				got := startProxyExpectingError(t, ev, engine, port, nil)
+				got := startProxyExpectingError(t, ev, engine, port, map[string]string{
+					"proxyUser": "taken-start-user", "proxyPass": "failed-start-pass",
+				})
 				if got != want+strconv.Itoa(port) {
 					t.Fatalf("reason %q, want %q", got, want+strconv.Itoa(port))
 				}
 				assertNothingRuns(t)
+				if got := logfmt.Scrub("taken-start-user failed-start-pass"); got != "[redacted] [redacted]" {
+					t.Errorf("redaction after a failed start = %q", got)
+				}
 			})
 
 			t.Run("UDP held", func(t *testing.T) {

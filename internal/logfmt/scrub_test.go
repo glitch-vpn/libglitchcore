@@ -133,3 +133,69 @@ func TestScrub_HeaderProtectionKey(t *testing.T) {
 		}
 	}
 }
+
+func TestScrub_SessionSecretsStayAfterTheSessionAndGrow(t *testing.T) {
+	t.Cleanup(ForgetSessionSecretsForTest)
+	line := "from 127.0.0.1:50000 accepted tcp:example.com:443 [socks -> proxy] email: porter-6f2a pass=Wq7"
+	if got := Scrub(line); !strings.Contains(got, "porter-6f2a") {
+		t.Fatalf("a login nobody registered was removed: %s", got)
+	}
+	AddSessionSecrets("porter-6f2a", "", "Wq7ZkX2m")
+	got := Scrub(line + " and Wq7ZkX2m, Wq7ZkX2mNp4R again")
+	if !strings.Contains(got, "email: [redacted] pass=[redacted] and [redacted], Wq7ZkX2mNp4R again") {
+		t.Fatalf("Scrub = %q", got)
+	}
+	if !strings.Contains(got, "accepted tcp:example.com:443") {
+		t.Fatalf("Scrub removed more than the secrets: %s", got)
+	}
+	AddSessionSecrets("porter-6f2a", "next-login")
+	if got := Scrub(line + " next-login"); !strings.Contains(got, "email: [redacted] pass=[redacted]") || strings.Contains(got, "next-login") {
+		t.Fatalf("a later session replaced the earlier values, or was not added: %s", got)
+	}
+}
+
+func TestScrub_PatternsAndWholeSessionSecrets(t *testing.T) {
+	t.Cleanup(ForgetSessionSecretsForTest)
+	for _, tc := range []struct {
+		secrets    []string
+		line, want string
+	}{
+		{[]string{"on", "pass"}, "Connected on user:pass@ pass=abc", "Connected [redacted] user:[redacted]@ pass=[redacted]"},
+		{[]string{"user", "pass"}, "user:pass@ host user2 password", "[redacted]:[redacted]@ host user2 password"},
+		{[]string{"http", "a/b", "a%2Fb"}, "http://http:a%2Fb@example.test/ userinfo=a%2Fb http", "http://[redacted]@example.test/ userinfo=[redacted] [redacted]"},
+		{[]string{"p", "a/b", "a%2Fb"}, "http://p:a%2Fb@example.test/ p:p", "http://[redacted]@example.test/ [redacted]:[redacted]"},
+		{[]string{"a/", "a%2F"}, "socks://a%2F:other@example.test/", "socks://[redacted]"},
+		{[]string{"e", "red"}, "red e [redacted]", "[redacted] [redacted] [redacted]"},
+		{[]string{"[redacted]", "valid", ".*+?"}, "login valid and literal .*+? beside [redacted]", "login [redacted] and literal [redacted] beside [redacted]"},
+		{[]string{"a"}, "a éa aʻ a٢ (a) a_b", "[redacted] éa aʻ a٢ ([redacted]) [redacted]_b"},
+	} {
+		ForgetSessionSecretsForTest()
+		AddSessionSecrets(tc.secrets...)
+		if got := Scrub(tc.line); got != tc.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tc.line, got, tc.want)
+		} else if got := Scrub(got); got != tc.want {
+			t.Errorf("scrubbing twice changed the line to %q", got)
+		}
+	}
+}
+
+func TestScrub_SessionSecretsLongestFirst(t *testing.T) {
+	t.Cleanup(ForgetSessionSecretsForTest)
+	AddSessionSecrets("abcd", "abcdefgh")
+	if got := Scrub("x abcdefgh y"); strings.Contains(got, "efgh") {
+		t.Fatalf("a shorter secret left the rest of a longer one: %s", got)
+	}
+}
+
+func TestScrub_ShortSessionSecretLeavesRedactionMarks(t *testing.T) {
+	t.Cleanup(ForgetSessionSecretsForTest)
+	AddSessionSecrets("red")
+	line := "pass=hunter2 login red"
+	got := Scrub(line)
+	if got != "pass=[redacted] login [redacted]" {
+		t.Fatalf("got %q", got)
+	}
+	if again := Scrub(got); again != got {
+		t.Fatalf("scrubbing twice changed the line: %q", again)
+	}
+}
