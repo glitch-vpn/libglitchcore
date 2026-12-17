@@ -11,8 +11,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/config"
-	"github.com/metacubex/mihomo/dns"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/listener/inbound"
 
 	// config.ParseRawConfig reaches temporaryUpdateGeneral via //go:linkname,

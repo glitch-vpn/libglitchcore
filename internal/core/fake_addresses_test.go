@@ -152,6 +152,8 @@ func (p fakeSessionPacket) LocalAddr() net.Addr                       { return p
 
 func mihomoFakeSession(t *testing.T, socksPort int, dns dnsconfig.Config) fakeSession {
 	t.Helper()
+	// mihomo answers no AAAA on a machine without IPv6, which a CI runner is.
+	t.Setenv("SKIP_SYSTEM_IPV6_CHECK", "1")
 	inbounds := mihomoconfig.Inbound{Tun: mihomoTunInbound(dns, 42)}
 	cfg, err := mihomoconfig.BuildConfig([]string{vlessTestLink}, inbounds, mihomoconfig.Options{}, routing.Profile{})
 	if err != nil {
