@@ -198,14 +198,15 @@ var (
 // abortStaleEngineSession: true when a stop came in after the start at mark,
 // whose loops are then torn down - also when the stop already closed the
 // instance, as its own cleanup can run before the start armed them. Only a
-// later start that replaced the instance owns the loops running now.
-func (x *CoreController) abortStaleEngineSession(s *engineSession, mark int64) bool {
+// later start whose instance is up, on either engine, owns the loops running
+// now.
+func (x *CoreController) abortStaleEngineSession(mark int64) bool {
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
 	if x.sessionGen.Load() == mark {
 		return false
 	}
-	if !(s.running.Load() && s.instanceGen.Load() > mark) {
+	if !x.xraySession.supersedes(mark+1) && !x.mihomoSession.supersedes(mark+1) {
 		x.endSessionLoops()
 	}
 	return true
@@ -270,7 +271,7 @@ func (x *CoreController) reportFailedStart(label string, mark int64, err error) 
 // finishStart is the tail of every engine's start goroutine. A hold between
 // sessions ends here, where the TUN layer stands with its addresses and routes
 // and the engine reads from it.
-func (x *CoreController) finishStart(s *engineSession, label string, mark int64, err error) {
+func (x *CoreController) finishStart(label string, mark int64, err error) {
 	if err != nil {
 		finishReplaceStart(mark, "the start did not come up")
 		if errors.Is(err, errSessionEnded) {
@@ -278,7 +279,7 @@ func (x *CoreController) finishStart(s *engineSession, label string, mark int64,
 		}
 		return
 	}
-	stale := x.abortStaleEngineSession(s, mark)
+	stale := x.abortStaleEngineSession(mark)
 	finishReplaceStart(mark, "the start finished")
 	if stale {
 		log.Printf("[%s] stopped during startup; not publishing connected state", label)

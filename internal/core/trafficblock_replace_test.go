@@ -95,7 +95,7 @@ func requestStart(t *testing.T, x *CoreController, s *engineSession) (finish fun
 		if err == nil {
 			s.up(mark)
 		}
-		x.finishStart(s, "test", mark, err)
+		x.finishStart("test", mark, err)
 	}
 }
 

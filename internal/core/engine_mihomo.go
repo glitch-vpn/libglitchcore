@@ -302,7 +302,7 @@ func (x *CoreController) HandleMihomoStart(req EngineStartRequest) int32 {
 	x.emitStatus(EngineConnecting, "[mihomo] Connecting")
 	go func() {
 		defer done()
-		x.finishStart(&x.mihomoSession, "mihomo", mark, x.mihomoStart(links, tun, o, mark))
+		x.finishStart("mihomo", mark, x.mihomoStart(links, tun, o, mark))
 	}()
 	return glitchCoreResultSuccess
 }

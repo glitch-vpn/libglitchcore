@@ -94,7 +94,7 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 	x.emitStatus(EngineConnecting, "[Xray] Connecting")
 	go func() {
 		defer done()
-		x.finishStart(&x.xraySession, "Xray", mark, x.xrayStart(req.Config, tun, req.DNS, req.LogLevel, o, mark))
+		x.finishStart("Xray", mark, x.xrayStart(req.Config, tun, req.DNS, req.LogLevel, o, mark))
 	}()
 
 	return glitchCoreResultSuccess

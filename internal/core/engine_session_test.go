@@ -329,7 +329,8 @@ func listens(addr string) bool {
 
 // The loops a stale start armed: a stop's own cleanup can run before the
 // start arms them, and its stop can close the instance before the start's
-// tail looks. Only a later start that replaced the instance owns them.
+// tail looks. Only a later start that brought up an instance, of either
+// engine, owns them.
 func TestAbortStaleEngineSession_EndsTheLoopsUnlessALaterStartOwnsThem(t *testing.T) {
 	sessions := map[string]func(x *CoreController) *engineSession{
 		"xray":   func(x *CoreController) *engineSession { return &x.xraySession },
@@ -337,12 +338,13 @@ func TestAbortStaleEngineSession_EndsTheLoopsUnlessALaterStartOwnsThem(t *testin
 	}
 	cases := []struct {
 		name      string
-		instance  func(s *engineSession) // the engine's state when the start's tail looks
+		instance  func(s, other *engineSession) // the engines' state when the start's tail looks
 		loopsLeft bool
 	}{
-		{"its stop already closed the instance", func(s *engineSession) {}, false},
-		{"its own instance still runs", func(s *engineSession) { s.up(0) }, false},
-		{"a later start replaced it", func(s *engineSession) { s.up(1) }, true},
+		{"its stop already closed the instance", func(s, other *engineSession) {}, false},
+		{"its own instance still runs", func(s, other *engineSession) { s.up(0) }, false},
+		{"a later start replaced it", func(s, other *engineSession) { s.up(1) }, true},
+		{"a later start of the other engine is up", func(s, other *engineSession) { other.up(1) }, true},
 	}
 	for engine, session := range sessions {
 		for _, c := range cases {
@@ -352,9 +354,13 @@ func TestAbortStaleEngineSession_EndsTheLoopsUnlessALaterStartOwnsThem(t *testin
 				x.startSelectionWatch(serverinfo.Selection{}, func() int { return -1 })
 				t.Cleanup(x.endSessionLoops)
 				x.sessionGen.Store(1)
-				c.instance(session(x))
+				other := &x.mihomoSession
+				if session(x) == other {
+					other = &x.xraySession
+				}
+				c.instance(session(x), other)
 
-				if !x.abortStaleEngineSession(session(x), 0) {
+				if !x.abortStaleEngineSession(0) {
 					t.Fatal("a start whose session moved on was not stale")
 				}
 				x.loopsMu.Lock()
