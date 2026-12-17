@@ -14,10 +14,9 @@ import (
 )
 
 // Before the first xray instance exists, xray logs through a default handler
-// that writes raw stdout whatever the verbosity: the geodata reload and the
-// config build run then, and again after an instance closes, which leaves
-// its own handler registered. The core's handler is registered at
-// initialization and after each instance.
+// that writes raw stdout whatever the verbosity: the config build runs then,
+// and again after an instance closes, which leaves its own handler registered.
+// The core's handler is registered at initialization and after each instance.
 func registerCoreLogHandler() {
 	xrayCommonLog.RegisterHandler(xrayLogHandler{})
 	if err := xrayAppLog.RegisterHandlerCreator(

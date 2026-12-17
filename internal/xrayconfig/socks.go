@@ -12,6 +12,7 @@ import (
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 )
 
 const (
@@ -134,7 +135,7 @@ func AppSniffing(contentSniffing, excludeLocal bool) (session.SniffingRequest, e
 		if err != nil {
 			return session.SniffingRequest{}, err
 		}
-		if request.ExcludeForIP, err = geodata.IPReg.BuildIPMatcher(rules); err != nil {
+		if request.ExcludeForIP, err = instance.BuildIPMatcher(rules); err != nil {
 			return session.SniffingRequest{}, err
 		}
 	}

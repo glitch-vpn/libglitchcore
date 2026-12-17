@@ -33,16 +33,11 @@ func writeGeoIPFolder(t *testing.T, code string, cidr *geodata.CIDR) string {
 	return dir
 }
 
-// routeInXraySession runs the start path's geo steps over dir, builds xray's
-// router from a `direct geoip:XX` rule and returns the tag chosen for ip; the
-// rule's own direct outbound is tagged "direct-0".
-func routeInXraySession(t *testing.T, dir, ip string) string {
+// xraySessionRouting builds an xray instance over the given tiers; a direct
+// rule's own outbound is tagged "direct-0".
+func xraySessionRouting(t *testing.T, tiers string) *xrayCore.Instance {
 	t.Helper()
-	applyGeoAssetsDir(dir)
-	if err := dropXrayGeoMatchersOnFolderChange(); err != nil {
-		t.Fatal(err)
-	}
-	prof, err := routingFromOpts(map[string]string{"routingTiers": `[{"direct":["geoip:xx"]}]`})
+	prof, err := routingFromOpts(map[string]string{"routingTiers": tiers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +53,12 @@ func routeInXraySession(t *testing.T, dir, ip string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer inst.Close()
+	return inst
+}
+
+// routeFor returns the tag inst's router chooses for ip.
+func routeFor(t *testing.T, inst *xrayCore.Instance, ip string) string {
+	t.Helper()
 	router := inst.GetFeature(xrouting.RouterType()).(xrouting.Router)
 	dest := xnet.TCPDestination(xnet.ParseAddress(ip), 443)
 	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: dest}})
@@ -68,6 +68,17 @@ func routeInXraySession(t *testing.T, dir, ip string) string {
 		return "(catch-all)"
 	}
 	return route.GetOutboundTag()
+}
+
+// routeInXraySession runs the start path's geo steps over dir and returns the
+// tag a `direct geoip:XX` session chooses for ip.
+func routeInXraySession(t *testing.T, dir, ip string) string {
+	t.Helper()
+	applyGeoAssetsDir(dir)
+	dropXrayGeoMatchersOnFolderChange()
+	inst := xraySessionRouting(t, `[{"direct":["geoip:xx"]}]`)
+	defer inst.Close()
+	return routeFor(t, inst, ip)
 }
 
 func TestXrayGeoFolderChange_NextSessionReadsItsOwnFile(t *testing.T) {
@@ -91,16 +102,31 @@ func TestXrayGeoFolderChange_NextSessionReadsItsOwnFile(t *testing.T) {
 	}
 }
 
-func TestXrayGeoFolderChange_NewFolderWithoutOldCodeStarts(t *testing.T) {
+// The earlier session is still closing when the next one starts, so its
+// matchers are alive and name a list the new folder has no file for.
+func TestXrayGeoFolderChange_LeavesAnEndedSessionsListsAlone(t *testing.T) {
 	t.Setenv(xrayAsset, "")
 	xrayGeoFolder = ""
 	t.Cleanup(func() { applyGeoAssetsDir(""); xrayGeoFolder = "" })
 
 	first := writeGeoIPFolder(t, "XX", &geodata.CIDR{Ip: []byte{5, 0, 0, 0}, Prefix: 8})
 	second := writeGeoIPFolder(t, "YY", &geodata.CIDR{Ip: []byte{7, 0, 0, 0}, Prefix: 8})
-	routeInXraySession(t, first, "5.1.1.1")
-	applyGeoAssetsDir(second)
-	if err := dropXrayGeoMatchersOnFolderChange(); err != nil {
-		t.Fatalf("a folder without the earlier session's code: %v", err)
+
+	applyGeoAssetsDir(first)
+	dropXrayGeoMatchersOnFolderChange()
+	earlier := xraySessionRouting(t, `[{"direct":["geoip:xx"]}]`)
+	defer earlier.Close()
+
+	for _, folder := range []string{second, ""} {
+		applyGeoAssetsDir(folder)
+		dropXrayGeoMatchersOnFolderChange()
+		next := xraySessionRouting(t, `[]`)
+		if got := routeFor(t, next, "5.1.1.1"); got == "direct-0" {
+			t.Fatalf("folder %q: 5.1.1.1 still matches the earlier session's list", folder)
+		}
+		next.Close()
+	}
+	if got := routeFor(t, earlier, "5.1.1.1"); got != "direct-0" {
+		t.Fatalf("the earlier session lost its own list: 5.1.1.1 routed %q", got)
 	}
 }

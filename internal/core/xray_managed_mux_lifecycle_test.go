@@ -54,7 +54,7 @@ func buildXrayMuxFixture(t *testing.T, res *xrayconfig.BuildResult, managed []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(xraydialer.Release)
+	t.Cleanup(xraydialer.ForgetGeoLists)
 	t.Cleanup(func() { _ = inst.Close() })
 	if err := attachXrayMultiplex(inst, managed, mux); err != nil {
 		t.Fatal(err)

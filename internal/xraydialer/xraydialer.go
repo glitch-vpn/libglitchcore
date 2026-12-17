@@ -45,8 +45,9 @@ func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	return inst, nil
 }
 
-// Release lets go of the last instance's DNS client and outbound manager, and
-// with them every list its outbounds hold, while no session runs.
-func Release() {
-	instance.Release()
+// ForgetGeoLists makes the instances constructed from now on read their geoip
+// and geosite lists from the files, whatever earlier ones read. Instances
+// already built keep the lists they have.
+func ForgetGeoLists() {
+	instance.ForgetGeoLists()
 }

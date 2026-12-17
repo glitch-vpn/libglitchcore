@@ -14,8 +14,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
 
-// Lines xray writes before any instance exists, the geodata reload and the
-// config build, follow the core's verbosity and its scrubbing.
+// Lines xray writes before any instance exists, from the config build, follow
+// the core's verbosity and its scrubbing.
 func TestRegisterCoreLogHandler_TakesXrayLinesBeforeAnInstance(t *testing.T) {
 	logs := captureLogs(t, -1)
 	registerCoreLogHandler()
@@ -58,7 +58,7 @@ func newXrayInstanceForLogTest(t *testing.T) *xrayCore.Instance {
 }
 
 // An instance registers its own handler and leaves it after it closes; the
-// next session's geodata reload and config build must reach the core's again.
+// next session's config build must reach the core's again.
 func TestXrayInstanceClose_LeavesTheCoreLogHandlerRegistered(t *testing.T) {
 	for name, closeInstance := range map[string]func(x *CoreController){
 		"stop":     func(x *CoreController) { x.xrayStopLocked() },

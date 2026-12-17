@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"sync"
+	_ "unsafe" // go:linkname
 
+	"github.com/xtls/xray-core/common/geodata"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/features/outbound"
@@ -21,6 +23,14 @@ var (
 	systemClient    dns.Client
 	systemOutbounds outbound.Manager
 )
+
+// xray builds the matchers for its private ranges the first time something
+// asks, from whatever registries are set then. Built here they never read a
+// registry ForgetGeoLists is replacing.
+func init() {
+	geodata.GetPrivateIPMatcher()
+	geodata.GetPrivateDomainMatcher()
+}
 
 func NewSession(ctx context.Context, cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	mu.Lock()
@@ -64,13 +74,35 @@ func construct(newInstance func() (*xrayCore.Instance, error)) (inst *xrayCore.I
 	return newInstance()
 }
 
-func Release() {
+//go:linkname newIPRegistry github.com/xtls/xray-core/common/geodata.newIPRegistry
+func newIPRegistry() *geodata.IPRegistry
+
+//go:linkname newDomainRegistry github.com/xtls/xray-core/common/geodata.newDomainRegistry
+func newDomainRegistry() *geodata.DomainRegistry
+
+// ForgetGeoLists gives the next constructors empty registries, under the lock
+// the constructors build their matchers under. The registries' own Reload first
+// rebuilds every matcher still alive, an ended session's too, and fails where
+// the files lack a list only that session named. With no session running, the
+// system dialer also lets go of the last instance's DNS client and outbound
+// manager, and the lists its outbounds hold.
+func ForgetGeoLists() {
 	mu.Lock()
 	defer mu.Unlock()
+	geodata.IPReg = newIPRegistry()
+	geodata.DomainReg = newDomainRegistry()
 	if session == nil {
 		systemClient, systemOutbounds = nil, nil
 		restoreSystemDialer()
 	}
+}
+
+// BuildIPMatcher builds a matcher from the current IP registry, under the lock
+// ForgetGeoLists replaces it under.
+func BuildIPMatcher(rules []*geodata.IPRule) (geodata.IPMatcher, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	return geodata.IPReg.BuildIPMatcher(rules)
 }
 
 func rememberSystemDialer(inst *xrayCore.Instance) {

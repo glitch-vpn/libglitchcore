@@ -9,7 +9,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
-	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayStats "github.com/xtls/xray-core/features/stats"
@@ -126,28 +124,14 @@ var xrayGeoFolder string
 // dropXrayGeoMatchersOnFolderChange makes a session on a new geo folder read
 // that folder's files. xray caches built matchers per process, keyed by list
 // code without the folder, and drops one only when the collector frees it, so
-// a session would otherwise match a list an earlier folder's file gave. The
-// collector runs first so matchers of ended sessions are not rebuilt, then
-// xray's own Reload swaps in empty caches. A reload that fails ends the start:
-// continuing would route by the old lists. xray's system dialer holds the last
-// instance's outbounds after it closes, and with them the geoip lists of a
-// direct outbound's firewall, so it lets go of them first.
-func dropXrayGeoMatchersOnFolderChange() error {
+// a session would otherwise match a list an earlier folder's file gave.
+func dropXrayGeoMatchersOnFolderChange() {
 	folder := os.Getenv(xrayAsset)
 	if folder == xrayGeoFolder {
-		return nil
+		return
 	}
-	xraydialer.Release()
-	runtime.GC()
-	runtime.GC()
-	if err := geodata.IPReg.Reload(); err != nil {
-		return fmt.Errorf("[Xray] reset geoip lists for %q: %w", folder, err)
-	}
-	if err := geodata.DomainReg.Reload(); err != nil {
-		return fmt.Errorf("[Xray] reset geosite lists for %q: %w", folder, err)
-	}
+	xraydialer.ForgetGeoLists()
 	xrayGeoFolder = folder
-	return nil
 }
 
 func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer string, logLevel int, o engineOpts, mark int64) (err error) {
@@ -169,9 +153,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	// Before cfg.Build(): xray resolves geoip.dat/geosite.dat lazily from the
 	// env during the build.
 	applyGeoAssetsDir(o.geoAssetsDir)
-	if err := dropXrayGeoMatchersOnFolderChange(); err != nil {
-		return err
-	}
+	dropXrayGeoMatchersOnFolderChange()
 
 	log.Printf("[Xray] Parsing link(s)")
 	links := splitLinks(rawconfig)

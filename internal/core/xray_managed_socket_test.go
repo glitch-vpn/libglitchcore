@@ -138,7 +138,7 @@ func TestXrayManagedActiveServerSocketAttribution(t *testing.T) {
 func testXrayManagedActiveServerSocketAttribution(t *testing.T, concurrency int, resolverDNS, cold bool) {
 	t.Helper()
 	t.Cleanup(func() {
-		xraydialer.Release()
+		xraydialer.ForgetGeoLists()
 		registerCoreLogHandler()
 	})
 	const id = "01234567-89ab-cdef-0123-456789abcdef"

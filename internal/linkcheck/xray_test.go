@@ -49,12 +49,12 @@ func buildXrayStartProfile(res *xrayconfig.BuildResult, fingerprint string) erro
 	}
 	inst, err := xraydialer.NewSession(context.Background(), cfg)
 	if err != nil {
-		xraydialer.Release()
+		xraydialer.ForgetGeoLists()
 		return err
 	}
 	xraydialer.EndSession(inst)
 	_ = inst.Close()
-	xraydialer.Release()
+	xraydialer.ForgetGeoLists()
 	return nil
 }
 

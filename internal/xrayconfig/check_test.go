@@ -226,7 +226,7 @@ func TestCheckLinkKeepsTheSessionDNSAndLogHandler(t *testing.T) {
 	t.Cleanup(func() {
 		instance.EndSession(inst)
 		_ = inst.Close()
-		instance.Release()
+		instance.ForgetGeoLists()
 	})
 	handler := &checkLogHandler{marker: &xrayLog.GeneralMessage{Content: "current session log handler"}}
 	xrayLog.RegisterHandler(handler)
