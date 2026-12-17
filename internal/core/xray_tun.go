@@ -8,6 +8,9 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/xtls/xray-core/common/session"
+	xrayCore "github.com/xtls/xray-core/core"
+
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
@@ -20,54 +23,64 @@ func adapterAsksTheTunnel() bool { return runtime.GOOS == "windows" }
 // on Windows alone.
 var errNoTunFd = errors.New("no TUN fd")
 
-// startXrayTunLayer puts up the tunnel with its flows going to the instance.
+// xrayFeed is what feeds a run: the tunnel's flows, nil in proxy mode.
+type xrayFeed struct{ flows *xrayTunHandler }
+
+func (f xrayFeed) closeFlows() {
+	if f.flows != nil {
+		f.flows.closeUDPFlows()
+	}
+}
+
+// openXrayTunLayer puts up the tunnel with its flows going to the instance.
 // The inbounds are built first, so a start that fails before then still closes
 // its copy of the platform's fd.
-func (x *CoreController) startXrayTunLayer(platform *tunCopy, p xrayTunParams) error {
-	handler, err := x.newXrayTunHandler(p)
-	if err != nil {
+func (x *CoreController) openXrayTunLayer(platform *tunCopy, run *xrayRun) error {
+	if err := run.buildFlows(); err != nil {
 		return err
 	}
 	if platform.fd < 0 && runtime.GOOS != "windows" {
 		return errNoTunFd
 	}
-	if err := x.claimTunnel(tunnelSpecOf(p.routing), platform); err != nil {
+	if err := x.claimTunnel(tunnelSpecOf(run.session.opts.routing), platform); err != nil {
 		return fmt.Errorf("open tun: %w", err)
 	}
-	x.xrayFlows = handler
-	return x.tunnel.open(handler)
+	return x.tunnel.open(run.flows)
 }
 
-func (x *CoreController) stopXrayTunLayer() {
-	x.closeTunnel()
-	if x.xrayFlows != nil {
-		x.xrayFlows.closeUDPFlows()
-		x.xrayFlows = nil
+func (r *xrayRun) buildFlows() error {
+	o := r.session.opts
+	sniffing, err := xrayconfig.AppSniffing(o.sniffing, o.routing.LocalNetworks)
+	if err != nil {
+		return fmt.Errorf("sniffing: %w", err)
 	}
+	r.flows, err = newXrayTunHandler(r.session, r.inst, sniffing)
+	return err
 }
 
 // newXrayTunHandler builds the inbounds a session's flows enter by.
-func (x *CoreController) newXrayTunHandler(p xrayTunParams) (*xrayTunHandler, error) {
+func newXrayTunHandler(s *engineSession, inst *xrayCore.Instance, sniffing session.SniffingRequest) (*xrayTunHandler, error) {
+	profile := s.opts.routing
 	_, udpTimeoutSec := currentTun2SocksConfig()
-	h := &xrayTunHandler{x: x, mark: p.mark, udpTimeout: time.Duration(udpTimeoutSec) * time.Second}
+	h := &xrayTunHandler{session: s, udpTimeout: time.Duration(udpTimeoutSec) * time.Second}
 	var err error
-	newInbound := func(tag string) (*xrayInbound, error) { return newXrayInbound(p.instance, tag, p.sniffing) }
+	newInbound := func(tag string) (*xrayInbound, error) { return newXrayInbound(inst, tag, sniffing) }
 	if h.app, err = newInbound(xrayconfig.AppTrafficTag); err != nil {
 		return nil, err
 	}
-	if routingHasForceProxy(p.routing) {
+	if routingHasForceProxy(profile) {
 		if h.forceProxy, err = newInbound(xrayconfig.ForceProxyTag); err != nil {
 			return nil, err
 		}
 	}
-	if routingHasForceDirect(p.routing) {
+	if routingHasForceDirect(profile) {
 		if h.forceDirect, err = newInbound(xrayconfig.ForceDirectTag); err != nil {
 			return nil, err
 		}
 	}
 	// Android routes per app in VpnService instead.
 	if runtime.GOOS != "android" {
-		h.split.rules = routing.ProcessRules(p.routing)
+		h.split.rules = routing.ProcessRules(profile)
 	}
 	return h, nil
 }

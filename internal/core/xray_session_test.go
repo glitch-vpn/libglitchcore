@@ -21,26 +21,20 @@ func xrayProxyStart(t *testing.T) (EngineStartRequest, string) {
 
 func TestXrayStop_TakenWhileALaterStartWaits(t *testing.T) {
 	x := &CoreController{}
-	queuedStopScenario(t, x, "xray", &x.xraySession, x.HandleXrayStart, x.HandleXrayStop,
+	queuedStopScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop,
 		EngineStartRequest{Config: xraySessionTestLink})
 }
 
 func TestXrayStop_ReportsDisconnectedOnceTheStartItEndedReturned(t *testing.T) {
 	x := &CoreController{}
-	stopDuringStartScenario(t, &x.xraySession, "xray", x.HandleXrayStart, x.HandleXrayStop, x.HandleXrayIsRunning,
+	stopDuringStartScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, x.HandleXrayIsRunning,
 		EngineStartRequest{Config: xraySessionTestLink})
 }
 
 func newXraySessionController(t *testing.T) *CoreController {
 	t.Helper()
 	x := &CoreController{}
-	t.Cleanup(func() {
-		x.stopStats()
-		x.coreMutex.Lock()
-		defer x.coreMutex.Unlock()
-		x.endSessionLoops()
-		x.xrayStopLocked()
-	})
+	t.Cleanup(x.closeCurrent)
 	return x
 }
 
@@ -48,22 +42,22 @@ func TestXrayStop_LeavesDisconnectedToALaterStartThatComesUpFirst(t *testing.T) 
 	x := newXraySessionController(t)
 	reqA, _ := xrayProxyStart(t)
 	reqB, _ := xrayProxyStart(t)
-	laterStartScenario(t, &x.xraySession, "xray", x.HandleXrayStart, x.HandleXrayStop, x.HandleXrayStart,
-		func() bool { return x.xraySession.runsSession(1) }, reqA, reqB)
+	laterStartScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, x.HandleXrayStart,
+		func() bool { return x.runsUnder("xray", 1) }, reqA, reqB)
 }
 
 func TestXrayStop_DoesNotWaitForAStartBegunAfterIt(t *testing.T) {
 	x := newXraySessionController(t)
 	reqA, _ := xrayProxyStart(t)
 	reqB, _ := xrayProxyStart(t)
-	stopNotWaitingForLaterStartScenario(t, &x.xraySession, "xray", x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
+	stopNotWaitingForLaterStartScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
 }
 
 func TestXrayStart_IsCountedBeforeItAnnouncesConnecting(t *testing.T) {
 	x := newXraySessionController(t)
 	reqA, _ := xrayProxyStart(t)
 	reqB, _ := xrayProxyStart(t)
-	connectingAnnouncedAfterTheStartIsCountedScenario(t, &x.xraySession, "xray", x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
+	connectingAnnouncedAfterTheStartIsCountedScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
 }
 
 // A sink registered while a start waits for the core replays the session: the
@@ -84,29 +78,23 @@ func TestReplaySession_ReportsConnectedOnlyForAnEngineThatIsUp(t *testing.T) {
 		t.Fatalf("lifecycle %v: connected reported for a start that has not come up", life.snapshot())
 	}
 
-	x.xraySession.up(x.sessionGen.Load())
+	x.standIn("xray", x.sessionGen.Load())
 	if !x.replaySession() || life.count(EngineConnected) != 1 {
 		t.Fatalf("lifecycle %v: want connected for the engine that is up", life.snapshot())
 	}
-	x.xraySession.running.Store(false)
+	x.current.Store(nil)
 	x.HandleXrayStop()
 	release(0)
-	waitStartsInFlight(t, &x.xraySession, 0)
+	waitStartsInFlight(t, x, "xray", 0)
 }
 
 func TestXrayStart_ReplacesTheInstanceOfAStoppedSession(t *testing.T) {
 	x := &CoreController{}
-	t.Cleanup(func() {
-		x.stopStats()
-		x.coreMutex.Lock()
-		defer x.coreMutex.Unlock()
-		x.endSessionLoops()
-		x.xrayStopLocked()
-	})
+	t.Cleanup(x.closeCurrent)
 	reqA, addrA := xrayProxyStart(t)
 	reqB, addrB := xrayProxyStart(t)
 
-	replaceScenario(t, "xray", &x.xraySession, x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
+	replaceScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
 
 	if !listens(addrB) {
 		t.Fatal("B's proxy is not up")
@@ -120,12 +108,12 @@ func TestXrayStart_ReplacesTheInstanceOfAStoppedSession(t *testing.T) {
 // the instance that start brought up: its loops keep reading it.
 func TestXrayStop_LeavesTheInstanceOfALaterStart(t *testing.T) {
 	x := &CoreController{}
-	x.xraySession.up(2)
+	x.standIn("xray", 2)
 
-	if err := x.xrayStop(2); !errors.Is(err, errStopSuperseded) {
+	if err := x.closeSessionBefore("xray", 2); !errors.Is(err, errStopSuperseded) {
 		t.Fatalf("stop of generation 2 over an instance started under 2: %v", err)
 	}
-	if !x.xraySession.running.Load() {
+	if !x.runs("xray") {
 		t.Fatal("the stop marked the later session's engine stopped")
 	}
 }
@@ -150,7 +138,7 @@ func TestXrayStart_CopiesTheTunFdInTheCall(t *testing.T) {
 	}
 	release(0)
 	waitStartsGivenUp(t, logs, 1)
-	waitStartsInFlight(t, &x.xraySession, 0)
+	waitStartsInFlight(t, x, "xray", 0)
 
 	if _, closed := copies.snapshot(); len(closed) != 1 || closed[0] != 1007 {
 		t.Fatalf("closed %v, want the start's copy 1007 once", closed)

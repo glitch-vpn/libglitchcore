@@ -17,7 +17,6 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/gvisor/pkg/tcpip/transport/tcp"
-	"github.com/xtls/xray-core/common/session"
 	"golang.org/x/sys/unix"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
@@ -102,10 +101,10 @@ func TestXrayTunLayer_CarriesTCPOverThePlatformsFd(t *testing.T) {
 	inst := startTunInstance(t, prof, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, tcpEcho(t))
 	x := &CoreController{}
 	tunEnd, appEnd := fdPair(t)
-	if err := x.startXrayTunLayer(&tunCopy{fd: tunEnd}, xrayTunParams{instance: inst.Instance, sniffing: session.SniffingRequest{}, routing: prof, mark: x.sessionGen.Load()}); err != nil {
+	if err := x.openXrayTunLayer(&tunCopy{fd: tunEnd}, &xrayRun{session: &engineSession{opts: engineOpts{routing: prof}}, inst: inst.Instance}); err != nil {
 		t.Fatalf("start the layer: %v", err)
 	}
-	t.Cleanup(x.stopXrayTunLayer)
+	t.Cleanup(x.closeTunnel)
 
 	link, err := fdbased.New(&fdbased.Options{FDs: []int{appEnd}, MTU: uint32(defaultTunMTU)})
 	if err != nil {
@@ -146,10 +145,10 @@ func TestXrayTunLayer_LeavesNoEventfdsOrFdsAcrossSessions(t *testing.T) {
 	session := func() {
 		tunEnd, appEnd := fdPair(t)
 		defer unix.Close(appEnd)
-		if err := x.startXrayTunLayer(&tunCopy{fd: tunEnd}, xrayTunParams{instance: inst.Instance, routing: prof, mark: x.sessionGen.Load()}); err != nil {
+		if err := x.openXrayTunLayer(&tunCopy{fd: tunEnd}, &xrayRun{session: &engineSession{opts: engineOpts{routing: prof}}, inst: inst.Instance}); err != nil {
 			t.Fatalf("start the layer: %v", err)
 		}
-		x.stopXrayTunLayer()
+		x.closeTunnel()
 	}
 	session() // the first session warms what the runtime opens once
 	allBefore, eventfdsBefore := settledOpenFiles(t)

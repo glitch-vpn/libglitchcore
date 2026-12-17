@@ -144,10 +144,9 @@ func TestHandleMihomoStart_RefusesRawConfigInPool(t *testing.T) {
 // A dial armed after a stop raced the start still belongs to the start's
 // session, so it refuses.
 func TestMihomoTunnelDial_RefusesOnceItsStartsSessionEnded(t *testing.T) {
-	x := &CoreController{}
-	mark := x.sessionGen.Load()
-	x.clearSessionState()
-	dial := x.mihomoTunnelDial("", mark)
+	s := &engineSession{}
+	s.end()
+	dial := s.mihomoTunnelDial("")
 	if conn, err := dial(context.Background(), "tcp", "example.com:443"); err == nil {
 		_ = conn.Close()
 		t.Fatal("a dial from an ended session must not reach mihomo's tunnel")

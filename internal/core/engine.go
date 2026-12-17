@@ -76,6 +76,8 @@ type engineOpts struct {
 	managedServerDNS bool
 	routing          routing.Profile
 	dns              dnsconfig.Config
+	dnsServer        string // the request's plain resolvers, beside the intent
+	logLevel         int
 	strategy         string // balancer strategy ("" = engine default)
 	proxyPort        int    // >0 = loopback proxy mode, no TUN
 	// fake-IP->domain mapping is never disabled (fake-ip can't route without it).
@@ -131,6 +133,8 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		managedServerDNS: managedServerDNS,
 		routing:          prof,
 		dns:              dns,
+		dnsServer:        req.DNS,
+		logLevel:         req.LogLevel,
 		strategy:         o["balancerStrategy"],
 		proxyPort:        proxyPortFromOpts(o),
 		sniffing:         sniffing,
@@ -190,20 +194,20 @@ type Engine interface {
 	Start(x *CoreController, req EngineStartRequest) int32
 	Stop(x *CoreController) int32
 	IsRunning(x *CoreController) int32
-	Traffic(x *CoreController) (rx, tx uint64, ok bool) // never IPC-forwarded
 }
 
 var engineRegistry = map[string]Engine{}
 
 func registerEngine(e Engine) { engineRegistry[e.ID()] = e }
 
+// readEngineTraffic is the session of this process, never the service's.
 func (x *CoreController) readEngineTraffic() (rx, tx uint64, running bool) {
-	for _, e := range engineRegistry {
-		if rx, tx, ok := e.Traffic(x); ok {
-			return rx, tx, true
-		}
+	s := x.current.Load()
+	if s == nil {
+		return 0, 0, false
 	}
-	return 0, 0, false
+	rx, tx = s.run.traffic()
+	return rx, tx, true
 }
 
 func proxyPortFromOpts(o map[string]string) int {

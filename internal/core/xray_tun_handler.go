@@ -24,8 +24,7 @@ import (
 // tag, a flow whose process a rule names under the force-proxy or
 // force-direct tag, so the tiers' blocks still meet it.
 type xrayTunHandler struct {
-	x           *CoreController
-	mark        int64
+	session     *engineSession
 	app         *xrayInbound
 	forceProxy  *xrayInbound // nil when no process->proxy rule
 	forceDirect *xrayInbound // nil when no process->direct rule
@@ -68,7 +67,7 @@ func (h *xrayTunHandler) NewConnection(_ context.Context, conn net.Conn, metadat
 
 // serveTCP carries one flow into xray under in until either side ends it.
 func (h *xrayTunHandler) serveTCP(in *xrayInbound, conn net.Conn, src, dst netip.AddrPort) error {
-	if h.x.sessionGen.Load() != h.mark {
+	if h.session.over.Load() {
 		return errSessionEnded
 	}
 	dest := xrayAddrDestination(xrayNet.Network_TCP, dst)
@@ -157,7 +156,7 @@ func (h *xrayTunHandler) udpFlow(key xrayUDPKey, in *xrayInbound, replies func()
 	if flow, ok := h.udpFlows[key]; ok {
 		return flow, nil
 	}
-	if h.x.sessionGen.Load() != h.mark {
+	if h.session.over.Load() {
 		return nil, errSessionEnded
 	}
 	flow := &xrayUDPFlow{queue: make(chan []byte, xrayUDPQueueDatagrams), done: make(chan struct{})}

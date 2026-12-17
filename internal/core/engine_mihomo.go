@@ -42,14 +42,6 @@ func (mihomoEngine) Stop(x *CoreController) int32 { return x.HandleMihomoStop() 
 
 func (mihomoEngine) IsRunning(x *CoreController) int32 { return x.HandleMihomoIsRunning() }
 
-func (mihomoEngine) Traffic(x *CoreController) (uint64, uint64, bool) {
-	if !x.mihomoSession.running.Load() {
-		return 0, 0, false
-	}
-	rx, tx := x.getMihomoTraffic()
-	return rx, tx, true
-}
-
 func init() {
 	// mihomo's level is a plain package variable its goroutines read on every
 	// event, so it is written here, before any of them can exist, and never
@@ -223,7 +215,7 @@ func mihomoRejectRecord(line string) (conninspect.Record, bool) {
 	}, true
 }
 
-// Guarded by coreMutex (only mihomoStart touches it, one engine at a time).
+// Guarded by coreMutex.
 var mihomoHomeDir string
 
 // Points mihomo home at the per-connection dir, else xray.location.asset, so
@@ -259,173 +251,103 @@ func (x *CoreController) HandleMihomoStart(req EngineStartRequest) int32 {
 	if x == nil {
 		return glitchCoreResultError
 	}
-	if x.xraySession.running.Load() {
-		x.emitStatus(EngineConflictOtherCore, "[mihomo] Start rejected: another engine is running")
-		return glitchCoreResultError
-	}
-	if x.mihomoSession.runsSession(x.sessionGen.Load()) {
-		o, err := optsFromRequest(req, "mihomo")
-		if err != nil {
-			x.emitEngineError("mihomo", "invalid opts", err)
-			return glitchCoreResultError
-		}
-		if o.proxyPort <= 0 {
-			if err := noteTrafficBlockTunnel(); err != nil {
-				x.emitEngineError("mihomo", "traffic block", err)
-				return glitchCoreResultError
-			}
-		}
-		return x.replyAlreadyRunning("mihomo")
-	}
+	return x.startSession("mihomo", req, splitEngineLinks, x.launchMihomo)
+}
 
-	// After the guards: a malformed request must not tear down the live
-	// session they protect (EngineError clears client session state).
-	o, err := optsFromRequest(req, "mihomo")
-	if err != nil {
-		x.emitEngineError("mihomo", "invalid opts", err)
+func (x *CoreController) HandleMihomoStop() int32 {
+	if x == nil {
 		return glitchCoreResultError
 	}
-	links, err := splitEngineLinks(req.Config)
-	if err != nil {
-		x.emitEngineError("mihomo", "invalid config", err)
-		return glitchCoreResultError
-	}
+	return x.stopSession("mihomo")
+}
 
-	mark, tun, done, err := x.beginStart(&x.mihomoSession, req.TunFD)
-	if err != nil {
-		x.emitStatus(EngineError, startFailureText("mihomo", err))
+func (x *CoreController) HandleMihomoIsRunning() int32 {
+	if x == nil || !x.engaged("mihomo") {
 		return glitchCoreResultError
 	}
-	x.emitStatus(EngineConnecting, "[mihomo] Connecting")
-	go func() {
-		defer done()
-		x.finishStart("mihomo", mark, x.mihomoStart(links, tun, o, mark))
-	}()
 	return glitchCoreResultSuccess
 }
 
-func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts, mark int64) (err error) {
-	engineStartGate("mihomo", mark)
-	x.coreMutex.Lock()
-	defer x.coreMutex.Unlock()
+// mihomoRun is mihomo as one session runs it. mihomo holds one config for the
+// process, so what can outlive the session's own is here: its counters, its
+// flows and the way to make its config again.
+type mihomoRun struct {
+	session *engineSession
+	inbound mihomoconfig.Inbound
+	bridge  *bridgeSetup
+	raw     *mihomoCfg.RawConfig
+	// exit names the outbounds the main exit is made of.
+	exit    []string
+	carried mihomoTraffic
+	flows   mihomoFlows
+	// configs counts the configs parsed for the session; guarded by
+	// mihomoConfigMu.
+	configs int
+}
 
-	dns, prof, proxyPort := o.dns, o.routing, o.proxyPort
-
-	if already, err := x.prepareStartLocked(&x.mihomoSession, mark, x.mihomoStopLocked); err != nil || already {
-		return err
-	}
-	if x.xraySession.running.Load() {
-		x.emitStatus(EngineConflictOtherCore, "[mihomo] Start rejected: another engine is running")
-		return errEngineConflict
-	}
-	x.beginProxySession(o)
-	defer func() { x.reportFailedStart("mihomo", mark, err) }()
-
+// launchMihomo is mihomo's start: its config first, then what feeds it. The
+// caller holds coreMutex.
+func (x *CoreController) launchMihomo(s *engineSession, tun *tunCopy) (err error) {
+	o := &s.opts
+	run := &mihomoRun{session: s, exit: mihomoconfig.ProxyNames(s.links)}
 	// Inbound: proxyPort>0 = loopback mixed, no TUN. Bridge (when tun2socks is
 	// linked; Windows + Android via env) = mihomo's tunnel fed in process by a
 	// tun2socks-bridged platform TUN. Else the core's tunnel feeds it.
-	var inbound mihomoconfig.Inbound
-	var bridge *bridgeSetup
 	switch {
-	case proxyPort > 0:
+	case o.proxyPort > 0:
 		// The intent's resolvers and hosts table serve the names the engine
 		// dials; the resolver has no listener and no fake-ip.
-		inbound = mihomoconfig.Inbound{
-			MixedPort: proxyPort,
-			DNS:       dns,
+		run.inbound = mihomoconfig.Inbound{
+			MixedPort: o.proxyPort,
+			DNS:       o.dns,
 			ProxyUser: o.proxyUser,
 			ProxyPass: o.proxyPass,
 		}
-	case x.mihomoUsesBridge(proxyPort):
-		inbound, bridge = mihomoBridgeInbound(&dns, prof)
+	case x.mihomoUsesBridge(o.proxyPort):
+		run.inbound, run.bridge = mihomoBridgeInbound(&o.dns, o.routing)
 	default:
-		if strings.TrimSpace(dns.Mode) == "" {
-			dns.Mode = dnsconfig.ModeFakeIP
-		}
-		if len(dns.NormalizedServers("")) == 0 {
-			dns.Servers = []string{dnsconfig.DefaultResolver}
-		}
-		// A platform that hands over an fd routes by app itself; on the
-		// core's own adapter mihomo reads the app behind a flow.
 		ownAdapter := tun.fd < 0
+		run.inbound = mihomoTunnelInbound(&o.dns, ownAdapter)
 		if !ownAdapter {
 			// Android cmfa: seed mihomo's system resolver so bootstrap/proxy
 			// hostname resolution works (no-op elsewhere).
-			seedMihomoSystemDNS(plainDNSServers(dns))
+			seedMihomoSystemDNS(plainDNSServers(o.dns))
 		}
-		inbound = mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: dns, ProcessFirst: ownAdapter}}
-		if err := x.claimTunnel(tunnelSpecOf(prof), tun); err != nil {
+		if err := x.claimTunnel(tunnelSpecOf(o.routing), tun); err != nil {
 			return fmt.Errorf("[mihomo] %w", err)
 		}
 	}
 
-	// Home dir must be set before BuildConfig - ParseRawConfig loads geo at parse
-	// time for GEOSITE/GEOIP rules. The env snapshot/restore runs here too, or
-	// ensureMihomoHome's env fallback would inherit a previous xray session's
-	// override.
-	applyGeoAssetsDir(o.geoAssetsDir)
-	if err := ensureMihomoHome(o.geoAssetsDir); err != nil {
-		x.closeTunnel()
+	startMihomoLogBridge()
+	cfg, err := run.build()
+	if err != nil {
+		stopMihomoLogBridge()
+		x.closeTunnelLayer()
 		return fmt.Errorf("[mihomo] %w", err)
 	}
-	startMihomoLogBridge()
-
-	raw, err := mihomoconfig.BuildRawConfig(links, inbound,
-		mihomoconfig.Options{Strategy: o.strategy, DisableSniffing: !o.sniffing, ProbeURL: o.probeURL, Fingerprint: o.fingerprint, HopResolver: hopResolver(dns)}, prof)
-	if err != nil {
-		stopMihomoLogBridge()
-		x.closeTunnel()
-		return fmt.Errorf("[mihomo] config build: %w", err)
-	}
-	exitNames := mihomoconfig.ProxyNames(links)
-	// The proxy-mode listener is bound by the core below, never by the executor
-	// (see detachProxyInbound), so a config applied again leaves it alone.
-	var proxyInbound C.InboundListener
-	parse := func() (*mihomoCfg.Config, error) {
-		// The parser can trim the raw IPv6 settings as interfaces change.
-		settings := *raw
-		cfg, err := mihomoCfg.ParseRawConfig(&settings)
-		if err == nil {
-			countMihomoOffExit(cfg, &mihomoSessionTraffic, exitNames)
-			if detached := detachProxyInbound(cfg); proxyInbound == nil {
-				proxyInbound = detached
-			}
+	defer func() {
+		if err != nil {
+			x.closeTunnelLayer()
+			run.close()
 		}
-		return cfg, err
-	}
-	apply := func(cfg *mihomoCfg.Config, force bool) {
-		applyMihomoConfig(cfg, inbound, bridge != nil, prof, force)
-	}
-
-	mihomoConfigMu.Lock()
-	cfg, err := parse()
-	if err != nil {
-		mihomoConfigMu.Unlock()
-		stopMihomoLogBridge()
-		x.closeTunnel()
-		return fmt.Errorf("[mihomo] config build: %w", err)
-	}
-
-	if bridge != nil {
-		bridge.adoptDirectBlocks(cfg, prof)
-	}
-	mihomoSessionTraffic.startSession()
-
+	}()
 	if x.tunnel != nil {
 		dialMihomoBesideTunnel(x.tunnel)
 	}
+	// The proxy-mode listener is bound by the core, never by the executor, so a
+	// config applied again leaves it alone.
+	proxyInbound := detachProxyInbound(cfg)
 
 	log.Println("[mihomo] applying config")
 	applyStarted := time.Now()
-	apply(cfg, true)
-	var bindErr error
+	mihomoConfigMu.Lock()
+	run.apply(cfg, true)
 	if proxyInbound != nil {
-		bindErr = listenProxyInbound(proxyInbound, o.proxyPort)
+		err = listenProxyInbound(proxyInbound, o.proxyPort)
 	}
 	mihomoConfigMu.Unlock()
-	if bindErr != nil {
-		mihomoTeardown()
-		return bindErr
+	if err != nil {
+		return err
 	}
 	logTunStep("mihomo config applied", applyStarted)
 	switch {
@@ -435,63 +357,132 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 			err = x.tunnel.open(flows)
 		}
 		if err != nil {
-			x.closeTunnel()
-			mihomoTeardown()
 			return fmt.Errorf("[mihomo] %w", err)
 		}
-	case bridge != nil:
-		if err := x.mihomoStartBridge(bridge, prof, dns, tun.take(), mark); err != nil {
-			mihomoTeardown()
+	case run.bridge != nil:
+		if err := x.mihomoStartBridge(s, run.bridge, o.dns, tun.take()); err != nil {
 			return fmt.Errorf("[mihomo] tun2socks bridge: %w", err)
 		}
-	case proxyPort > 0:
-		log.Printf("[mihomo] Proxy mode: mixed SOCKS/HTTP at 127.0.0.1:%d (no TUN)", proxyPort)
+	default:
+		log.Printf("[mihomo] Proxy mode: mixed SOCKS/HTTP at 127.0.0.1:%d (no TUN)", o.proxyPort)
 	}
-	if proxyPort <= 0 {
+	if o.proxyPort <= 0 {
 		if err := noteTrafficBlockTunnel(); err != nil {
-			x.mihomoStopBridge()
-			x.closeTunnel()
-			mihomoTeardown()
 			return fmt.Errorf("[mihomo] traffic block: %w", err)
 		}
 	}
 
-	x.mihomoSession.up(mark)
 	startMihomoConnInspector()
-	x.initMihomoServerState(links, o)
-	x.configureIPResolve(ipResolveConfig{
+	s.run = run
+	x.watch(s, s.initMihomoServerState, run.exitEcho(), run.liveness())
+	log.Println("[mihomo] started")
+	return nil
+}
+
+// mihomoTunnelInbound is the inbound of a session the core's tunnel feeds. A
+// platform that hands over an fd routes by app itself; on the core's own
+// adapter mihomo reads the app behind a flow.
+func mihomoTunnelInbound(dns *dnsconfig.Config, ownAdapter bool) mihomoconfig.Inbound {
+	if strings.TrimSpace(dns.Mode) == "" {
+		dns.Mode = dnsconfig.ModeFakeIP
+	}
+	if len(dns.NormalizedServers("")) == 0 {
+		dns.Servers = []string{dnsconfig.DefaultResolver}
+	}
+	return mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: *dns, ProcessFirst: ownAdapter}}
+}
+
+// build makes the session's first config.
+func (r *mihomoRun) build() (*mihomoCfg.Config, error) {
+	o := r.session.opts
+	// Home dir must be set before BuildConfig - ParseRawConfig loads geo at parse
+	// time for GEOSITE/GEOIP rules. The env snapshot/restore runs here too, or
+	// ensureMihomoHome's env fallback would inherit a previous xray session's
+	// override.
+	applyGeoAssetsDir(o.geoAssetsDir)
+	if err := ensureMihomoHome(o.geoAssetsDir); err != nil {
+		return nil, err
+	}
+	var err error
+	r.raw, err = mihomoconfig.BuildRawConfig(r.session.links, r.inbound,
+		mihomoconfig.Options{Strategy: o.strategy, DisableSniffing: !o.sniffing, ProbeURL: o.probeURL, Fingerprint: o.fingerprint, HopResolver: hopResolver(o.dns)}, o.routing)
+	if err != nil {
+		return nil, fmt.Errorf("config build: %w", err)
+	}
+	mihomoConfigMu.Lock()
+	defer mihomoConfigMu.Unlock()
+	cfg, err := r.parse()
+	if err != nil {
+		return nil, fmt.Errorf("config build: %w", err)
+	}
+	if r.bridge != nil {
+		r.bridge.adoptDirectBlocks(cfg, o.routing)
+	}
+	return cfg, nil
+}
+
+// parse makes the session's config again, with outbounds of its own. The
+// caller holds mihomoConfigMu.
+func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
+	// The parser can trim the raw IPv6 settings as interfaces change.
+	settings := *r.raw
+	cfg, err := mihomoCfg.ParseRawConfig(&settings)
+	if err != nil {
+		return nil, err
+	}
+	r.configs++
+	r.followOutbounds(cfg)
+	return cfg, nil
+}
+
+// apply has mihomo run cfg. The caller holds mihomoConfigMu.
+func (r *mihomoRun) apply(cfg *mihomoCfg.Config, force bool) {
+	applyMihomoConfig(cfg, r.inbound, r.bridge != nil, r.session.opts.routing, force)
+}
+
+func (r *mihomoRun) traffic() (rx, tx uint64) { return r.carried.proxied() }
+
+// close ends mihomo. The caller has closed the tunnel.
+func (r *mihomoRun) close() {
+	r.flows.end()
+	mihomoTeardown()
+}
+
+func (r *mihomoRun) exitEcho() ipResolveConfig {
+	o := r.session.opts
+	return ipResolveConfig{
 		enabled:             o.resolveIP,
 		urlV4:               o.ipEchoV4,
 		urlV6:               o.ipEchoV6,
 		skipV6:              o.dns.DisableIPv6,
-		dial:                x.mihomoTunnelDial(mihomoconfig.Target(links), mark),
+		dial:                r.session.mihomoTunnelDial(mihomoconfig.Target(r.session.links)),
 		localNetworksDirect: o.routing.LocalNetworks,
-	})
-	x.startLiveness(livenessParams{
+	}
+}
+
+func (r *mihomoRun) liveness() livenessParams {
+	return livenessParams{
 		engine:  "mihomo",
-		timings: o.liveness,
-		traffic: x.mihomoLivenessTraffic,
-		probe:   tunnelProber(x.mihomoProbeDial(links, inbound, mark), o.probeURL),
-		reset:   func() { x.resetMihomoConnections(mark, parse, apply) },
-	})
-	log.Println("[mihomo] started")
-	return nil
+		timings: r.session.opts.liveness,
+		traffic: counted(r.carried.byExit),
+		probe:   tunnelProber(r.session.mihomoProbeDial(r.inbound), r.session.opts.probeURL),
+		reset:   r.resetConnections,
+	}
 }
 
 // mihomoTunnelDial dials inside mihomo's tunnel, so the core's own probes need
 // no loopback listener: proxy "" follows the rules like user traffic, a proxy
 // name pins the flow to that proxy or group ahead of every rule; the liveness
-// probe and the exit echo are pinned. The dial
-// refuses once the session that started at mark has ended: mihomo's tunnel
-// outlives the session with only DIRECT left, and an echo retried then would
-// leave from the user's own address.
+// probe and the exit echo are pinned. The dial refuses once the session is
+// over: mihomo's tunnel outlives the session with only DIRECT left, and an echo
+// retried then would leave from the user's own address.
 //
 // A pinned proxy is dialled directly rather than through the tunnel's handler,
 // which retries a failed dial ten times with a growing pause: a probe against
 // an exit that refuses at once would reach it ten times for one answer.
-func (x *CoreController) mihomoTunnelDial(proxy string, mark int64) tunnelDialFunc {
+func (s *engineSession) mihomoTunnelDial(proxy string) tunnelDialFunc {
 	return func(ctx context.Context, _, addr string) (net.Conn, error) {
-		if x.sessionGen.Load() != mark {
+		if s.over.Load() {
 			return nil, errSessionEnded
 		}
 		if proxy == "" {
@@ -511,25 +502,24 @@ func (x *CoreController) mihomoTunnelDial(proxy string, mark int64) tunnelDialFu
 
 // url-test/fallback groups are followed via Now(); load-balance dispatches
 // per connection, so its Selected stays nil.
-func (x *CoreController) initMihomoServerState(links []string, o engineOpts) {
-	servers := serverinfo.FromLinks(links)
-	names := mihomoconfig.ProxyNames(links)
+func (s *engineSession) initMihomoServerState() {
+	servers := serverinfo.FromLinks(s.links)
+	names := mihomoconfig.ProxyNames(s.links)
 	if len(servers) == 0 || len(servers) != len(names) {
 		return
 	}
 	sel := serverinfo.Selection{Engine: "mihomo", Total: len(servers), Servers: servers}
 	if len(servers) == 1 {
-		s := servers[0]
-		sel.Selected = &s
-		x.setServerSelection(&sel)
+		sel.Selected = &servers[0]
+		s.setServerSelection(&sel)
 		return
 	}
-	strat, ok := mihomoconfig.NormalizeStrategy(o.strategy)
+	strat, ok := mihomoconfig.NormalizeStrategy(s.opts.strategy)
 	if !ok {
-		strat = o.strategy
+		strat = s.opts.strategy
 	}
 	sel.Strategy = strat
-	x.setServerSelection(&sel)
+	s.setServerSelection(&sel)
 	if strat != "url-test" && strat != "fallback" {
 		return
 	}
@@ -537,7 +527,7 @@ func (x *CoreController) initMihomoServerState(links []string, o engineOpts) {
 	for i, n := range names {
 		nameIdx[n] = i
 	}
-	x.startSelectionWatch(sel, func() int {
+	s.startSelectionWatch(sel, func() int {
 		p, ok := mihomoProxy(mihomoconfig.GroupTag)
 		if !ok || p == nil {
 			return -1
@@ -577,56 +567,7 @@ func mihomoTeardown() {
 	}
 	// mihomo's tunnel outlives the session and keeps each flow until its own
 	// timeout; a stopped session ends the flows it opened.
-	closeMihomoConnections(true)
+	closeMihomoConnections()
 	stopMihomoLogBridge()
 	stopMihomoConnInspector()
-}
-
-func (x *CoreController) HandleMihomoStop() int32 {
-	if x == nil {
-		return glitchCoreResultError
-	}
-	return x.stopEngineSession(&x.mihomoSession, "mihomo", x.mihomoStop)
-}
-
-func (x *CoreController) mihomoStop(stopGen int64) error {
-	return x.stopEngineInstance("mihomo", &x.mihomoSession, stopGen, x.mihomoStopLocked)
-}
-
-// mihomoStopLocked tears the running engine down. The caller holds coreMutex.
-func (x *CoreController) mihomoStopLocked() {
-	if !x.mihomoSession.running.Load() {
-		return
-	}
-	x.mihomoStopBridge()
-	x.closeTunnel()
-	mihomoTeardown()
-	x.mihomoSession.running.Store(false)
-	log.Println("[mihomo] stopped")
-}
-
-func (x *CoreController) HandleMihomoIsRunning() int32 {
-	if x == nil {
-		return glitchCoreResultError
-	}
-	if x.mihomoSession.engaged() {
-		return glitchCoreResultSuccess
-	}
-	return glitchCoreResultError
-}
-
-// (rx=down, tx=up), per the xray convention.
-func (x *CoreController) getMihomoTraffic() (uint64, uint64) {
-	return mihomoSessionTraffic.proxied()
-}
-
-// mihomoLivenessTraffic is what the liveness loop reads: what the main exit
-// carried for the user's flows, never the core's probes, which dial the proxy
-// as mihomo's own and are not counted.
-func (x *CoreController) mihomoLivenessTraffic() (rx, tx uint64, ok bool) {
-	if !x.mihomoSession.running.Load() {
-		return 0, 0, false
-	}
-	rx, tx = mihomoSessionTraffic.carriedByExit()
-	return rx, tx, true
 }

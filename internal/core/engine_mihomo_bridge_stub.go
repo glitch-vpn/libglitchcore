@@ -26,8 +26,6 @@ func mihomoBridgeInbound(*dnsconfig.Config, routing.Profile) (mihomoconfig.Inbou
 	return mihomoconfig.Inbound{}, nil
 }
 
-func (x *CoreController) mihomoStartBridge(*bridgeSetup, routing.Profile, dnsconfig.Config, int, int64) error {
+func (x *CoreController) mihomoStartBridge(*engineSession, *bridgeSetup, dnsconfig.Config, int) error {
 	return fmt.Errorf("tun2socks bridge not linked in this build")
 }
-
-func (x *CoreController) mihomoStopBridge() {}

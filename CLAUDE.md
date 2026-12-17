@@ -369,8 +369,8 @@ probe only where that is silent (`liveness.go`). The counters it reads never con
 probes or the exit echo: on xray they are taken at the dispatcher (`xray_user_traffic.go`, a flow
 entering as `ExitEchoTag` is left out) and count a flow in both directions only once its route has
 reached the main exit's outbounds, holding what it sent until then, so a flow routed direct, blocked or to
-another server counts nothing; on mihomo, `carriedByExit` leaves out DIRECT, REJECT and every other
-leaf outbound. Do not read xray's outbound counters for it: they include the proxy protocol's replies
+another server counts nothing; on mihomo the main exit's own outbounds count,
+and leave out a dial that names no user's source (a probe, a group's health check, its DNS client). Do not read xray's outbound counters for it: they include the proxy protocol's replies
 and mux end frames. A probe the silence asks for is at least 5 s after the last round and waits twice as
 long each time the link is found alive with nothing coming back, up to `livenessIntervalSec`, starting
 over when bytes arrive after sends. After a round that failed, a round sends one probe, not two, and
@@ -411,23 +411,32 @@ through it.
 - Every background loop follows the quit/done channel pattern (see
   `startLiveness` / `startSelectionWatch`): close(quit), wait done, and stop
   watchers **before** closing the engine instance they read.
-- Session state (`serverSelJSON`, `ipStateJSON`) is cached on the controller,
-  cleared via `clearSessionState` on stop and failed starts, and replayed by
-  `replaySession` — on already-running starts, on status-port registration,
-  and via the `replay_session` IPC command; it reports Connected only for an
-  engine whose instance is up, as a start still in flight reports for itself.
-  `clearSessionState` bumps
-  `sessionGen`, which is how a start that raced a stop tears down what it
-  armed too late (`abortStaleEngineSession`).
-- Each engine keeps an `engineSession` (`engine_session.go`) with one set of
-  rules: a start counts as running from its request, so a stop then is taken;
-  "already running" only for the current session's instance, and an earlier
-  session's instance is replaced under `coreMutex`; a stop leaves an instance
+- An `engineSession` (`session.go`) is one run of an engine and all that belongs
+  to it: what it was started from, the engine as it runs (`engineRun`), its
+  counters, its loops and the state it shows. Two can live at once, so nothing
+  of a session goes into the controller or a package variable. mihomo holds one
+  config for the process; a `mihomoRun` therefore counts and keeps its
+  session's flows at its own outbounds (`followOutbounds`).
+- The controller's `current` session is the one a client is told about and
+  whose numbers it reads; another one's events go nowhere (`emit`). Its state
+  is replayed by `replaySession` — on already-running starts, on status-port
+  registration, and via the `replay_session` IPC command. It reports Connected
+  only for a session whose engine is up, as a start still in flight reports for
+  itself.
+- A session ends in two halves: `end` at once, after which it dials nothing
+  (`over`) and none of its loops run, then `closeCurrentLocked`, which closes
+  the tunnel and the engine. `sessionGen` moves with the first half, which is
+  how a start that raced a stop ends the session it made too late
+  (`finishStart`).
+- Starts and stops of both engines keep one set of rules
+  (`engine_session.go`): a start counts as running from its request, so a stop
+  then is taken; "already running" only for the current generation's session,
+  and an earlier one's is replaced under `coreMutex`; a stop leaves a session
   started as late as itself, and reports Disconnected only after the starts it
   ended have returned, as they count as running until then, and says nothing
-  when a later start owns an engine by then: that start reports for it. Engines go through its helpers
-  (`beginStart`/`prepareStartLocked`/`finishStart`, `stopEngineSession`/
-  `stopEngineInstance`) rather than their own copies.
+  when a later start owns an engine by then: that start reports for it. Engines
+  go through `startSession`/`runStart`/`finishStart` and `stopSession` rather
+  than their own copies.
 
 ### Verification of a change (definition of done)
 

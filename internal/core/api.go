@@ -157,7 +157,6 @@ func ActiveEngineID() string {
 	return x.activeEngineID()
 }
 
-// EngineTraffic for the Android notification JNI (no Dart isolate required).
 func EngineTraffic() (rx, tx uint64, running bool) {
 	x := globalController.Load()
 	if x == nil {
@@ -166,20 +165,22 @@ func EngineTraffic() (rx, tx uint64, running bool) {
 	return x.readEngineTraffic()
 }
 
-// EngineTrafficLine is the notification's read: "rx,tx,link" while an engine
-// runs, "" otherwise. link is up or down as the stats event's linkUp says, and
-// empty while nothing conclusive was observed.
+// EngineTrafficLine is what the Android notification reads over JNI, with no
+// Dart isolate: "rx,tx,link" while an engine runs, "" otherwise. link is up or
+// down as the stats event's linkUp says, and empty while nothing conclusive was
+// observed.
 func EngineTrafficLine() string {
 	x := globalController.Load()
 	if x == nil {
 		return ""
 	}
-	rx, tx, running := x.readEngineTraffic()
-	if !running {
+	s := x.current.Load()
+	if s == nil {
 		return ""
 	}
+	rx, tx := s.run.traffic()
 	link := ""
-	if up, _, known := x.livenessSnapshot(); known {
+	if up, _, known := s.livenessSnapshot(); known {
 		link = "down"
 		if up {
 			link = "up"

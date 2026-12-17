@@ -38,19 +38,19 @@ func startXrayInstance(t *testing.T, prof routing.Profile, dns dnsconfig.Config)
 	return inst
 }
 
-func xrayAppEntry(t *testing.T, x *CoreController, inst *xrayCore.Instance) xrayEntry {
+func xrayAppEntry(t *testing.T, s *engineSession, inst *xrayCore.Instance) xrayEntry {
 	t.Helper()
 	sniffing, err := xrayconfig.AppSniffing(true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := newXrayEntry(t, x, inst, xrayconfig.AppTrafficTag, sniffing)
+	p := newXrayEntry(t, s, inst, xrayconfig.AppTrafficTag, sniffing)
 	return p
 }
 
 func TestXrayTunLayer_CarriesTCPAndUDP(t *testing.T) {
 	inst := startXrayInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}})
-	p := xrayAppEntry(t, &CoreController{}, inst)
+	p := xrayAppEntry(t, &engineSession{}, inst)
 	requireTCPRoundTrip(t, p, tcpEcho(t), "ping")
 
 	echo := udpEcho(t)
@@ -66,7 +66,7 @@ func TestXrayTunLayer_CarriesTCPAndUDP(t *testing.T) {
 // fake-ip: the app's :53 meets xray's DNS outbound through the app tag's rule.
 func TestXrayTunLayer_AnswersTheAppsDNSWithFakeIPs(t *testing.T) {
 	inst := startXrayInstance(t, routing.Profile{}, dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"1.1.1.1"}})
-	p := xrayAppEntry(t, &CoreController{}, inst)
+	p := xrayAppEntry(t, &engineSession{}, inst)
 	resolver := &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}
 	pc, err := p.DialUDP(addrPortOf(resolver))
 	if err != nil {
@@ -78,9 +78,9 @@ func TestXrayTunLayer_AnswersTheAppsDNSWithFakeIPs(t *testing.T) {
 
 func TestXrayTunLayer_RefusesAfterItsSessionEnds(t *testing.T) {
 	inst := startXrayInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}})
-	x := &CoreController{}
-	p := xrayAppEntry(t, x, inst)
-	x.clearSessionState()
+	s := &engineSession{}
+	p := xrayAppEntry(t, s, inst)
+	s.end()
 	if conn, err := p.DialTCP(context.Background(), addrPortOf(tcpEcho(t))); !errors.Is(err, errSessionEnded) {
 		if conn != nil {
 			_ = conn.Close()
@@ -98,10 +98,9 @@ func TestXrayTunLayer_RefusesAfterItsSessionEnds(t *testing.T) {
 // A dial armed after a stop raced the start still belongs to the start's
 // session, so it refuses.
 func TestXrayTunnelDial_RefusesOnceItsStartsSessionEnded(t *testing.T) {
-	x := &CoreController{}
-	mark := x.sessionGen.Load()
-	x.clearSessionState()
-	dial := x.xrayTunnelDial(nil, xrayconfig.ExitEchoTag, mark)
+	s := &engineSession{}
+	s.end()
+	dial := (&xrayRun{session: s}).dial(xrayconfig.ExitEchoTag)
 	if conn, err := dial(context.Background(), "tcp", "example.com:443"); err == nil {
 		_ = conn.Close()
 		t.Fatal("a dial from an ended session must not reach xray")

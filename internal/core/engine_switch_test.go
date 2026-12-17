@@ -14,11 +14,6 @@ func TestEngineSwitch_NoStartBeforeTheOldEngineStopped(t *testing.T) {
 	home := mihomoSessionHome(t)
 	t.Run("xray to mihomo", func(t *testing.T) {
 		x := newMihomoSessionController(t)
-		t.Cleanup(func() {
-			x.coreMutex.Lock()
-			defer x.coreMutex.Unlock()
-			x.xrayStopLocked()
-		})
 		xrayReq, xrayAddr := xrayProxyStart(t)
 		mihomoReq, mihomoAddr := mihomoProxyStart(t, home)
 		life := recordLifecycle(t)
@@ -40,7 +35,7 @@ func TestEngineSwitch_NoStartBeforeTheOldEngineStopped(t *testing.T) {
 		}
 		releaseStop()
 		life.waitFor(t, EngineDisconnected, 1)
-		if x.xraySession.running.Load() || listens(xrayAddr) {
+		if x.runs("xray") || listens(xrayAddr) {
 			t.Fatal("xray still runs after its stop was reported")
 		}
 
@@ -52,11 +47,6 @@ func TestEngineSwitch_NoStartBeforeTheOldEngineStopped(t *testing.T) {
 
 	t.Run("mihomo to xray", func(t *testing.T) {
 		x := newMihomoSessionController(t)
-		t.Cleanup(func() {
-			x.coreMutex.Lock()
-			defer x.coreMutex.Unlock()
-			x.xrayStopLocked()
-		})
 		xrayReq, xrayAddr := xrayProxyStart(t)
 		mihomoReq, mihomoAddr := mihomoProxyStart(t, home)
 		life := recordLifecycle(t)
@@ -78,7 +68,7 @@ func TestEngineSwitch_NoStartBeforeTheOldEngineStopped(t *testing.T) {
 		}
 		releaseStop()
 		life.waitFor(t, EngineDisconnected, 1)
-		if x.mihomoSession.running.Load() || listens(mihomoAddr) {
+		if x.runs("mihomo") || listens(mihomoAddr) {
 			t.Fatal("mihomo still runs after its stop was reported")
 		}
 
@@ -95,11 +85,6 @@ func TestEngineSwitch_HoldsTheTrafficInBetween(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	home := mihomoSessionHome(t)
 	x := newMihomoSessionController(t)
-	t.Cleanup(func() {
-		x.coreMutex.Lock()
-		defer x.coreMutex.Unlock()
-		x.xrayStopLocked()
-	})
 	f := useFakeReplaceFilters(t)
 	life := recordLifecycle(t)
 	starts := map[string]func() int32{

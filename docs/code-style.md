@@ -19,9 +19,9 @@ Engine start/stop bodies hold `coreMutex`. Anything read from another
 goroutine — running flags, link state, cached JSON payloads — is an atomic:
 
 ```go
-xraySession   engineSession    // flags: running, starts in flight
-linkProbeMs   atomic.Int64     // snapshot
-serverSelJSON atomic.Value     // string; "" = none
+current       atomic.Pointer[engineSession] // the controller's; nil = none
+linkProbeMs   atomic.Int64                  // the session's; snapshot
+serverSelJSON atomic.Value                  // the session's; string, "" = none
 ```
 
 A field guarded sometimes by the mutex and sometimes not is a finding. So is a
@@ -30,13 +30,13 @@ new `sync.Mutex` where the existing pattern (one small mutex per subsystem:
 
 ### 1.2 Background loops: quit/done, stop before close
 
-Every loop the controller starts follows `startLiveness`'s shape — local
+Every loop a session starts follows `startLiveness`'s shape — local
 channel copies, `close(quit)` to stop, `<-done` to wait:
 
 ```go
 quit := make(chan struct{})
 done := make(chan struct{})
-x.selWatchQuit, x.selWatchDone = quit, done
+s.selWatchQuit, s.selWatchDone = quit, done
 go func() {
     defer close(done)
     for {
@@ -55,20 +55,19 @@ outside the lock** — holding a lock across the wait deadlocks any loop that
 needs it, and the swap is what makes a second concurrent stop safe instead of a
 double-close panic. A blocking call inside the loop takes a context the loop
 cancels when `quit` closes (the liveness probe), so a stop never waits out the
-call's timeout. A loop reading an engine instance stops **before** the instance closes — `clearSessionState` runs
-in `HandleXrayStop` ahead of the goroutine that calls
-`xrayCoreInstance.Close()`. A `time.Sleep` poll, a `context.Context` where the
+call's timeout. A loop reading an engine instance stops **before** the instance closes: a
+stop ends the session's loops (`engineSession.end`) ahead of the goroutine that
+closes its engine. A `time.Sleep` poll, a `context.Context` where the
 tree uses channels, or a goroutine with no done-wait are findings.
 
 One sanctioned exception: the external-IP fetch worker (`ipresolve.go`) is a
 single-flight busy/again worker with a generation counter instead of
 quit/done. A stop cancels the round and waits, outside `ipFetchMu`, for the
 fetch goroutine. That goroutine returns at once on the cancel and never waits
-for an engine's dial. The loop counter still lets the next session's round
-start on its own goroutine, and a stop waits for every fetch goroutine started
-before it. Nothing the worker produces may escape a superseded session — the
-round reads its config under `ipFetchMu` together with the loop check, and the
-generation is re-checked under that lock before the state is stored. Copy that
+for an engine's dial. Nothing the worker produces may escape an ended session or
+an exit it no longer has — the round reads its config and the generation under
+`ipFetchMu`, and the generation is re-checked under that lock before the state
+is stored. Copy that
 shape only with the same guarantee.
 
 The deferred event queue (`deferredStatus`, `status_sink.go`) is the second:
@@ -86,12 +85,11 @@ a stop always returns with the link released. An accept error that is not a stop
 ends the relay through the same path.
 
 A start that races a stop is caught by `sessionGen`: the start captures the
-generation, the stop bumps it in `clearSessionState`, the start arms its loops
-under `coreMutex`, and its tail calls `abortStaleEngineSession`, which tears
-them down while its own instance still runs. Without it a stop landing in the
-tail leaves the previous session's loops running — on desktop the
-liveness prober would then measure the physical NIC and the IP fetch would
-publish the user's real address as the tunnel exit.
+generation, the stop bumps it in `endCurrentSession`, and the start's tail
+(`finishStart`) ends the loops its session armed after that. Without it a stop
+landing in the tail leaves them running — on desktop the liveness prober would
+then measure the physical NIC and the IP fetch would publish the user's real
+address as the tunnel exit.
 
 ### 1.3 Session state: cache, clear, replay
 
@@ -99,7 +97,7 @@ State a reattaching client needs (last ServerEvent/IPEvent) lives in
 `atomic.Value` JSON strings with three obligations, all in one change:
 
 - set through one function that dedupes by payload before emitting,
-- cleared in `clearSessionState` (wired into every stop and failed-start path),
+- cleared in `engineSession.end`,
 - replayed in `replaySession`.
 
 New session-scoped state that misses one of the three legs is a finding.
@@ -157,21 +155,21 @@ incomplete.
 
 ## 3. Engine wiring symmetry
 
-Each engine's start handler has three branches, and additions must land in all
-three of each engine:
+Both engines' starts have three branches, shared in `engine_session.go`, and a
+feature lands in all three:
 
 - already running → emit `EngineAlreadyRunning` + `EngineConnected` +
   `reemitSessionState()` + `startStats`,
-- fresh start goroutine → on error: `clearSessionState()` + `EngineError`;
-  on success: liveness, session-state init, IP-resolve config, stats,
-  `EngineConnected`,
+- fresh start goroutine (`runStart` around the engine's own launch) → on error:
+  `EngineError`; on success: session-state init, IP-resolve config, liveness
+  (`watch`), stats, `EngineConnected`,
 - stop handler → stop loops and clear state **synchronously**, then the async
   teardown goroutine.
 
 A fourth, narrow leg sits between the guards and `EngineConnecting`: rejecting
-a malformed request (`optsFromRequest`). It emits `EngineError` **without**
-`clearSessionState()` — the caller's request never became a session, and
-clearing would wipe the live one the guards above just protected.
+a malformed request (`optsFromRequest`). It emits `EngineError` and ends
+nothing: the caller's request never became a session, and the live one is what
+the guards above just protected.
 
 A feature wired into xray but not mihomo (or vice versa) without a stated
 reason is a finding.
@@ -184,7 +182,7 @@ reason is a finding.
   `liveness.go`) imports no engine packages.
 - Engine registration is a build-tagged `init()`; shared code reaches engines
   only through `engineRegistry` and the `Engine` interface.
-- Stubs exist for excluded compositions (`engine_state_*_stub.go`,
+- Stubs exist for excluded compositions (`tunnel_stub.go`, `tun2socks_stub.go`,
   `ipc_stub.go`); a new cross-cutting symbol referenced from shared code gets
   a stub in the same change.
 - Anything mihomo-TUN related needs `with_gvisor` in tests; the CI matrix and
@@ -221,7 +219,7 @@ if v, ok := o["resolveExternalIp"]; ok && strings.TrimSpace(v) != "" {
 - Routing payloads are the exception to forgiving parsing: malformed
   `routingTiers` fails the connect instead of degrading — silently dropping
   block rules would bypass the kill-switch. `domainStrategy` is the other
-  exception (rejected in `xrayStart`): a typo silently falling back to AsIs
+  exception (rejected in `buildXray`): a typo silently falling back to AsIs
   would disable IP-rule matching for domain-form requests. The two reject
   through different channels — `routingTiers` synchronously (error return +
   `EngineError`), `domainStrategy` asynchronously (`EngineError` only), because

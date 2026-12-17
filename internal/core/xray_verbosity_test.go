@@ -16,7 +16,6 @@ import (
 // answer follows the verbosity after the instance is built, in every session.
 func TestXrayInstance_SeverityFollowsVerbosityAcrossSessions(t *testing.T) {
 	captureLogs(t, -1)
-	x := &CoreController{}
 	for session := 0; session < 2; session++ {
 		res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, routing.Profile{Mode: routing.ModeProxyAll}, xrayconfig.InstanceLogLevel)
 		if err != nil {
@@ -26,10 +25,7 @@ func TestXrayInstance_SeverityFollowsVerbosityAcrossSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inst, err := x.newXrayInstance(built, res.OutboundTags)
-		if err != nil {
-			t.Fatal(err)
-		}
+		run := newTestXrayRun(t, built, res.OutboundTags)
 		for verbosity, want := range map[int32]xrayCommonLog.Severity{
 			-1: xrayCommonLog.Severity_Unknown,
 			0:  xrayCommonLog.Severity_Error,
@@ -41,7 +37,6 @@ func TestXrayInstance_SeverityFollowsVerbosityAcrossSessions(t *testing.T) {
 				t.Errorf("session %d, verbosity %d: severity = %v, want %v", session, verbosity, got, want)
 			}
 		}
-		x.xrayCoreInstance = inst
-		x.xrayRollback()
+		run.close()
 	}
 }

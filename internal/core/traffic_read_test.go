@@ -31,15 +31,11 @@ func readTrafficWhileTheCoreIsHeld(t *testing.T, x *CoreController) (rx, tx uint
 	}
 }
 
-type staticTrafficEngine struct{}
+// countedRun is an engine that has carried as many bytes each way.
+type countedRun uint64
 
-func (staticTrafficEngine) ID() string { return "static-traffic" }
-func (staticTrafficEngine) Start(*CoreController, EngineStartRequest) int32 {
-	return glitchCoreResultError
-}
-func (staticTrafficEngine) Stop(*CoreController) int32                     { return glitchCoreResultError }
-func (staticTrafficEngine) IsRunning(*CoreController) int32                { return glitchCoreResultError }
-func (staticTrafficEngine) Traffic(*CoreController) (uint64, uint64, bool) { return 1, 1, true }
+func (c countedRun) traffic() (rx, tx uint64) { return uint64(c), uint64(c) }
+func (countedRun) close()                     {}
 
 func TestEngineTrafficLine_CarriesTheStatsLinkState(t *testing.T) {
 	x := &CoreController{}
@@ -48,15 +44,15 @@ func TestEngineTrafficLine_CarriesTheStatsLinkState(t *testing.T) {
 	if got := EngineTrafficLine(); got != "" {
 		t.Fatalf("with no engine running: %q", got)
 	}
-	registerEngine(staticTrafficEngine{})
-	t.Cleanup(func() { delete(engineRegistry, "static-traffic") })
+	current := x.standIn("xray", 0)
+	current.run = countedRun(1)
 	for _, tc := range []struct {
 		state liveness.State
 		want  string
 	}{
 		{liveness.StateUnknown, "1,1,"}, {liveness.StateUp, "1,1,up"}, {liveness.StateDown, "1,1,down"},
 	} {
-		x.linkState.Store(int32(tc.state))
+		current.linkState.Store(int32(tc.state))
 		if got := EngineTrafficLine(); got != tc.want {
 			t.Errorf("link state %v: %q, want %q", tc.state, got, tc.want)
 		}

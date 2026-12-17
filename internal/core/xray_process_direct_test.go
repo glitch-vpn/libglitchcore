@@ -30,8 +30,8 @@ func TestXrayTunLayer_ProcessDirectFlowsMeetTheBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := &CoreController{}
-	forceDirect := newXrayEntry(t, x, inst, xrayconfig.ForceDirectTag, sniffing)
+	s := &engineSession{}
+	forceDirect := newXrayEntry(t, s, inst, xrayconfig.ForceDirectTag, sniffing)
 	if got := sniffFlow(t, forceDirect, net.ParseIP("198.51.100.9"), 443, "tls", "blocked.test", seen); got != "none" {
 		t.Errorf("process-direct flow naming blocked.test -> %s, want it blocked", got)
 	}
@@ -75,9 +75,9 @@ func TestXrayTunLayer_ProcessDirectFlowsMeetAddressBlocksByName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := &CoreController{}
-	app := newXrayEntry(t, x, inst, xrayconfig.AppTrafficTag, sniffing)
-	forceDirect := newXrayEntry(t, x, inst, xrayconfig.ForceDirectTag, sniffing)
+	s := &engineSession{}
+	app := newXrayEntry(t, s, inst, xrayconfig.AppTrafficTag, sniffing)
+	forceDirect := newXrayEntry(t, s, inst, xrayconfig.ForceDirectTag, sniffing)
 	for name, want := range map[string]string{"blocked-address.test": "none", "open-address.test": "direct:127.0.0.6"} {
 		ip := fakeAnswer(t, app, name, D.TypeA)
 		if ip == nil {

@@ -30,13 +30,13 @@ type tunEntry struct {
 
 var tunEntryApp = netip.MustParseAddr("198.18.0.2")
 
-func newXrayEntry(t *testing.T, x *CoreController, inst *xrayCore.Instance, tag string, sniffing session.SniffingRequest) xrayEntry {
+func newXrayEntry(t *testing.T, s *engineSession, inst *xrayCore.Instance, tag string, sniffing session.SniffingRequest) xrayEntry {
 	t.Helper()
 	inbound, err := newXrayInbound(inst, tag, sniffing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := &xrayTunHandler{x: x, mark: x.sessionGen.Load(), udpTimeout: 30 * time.Second}
+	handler := &xrayTunHandler{session: s, udpTimeout: 30 * time.Second}
 	t.Cleanup(handler.closeUDPFlows)
 	e := &tunEntry{handler: handler, inbound: inbound}
 	e.nextPort.Store(40000)

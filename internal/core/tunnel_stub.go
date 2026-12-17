@@ -3,3 +3,5 @@
 package core
 
 type tunnelState struct{}
+
+func (x *CoreController) closeTunnel() {}

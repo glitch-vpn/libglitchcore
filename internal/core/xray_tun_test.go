@@ -30,6 +30,8 @@ import (
 	xrayStats "github.com/xtls/xray-core/features/stats"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
+	xraySession "github.com/xtls/xray-core/common/session"
+
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
@@ -107,7 +109,7 @@ func startTunInstance(t *testing.T, prof routing.Profile, dns dnsconfig.Config, 
 }
 
 type tunRig struct {
-	x       *CoreController
+	session *engineSession
 	handler *xrayTunHandler
 	apps    *stack.Stack
 	appSide *pipe.Endpoint
@@ -124,12 +126,12 @@ func startTunRig(t *testing.T, inst tunInstance, prof routing.Profile, mtu uint3
 // is set, before the stack starts, so nothing reads it while it is written.
 func startTunRigWithUDPTimeout(t *testing.T, inst tunInstance, prof routing.Profile, mtu uint32, processName func(string, netip.AddrPort) (string, error), udpTimeout time.Duration) *tunRig {
 	t.Helper()
-	x := &CoreController{}
 	sniffing, err := xrayconfig.AppSniffing(true, prof.LocalNetworks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, sniffing: sniffing, routing: prof, mark: x.sessionGen.Load()})
+	owner := &engineSession{opts: engineOpts{routing: prof}}
+	h, err := newXrayTunHandler(owner, inst.Instance, sniffing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +142,7 @@ func startTunRigWithUDPTimeout(t *testing.T, inst tunInstance, prof routing.Prof
 	coreSide, appSide := pipe.New("", "", mtu)
 	startTestTunnel(t, &pipeTun{ep: coreSide}, mtu, h)
 	t.Cleanup(h.closeUDPFlows)
-	return &tunRig{x: x, handler: h, apps: tunApps(t, appSide), appSide: appSide}
+	return &tunRig{session: owner, handler: h, apps: tunApps(t, appSide), appSide: appSide}
 }
 
 func (r *tunRig) dialTCP(t *testing.T, port uint16) (net.Conn, error) {
@@ -353,7 +355,7 @@ func TestXrayTun_RefusesAfterItsSessionEnds(t *testing.T) {
 	server := tcpEcho(t)
 	prof := routing.Profile{Mode: routing.ModeDirectAll}
 	rig := startTunRig(t, startTunInstance(t, prof, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, server), prof, tunTestMTU, nil)
-	rig.x.clearSessionState()
+	rig.session.end()
 	conn, err := rig.dialTCP(t, 80)
 	if err == nil {
 		_, _ = conn.Write([]byte("late"))
@@ -404,8 +406,7 @@ func echoRequest(src, dst netip.Addr, ident uint16) *stack.PacketBuffer {
 func TestXrayTun_DropsEchoRequestsBeyondTheTUN(t *testing.T) {
 	prof := routing.Profile{Mode: routing.ModeDirectAll}
 	inst := startTunInstance(t, prof, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, nil)
-	x := &CoreController{}
-	h, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, routing: prof, mark: x.sessionGen.Load()})
+	h, err := newXrayTunHandler(&engineSession{opts: engineOpts{routing: prof}}, inst.Instance, xraySession.SniffingRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,10 +497,8 @@ func TestXrayTunnelDial_ExitEchoTakesTheProxyAheadOfTheTiers(t *testing.T) {
 	seen := make(chan string, 8)
 	socksPort := socksRecorder(t, seen)
 	inst := startTunInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, socksPort, nil)
-	x := &CoreController{}
-	x.xrayLife, x.xrayLifeCancel = context.WithCancel(context.Background())
-	t.Cleanup(x.endXrayLife)
-	dial := x.xrayTunnelDial(inst.Instance, xrayconfig.ExitEchoTag, x.sessionGen.Load())
+	run := &xrayRun{session: &engineSession{}, inst: inst.Instance, life: context.Background()}
+	dial := run.dial(xrayconfig.ExitEchoTag)
 	conn, err := dial(t.Context(), "tcp", "203.0.113.5:80")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -528,13 +527,6 @@ func TestResolversOf(t *testing.T) {
 			t.Errorf("resolversOf(%q) = %q, want %q", list, got, want)
 		}
 	}
-}
-
-// The layer's own stop leaves nothing behind and a second one is harmless.
-func TestStopXrayTunLayer_WithoutASessionIsANoOp(t *testing.T) {
-	x := &CoreController{}
-	x.stopXrayTunLayer()
-	x.stopXrayTunLayer()
 }
 
 // An app a rule sends to the proxy by process tunnels even where the mode

@@ -52,8 +52,8 @@ func TestMihomoWireGuard_ResolvesNamesInsideTheTunnel(t *testing.T) {
 
 	lines := mihomoLog.Subscribe()
 	t.Cleanup(func() { mihomoLog.UnSubscribe(lines) })
-	x := &CoreController{}
-	app := &mihomoBridgeProxy{x: x, mark: x.sessionGen.Load()}
+	s := &engineSession{}
+	app := &mihomoBridgeProxy{session: s}
 
 	const name = "inside.test"
 	fake := fakeIPFor(t, name)

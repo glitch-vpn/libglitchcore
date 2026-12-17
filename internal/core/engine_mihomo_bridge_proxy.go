@@ -38,9 +38,8 @@ var (
 // a TUN inbound would, and the apps' :53 to mihomo's resolver. Once its
 // session has ended it refuses every flow.
 type mihomoBridgeProxy struct {
-	x      *CoreController
-	mark   int64
-	inName string // the IN-NAME rule's name for force-proxy or force-direct flows, else ""
+	session *engineSession
+	inName  string // the IN-NAME rule's name for force-proxy or force-direct flows, else ""
 	// directBlocks is the force-direct flows' sub-rule, held when a block is
 	// by address. mihomo checks such a block against one address, found
 	// through its general resolver, which travels through the proxy and may
@@ -132,7 +131,7 @@ func (p *mihomoBridgeProxy) directAddresses(ctx context.Context, host string, di
 }
 
 func (p *mihomoBridgeProxy) DialContext(ctx context.Context, m *M.Metadata) (net.Conn, error) {
-	if p.x.sessionGen.Load() != p.mark {
+	if p.session.over.Load() {
 		return nil, errSessionEnded
 	}
 	if m.DstPort == 53 {
@@ -145,7 +144,7 @@ func (p *mihomoBridgeProxy) DialContext(ctx context.Context, m *M.Metadata) (net
 		return nil, err
 	}
 	// A lookup may have waited through the session's end.
-	if p.x.sessionGen.Load() != p.mark {
+	if p.session.over.Load() {
 		return nil, errSessionEnded
 	}
 	if host != "" {
@@ -178,7 +177,7 @@ func (p *mihomoBridgeProxy) dialChecked(ctx context.Context, m *M.Metadata, host
 	attempt := C.DefaultTCPTimeout / time.Duration(len(addresses))
 	var dialErr error
 	for _, address := range addresses {
-		if p.x.sessionGen.Load() != p.mark {
+		if p.session.over.Load() {
 			return nil, errSessionEnded
 		}
 		metadata := &C.Metadata{
@@ -197,7 +196,7 @@ func (p *mihomoBridgeProxy) dialChecked(ctx context.Context, m *M.Metadata, host
 			dialErr = err
 			continue
 		}
-		if p.x.sessionGen.Load() != p.mark {
+		if p.session.over.Load() {
 			_ = conn.Close()
 			return nil, errSessionEnded
 		}
@@ -215,14 +214,14 @@ func (p *mihomoBridgeProxy) dialChecked(ctx context.Context, m *M.Metadata, host
 var mihomoBridgeFlowID atomic.Uint64
 
 func (p *mihomoBridgeProxy) DialUDP(m *M.Metadata) (net.PacketConn, error) {
-	if p.x.sessionGen.Load() != p.mark {
+	if p.session.over.Load() {
 		return nil, errSessionEnded
 	}
 	dst := m.DestinationAddrPort()
 	var flow *bridgeFlowConn
 	if m.DstPort == 53 {
 		flow = newBridgeFlowConn(dst, dst, func(query []byte) error {
-			if p.x.sessionGen.Load() != p.mark {
+			if p.session.over.Load() {
 				return errSessionEnded
 			}
 			query = append([]byte(nil), query...)
@@ -251,7 +250,7 @@ func (p *mihomoBridgeProxy) DialUDP(m *M.Metadata) (net.PacketConn, error) {
 	// Each datagram is matched anew once its NAT entry lapses, and mihomo's
 	// tunnel outlives the session with only DIRECT left.
 	flow = newBridgeFlowConn(dst, dialed, func(b []byte) error {
-		if p.x.sessionGen.Load() != p.mark {
+		if p.session.over.Load() {
 			return errSessionEnded
 		}
 		data := pool.Get(len(b))

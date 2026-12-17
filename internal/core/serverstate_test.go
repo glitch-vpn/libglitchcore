@@ -23,16 +23,16 @@ func testSelection(selectedIdx int) *serverinfo.Selection {
 }
 
 func TestSetServerSelection_EmitsAndDedupes(t *testing.T) {
-	ctl := &CoreController{}
+	s := newTestSession()
 	events := collectEvents(t, ServerEvent)
 
-	ctl.setServerSelection(testSelection(0))
-	ctl.setServerSelection(testSelection(0))
+	s.setServerSelection(testSelection(0))
+	s.setServerSelection(testSelection(0))
 	if got := events(); len(got) != 1 {
 		t.Fatalf("events = %v", got)
 	}
 
-	ctl.setServerSelection(testSelection(1))
+	s.setServerSelection(testSelection(1))
 	got := events()
 	if len(got) != 2 {
 		t.Fatalf("events = %v", got)
@@ -43,17 +43,17 @@ func TestSetServerSelection_EmitsAndDedupes(t *testing.T) {
 }
 
 func TestReemitSessionState(t *testing.T) {
-	ctl := &CoreController{}
+	s := newTestSession()
 	serverEvents := collectEvents(t, ServerEvent)
 
-	ctl.setServerSelection(testSelection(0))
-	ctl.reemitSessionState()
+	s.setServerSelection(testSelection(0))
+	s.x.reemitSessionState(s)
 	if got := serverEvents(); len(got) != 2 || got[0] != got[1] {
 		t.Fatalf("reemit: %v", got)
 	}
 
-	ctl.clearSessionState()
-	ctl.reemitSessionState()
+	s.end()
+	s.x.reemitSessionState(s)
 	if got := serverEvents(); len(got) != 2 {
 		t.Fatalf("cleared state re-emitted: %v", got)
 	}
@@ -64,14 +64,14 @@ func TestSelectionWatch_EmitsOnChange(t *testing.T) {
 	selectionWatchInterval = 10 * time.Millisecond
 	t.Cleanup(func() { selectionWatchInterval = prev })
 
-	ctl := &CoreController{}
+	s := newTestSession()
 	events := collectEvents(t, ServerEvent)
 
 	base := testSelection(-1)
 	var pick atomic.Int32
 	pick.Store(-1)
-	ctl.startSelectionWatch(*base, func() int { return int(pick.Load()) })
-	t.Cleanup(ctl.stopSelectionWatch)
+	s.startSelectionWatch(*base, func() int { return int(pick.Load()) })
+	t.Cleanup(s.stopSelectionWatch)
 
 	time.Sleep(100 * time.Millisecond)
 	if got := events(); len(got) != 0 {
@@ -94,7 +94,7 @@ func TestSelectionWatch_EmitsOnChange(t *testing.T) {
 		t.Fatalf("out-of-range pick emitted: %v", got)
 	}
 
-	ctl.stopSelectionWatch()
+	s.stopSelectionWatch()
 	pick.Store(0)
 	time.Sleep(100 * time.Millisecond)
 	if got := events(); len(got) != 1 {

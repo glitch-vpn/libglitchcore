@@ -15,68 +15,27 @@ import (
 	N "github.com/metacubex/mihomo/common/net"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
-// mihomo's totals count every connection, DIRECT ones too, and last the whole
-// process; xray counts its proxy outbounds for one session. DIRECT is wrapped
-// to count its own bytes, so mihomo too reports what the tunnel proxied since
-// the session started. For the liveness loop, which asks what the main exit
-// carried, every other leaf outbound is wrapped as well, REJECT and the servers
-// a route names among them.
+// mihomoTraffic is what the session's servers carried. mihomo's own totals are
+// no use for it: they count every connection, DIRECT ones too, and last the
+// whole process. The outbounds of each session count for it instead
+// (followOutbounds), so the numbers of two that live at once never mix.
 type mihomoTraffic struct {
-	directUp, directDown   atomic.Int64
-	offExitUp, offExitDown atomic.Int64
-
-	// mu holds a session's start against a read: a read that straddled a
-	// start would raise the new session's mark to the old session's total.
-	mu                 sync.Mutex
-	baseUp, baseDown   int64
-	shownUp, shownDown uint64
-	exitUp, exitDown   uint64
+	exit mihomoCount
+	// others are the servers a route names. Their bytes are no proof that the
+	// exit the liveness probe goes through is alive.
+	others mihomoCount
 }
 
-var mihomoSessionTraffic mihomoTraffic
+type mihomoCount struct{ up, down atomic.Int64 }
 
-func (t *mihomoTraffic) startSession() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.baseUp, t.baseDown = statistic.DefaultManager.Total()
-	t.directUp.Store(0)
-	t.directDown.Store(0)
-	t.offExitUp.Store(0)
-	t.offExitDown.Store(0)
-	t.shownUp, t.shownDown = 0, 0
-	t.exitUp, t.exitDown = 0, 0
+func (t *mihomoTraffic) proxied() (rx, tx uint64) {
+	return uint64(t.exit.down.Load() + t.others.down.Load()), uint64(t.exit.up.Load() + t.others.up.Load())
 }
 
-// A DIRECT byte is counted as it is read, before the manager's total sees the
-// chunk, so the difference can dip by a chunk for a moment. The totals are
-// cumulative, so what was reported once is never taken back.
-func (t *mihomoTraffic) proxied() (uint64, uint64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	up, down := statistic.DefaultManager.Total()
-	up -= t.baseUp + t.directUp.Load()
-	down -= t.baseDown + t.directDown.Load()
-	t.shownUp = max(t.shownUp, uint64(max(up, 0)))
-	t.shownDown = max(t.shownDown, uint64(max(down, 0)))
-	return t.shownDown, t.shownUp
-}
-
-// carriedByExit is the bytes the main exit's outbounds carried, as the manager
-// counts them: what proxied() reports less what went to REJECT and to the
-// servers a route names. Those would otherwise read as proof that the exit the
-// liveness probe goes through is alive.
-func (t *mihomoTraffic) carriedByExit() (rx, tx uint64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	up, down := statistic.DefaultManager.Total()
-	up -= t.baseUp + t.directUp.Load() + t.offExitUp.Load()
-	down -= t.baseDown + t.directDown.Load() + t.offExitDown.Load()
-	t.exitUp = max(t.exitUp, uint64(max(up, 0)))
-	t.exitDown = max(t.exitDown, uint64(max(down, 0)))
-	return t.exitDown, t.exitUp
+func (t *mihomoTraffic) byExit() (rx, tx uint64) {
+	return uint64(t.exit.down.Load()), uint64(t.exit.up.Load())
 }
 
 type mihomoLeaf int
@@ -88,7 +47,6 @@ const (
 	mihomoLeafServer
 )
 
-// The off-exit count and the reset share this split: only a server leaf is closed.
 func mihomoLeafClass(tp C.AdapterType) mihomoLeaf {
 	switch tp {
 	case C.Direct:
@@ -102,48 +60,149 @@ func mihomoLeafClass(tp C.AdapterType) mihomoLeaf {
 	}
 }
 
-// The adapter is swapped inside the parsed proxy rather than the proxy
-// replaced, so every group and the GLOBAL selector, built from that same
-// proxy, reach the counted one too. A group is left as it is: its bytes are its
-// members'. exitNames are the proxies the main exit is made of.
-func countMihomoOffExit(cfg *mihomoCfg.Config, t *mihomoTraffic, exitNames []string) {
+// followOutbounds has every leaf outbound of cfg count and keep the flows it
+// carries for the session. The adapter is swapped inside the parsed proxy
+// rather than the proxy replaced, so every group and the GLOBAL selector, built
+// from that same proxy, reach the followed one too. A group is left as it is:
+// its flows are its members'.
+func (r *mihomoRun) followOutbounds(cfg *mihomoCfg.Config) {
 	for name, proxy := range cfg.Proxies {
-		leaf, ok := proxy.(*adapter.Proxy)
-		if !ok || slices.Contains(exitNames, name) {
+		outbound, ok := proxy.(*adapter.Proxy)
+		if !ok {
 			continue
 		}
-		switch mihomoLeafClass(leaf.Type()) {
-		case mihomoLeafGroup:
+		leaf := mihomoLeafClass(outbound.Type())
+		followed := &followedOutbound{ProxyAdapter: outbound.ProxyAdapter, flows: &r.flows, kind: mihomoFlowKind{leaf, r.configs}}
+		switch {
+		case leaf == mihomoLeafGroup:
 			continue
-		case mihomoLeafDirect:
-			leaf.ProxyAdapter = &countingAdapter{ProxyAdapter: leaf.ProxyAdapter, up: &t.directUp, down: &t.directDown}
-		default:
-			leaf.ProxyAdapter = &countingAdapter{ProxyAdapter: leaf.ProxyAdapter, up: &t.offExitUp, down: &t.offExitDown}
+		case slices.Contains(r.exit, name):
+			followed.count = &r.carried.exit
+		case leaf == mihomoLeafServer:
+			followed.count = &r.carried.others
 		}
+		outbound.ProxyAdapter = followed
 	}
 }
 
-type countingAdapter struct {
+// followedOutbound is a leaf outbound whose flows are its session's.
+type followedOutbound struct {
 	C.ProxyAdapter
-	up, down *atomic.Int64
+	flows *mihomoFlows
+	kind  mihomoFlowKind
+	count *mihomoCount // nil for an outbound that reaches no server
 }
 
-// mihomo's own dials (its DNS client's, say) are INNER and skip the manager's
-// totals, so they are not taken out of them either.
-func (a *countingAdapter) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
-	c, err := a.ProxyAdapter.DialContext(ctx, metadata)
-	if err != nil || metadata.Type == C.INNER {
-		return c, err
-	}
-	return &countedConn{Conn: c, up: a.up, down: a.down}, nil
+// ofNoUser is true of a dial mihomo or the core makes for itself: its DNS
+// client's, a probe's, a group's health check, which names no source.
+func ofNoUser(metadata *C.Metadata) bool {
+	return metadata.Type == C.INNER || !metadata.SrcIP.IsValid()
 }
 
-func (a *countingAdapter) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
-	pc, err := a.ProxyAdapter.ListenPacketContext(ctx, metadata)
-	if err != nil || metadata.Type == C.INNER {
-		return pc, err
+func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
+	conn, err := o.ProxyAdapter.DialContext(ctx, metadata)
+	if err != nil || ofNoUser(metadata) {
+		return conn, err
 	}
-	return &countedPacketConn{PacketConn: pc, up: a.up, down: a.down}, nil
+	flow := &countedConn{Conn: conn, flows: o.flows, count: o.count}
+	if !o.flows.add(flow, o.kind) {
+		_ = conn.Close()
+		return nil, errSessionEnded
+	}
+	return flow, nil
+}
+
+func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
+	conn, err := o.ProxyAdapter.ListenPacketContext(ctx, metadata)
+	if err != nil || ofNoUser(metadata) {
+		return conn, err
+	}
+	flow := &countedPacketConn{PacketConn: conn, flows: o.flows, count: o.count}
+	if !o.flows.add(flow, o.kind) {
+		_ = conn.Close()
+		return nil, errSessionEnded
+	}
+	return flow, nil
+}
+
+// mihomoFlows are the flows a session's outbounds carry, from their dial to
+// their close.
+type mihomoFlows struct {
+	mu   sync.Mutex
+	open map[io.Closer]mihomoFlowKind
+	// servedSince is the first config whose outbounds may still reach a
+	// server; ended refuses every flow. A dial under way as either moves is
+	// closed when it comes back.
+	servedSince int
+	ended       bool
+}
+
+// mihomoFlowKind is what carries a flow: an outbound of the session's config
+// of that number.
+type mihomoFlowKind struct {
+	leaf   mihomoLeaf
+	config int
+}
+
+func (f *mihomoFlows) add(flow io.Closer, kind mihomoFlowKind) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refusesLocked(kind) {
+		return false
+	}
+	if f.open == nil {
+		f.open = map[io.Closer]mihomoFlowKind{}
+	}
+	f.open[flow] = kind
+	return true
+}
+
+func (f *mihomoFlows) refusesLocked(kind mihomoFlowKind) bool {
+	return f.ended || kind.leaf == mihomoLeafServer && kind.config < f.servedSince
+}
+
+func (f *mihomoFlows) forget(flow io.Closer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.open, flow)
+}
+
+// endServersBefore ends the flows that outbounds of an earlier config carry to
+// a server.
+func (f *mihomoFlows) endServersBefore(config int) {
+	f.close(func() { f.servedSince = config })
+}
+
+func (f *mihomoFlows) end() {
+	f.close(func() { f.ended = true })
+}
+
+// close ends the open flows that are refused once narrow has run.
+func (f *mihomoFlows) close(narrow func()) {
+	f.mu.Lock()
+	narrow()
+	var refused []io.Closer
+	for flow, kind := range f.open {
+		if f.refusesLocked(kind) {
+			refused = append(refused, flow)
+		}
+	}
+	f.mu.Unlock()
+	for _, flow := range refused {
+		_ = flow.Close()
+	}
+}
+
+func (c *mihomoCount) sent(n int64) {
+	if c != nil {
+		c.up.Add(n)
+	}
+}
+
+func (c *mihomoCount) received(n int64) {
+	if c != nil {
+		c.down.Add(n)
+	}
 }
 
 // countedConn counts on every path the relay takes: plain and buffer reads
@@ -152,40 +211,46 @@ func (a *countingAdapter) ListenPacketContext(ctx context.Context, metadata *C.M
 // unwrap past it and the bytes would go uncounted.
 type countedConn struct {
 	C.Conn
-	up, down *atomic.Int64
+	flows *mihomoFlows
+	count *mihomoCount
+}
+
+func (c *countedConn) Close() error {
+	c.flows.forget(c)
+	return c.Conn.Close()
 }
 
 func (c *countedConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	c.down.Add(int64(n))
+	c.count.received(int64(n))
 	return n, err
 }
 
 func (c *countedConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
-	c.up.Add(int64(n))
+	c.count.sent(int64(n))
 	return n, err
 }
 
 func (c *countedConn) ReadBuffer(buffer *buf.Buffer) error {
 	err := c.Conn.ReadBuffer(buffer)
-	c.down.Add(int64(buffer.Len()))
+	c.count.received(int64(buffer.Len()))
 	return err
 }
 
 func (c *countedConn) WriteBuffer(buffer *buf.Buffer) error {
 	n := buffer.Len()
 	err := c.Conn.WriteBuffer(buffer)
-	c.up.Add(int64(n))
+	c.count.sent(int64(n))
 	return err
 }
 
 func (c *countedConn) UnwrapReader() (io.Reader, []N.CountFunc) {
-	return c.Conn, []N.CountFunc{func(n int64) { c.down.Add(n) }}
+	return c.Conn, []N.CountFunc{func(n int64) { c.count.received(n) }}
 }
 
 func (c *countedConn) UnwrapWriter() (io.Writer, []N.CountFunc) {
-	return c.Conn, []N.CountFunc{func(n int64) { c.up.Add(n) }}
+	return c.Conn, []N.CountFunc{func(n int64) { c.count.sent(n) }}
 }
 
 func (c *countedConn) ReaderReplaceable() bool { return false }
@@ -196,24 +261,30 @@ func (c *countedConn) Upstream() any { return c.Conn }
 
 type countedPacketConn struct {
 	C.PacketConn
-	up, down *atomic.Int64
+	flows *mihomoFlows
+	count *mihomoCount
+}
+
+func (c *countedPacketConn) Close() error {
+	c.flows.forget(c)
+	return c.PacketConn.Close()
 }
 
 func (c *countedPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, addr, err := c.PacketConn.ReadFrom(b)
-	c.down.Add(int64(n))
+	c.count.received(int64(n))
 	return n, addr, err
 }
 
 func (c *countedPacketConn) WaitReadFrom() ([]byte, func(), net.Addr, error) {
 	data, put, addr, err := c.PacketConn.WaitReadFrom()
-	c.down.Add(int64(len(data)))
+	c.count.received(int64(len(data)))
 	return data, put, addr, err
 }
 
 func (c *countedPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	n, err := c.PacketConn.WriteTo(b, addr)
-	c.up.Add(int64(n))
+	c.count.sent(int64(n))
 	return n, err
 }
 

@@ -88,10 +88,9 @@ func TestMihomoBridge_SniffsFlowsAddressedByIP(t *testing.T) {
 
 			routed := mihomoLog.Subscribe()
 			t.Cleanup(func() { mihomoLog.UnSubscribe(routed) })
-			x := &CoreController{}
-			mark := x.sessionGen.Load()
-			app := &mihomoBridgeProxy{x: x, mark: mark}
-			force := &mihomoBridgeProxy{x: x, mark: mark, inName: mihomoconfig.ForceProxyInName}
+			s := &engineSession{}
+			app := &mihomoBridgeProxy{session: s}
+			force := &mihomoBridgeProxy{session: s, inName: mihomoconfig.ForceProxyInName}
 
 			fake := fakeIPFor(t, "fake.test")
 			fakeBlocked := fakeIPFor(t, "blocked.test")

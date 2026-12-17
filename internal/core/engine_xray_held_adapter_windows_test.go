@@ -31,7 +31,7 @@ func TestXrayStart_ReportsHeldAdapter(t *testing.T) {
 	refusals := collectEvents(t, EngineError)
 	x := &CoreController{}
 	startGen := x.sessionGen.Load()
-	t.Cleanup(func() { x.xraySession.awaitStartsBefore(startGen + 1) })
+	t.Cleanup(func() { x.starts.awaitBefore(startGen + 1) })
 	if result := x.HandleXrayStart(EngineStartRequest{Config: xraySessionTestLink}); result != glitchCoreResultSuccess {
 		t.Fatalf("start request returned %d", result)
 	}

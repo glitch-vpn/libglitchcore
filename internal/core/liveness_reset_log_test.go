@@ -14,18 +14,18 @@ func TestLiveness_ResetLogSaysWhy(t *testing.T) {
 	// stdoutMirror starts here, outside the synctest bubble.
 	emitLog(logfmt.Info, "test", "warmup")
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{}
 		link.cut.Store(true)
 		timings := defaultLivenessTimings()
 		timings.idle = 17 * time.Second
-		x.startLiveness(livenessParams{
+		s.startLiveness(livenessParams{
 			timings: timings,
 			probe:   link.probe,
 			traffic: link.traffic,
 			reset:   func() {},
 		})
-		defer x.stopLiveness()
+		defer s.stopLiveness()
 
 		want := []string{
 			"reset server connections: the link read down, next in 10s",
@@ -59,13 +59,13 @@ func TestLiveness_RequestedResetLogsTheNetwork(t *testing.T) {
 	// stdoutMirror starts here, outside the synctest bubble.
 	emitLog(logfmt.Info, "test", "warmup")
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{latency: time.Second}
-		x.startLiveness(livenessParams{probe: link.probe, reset: func() {}})
-		defer x.stopLiveness()
+		s.startLiveness(livenessParams{probe: link.probe, reset: func() {}})
+		defer s.stopLiveness()
 
 		time.Sleep(500 * time.Millisecond)
-		x.requestServerConnectionReset()
+		s.x.requestServerConnectionReset()
 		synctest.Wait()
 		assertResetReasons(t, logs, []string{"reset server connections: the network beneath changed"})
 	})

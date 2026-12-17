@@ -68,13 +68,14 @@ func (x *CoreController) startStats(interval time.Duration) {
 					return
 				default:
 				}
-				rx, tx, running := x.readEngineTraffic()
-				if !running {
+				session := x.current.Load()
+				if session == nil {
 					x.statsMu.Unlock()
 					continue
 				}
+				rx, tx := session.run.traffic()
 				durationMs := int64(0)
-				connectedAt := x.connectedAtUnixMs.Load()
+				connectedAt := session.connectedAtUnixMs.Load()
 				if connectedAt > 0 {
 					durationMs = time.Now().UnixMilli() - connectedAt
 					if durationMs < 0 {
@@ -86,7 +87,7 @@ func (x *CoreController) startStats(interval time.Duration) {
 				rss := currentProcessRSSBytes()
 				goMem := goRuntimeMemBytes()
 				link := ""
-				if up, probeMs, known := x.livenessSnapshot(); known {
+				if up, probeMs, known := session.livenessSnapshot(); known {
 					link = fmt.Sprintf(",\"linkUp\":%t,\"probeMs\":%d", up, probeMs)
 				}
 				// Leak diagnostics for the slow "everything stops after hours" bug: a

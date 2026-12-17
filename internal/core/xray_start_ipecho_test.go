@@ -14,19 +14,11 @@ import (
 
 // A session that has no way to fetch its exit's IP when liveness first calls
 // the link up gets no IPEvent at all: the link-up is the only trigger. The
-// start is held where it takes the lock the arming takes, so liveness, if it
-// has already begun, finishes its first probe before the arming happens.
+// start is held where it names the server, so liveness, if it has already
+// begun, finishes its first probe before the arming happens.
 func TestXrayStart_ArmsTheIPEchoBeforeLivenessCanCallTheLinkUp(t *testing.T) {
 	x := &CoreController{}
-	t.Cleanup(func() {
-		x.stopStats()
-		x.coreMutex.Lock()
-		defer x.coreMutex.Unlock()
-		x.endSessionLoops()
-		x.xrayStopLocked()
-	})
-	events := collectEvents(t, IPEvent)
-
+	t.Cleanup(x.closeCurrent)
 	var probes atomic.Int32
 	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		probes.Add(1)
@@ -42,15 +34,16 @@ func TestXrayStart_ArmsTheIPEchoBeforeLivenessCanCallTheLinkUp(t *testing.T) {
 	request.Opts["ipv4EchoUrl"] = echo.URL
 	request.Opts["disableIPv6"] = "1"
 
-	x.ipFetchMu.Lock()
-	started := make(chan int32, 1)
-	go func() { started <- x.HandleXrayStart(request) }()
-	for deadline := time.Now().Add(time.Second); probes.Load() == 0 && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	x.ipFetchMu.Unlock()
+	events := collectEvents(t, IPEvent)
+	collect := statusSink.Load().(func(int32, string))
+	setStatusSink(func(code int32, message string) {
+		for deadline := time.Now().Add(time.Second); code == ServerEvent && probes.Load() == 0 && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		collect(code, message)
+	})
 
-	if result := <-started; result != glitchCoreResultSuccess {
+	if result := x.HandleXrayStart(request); result != glitchCoreResultSuccess {
 		t.Fatalf("xray start = %d", result)
 	}
 	waitFor(t, "the IPEvent", func() bool { return len(events()) > 0 })

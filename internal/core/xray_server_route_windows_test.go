@@ -180,7 +180,7 @@ func TestXrayStart_BesideATunnelAsksThePhysicalResolvers(t *testing.T) {
 		t.Fatal(err)
 	}
 	options.routing = routing.Profile{}
-	if err := x.xrayStart(request.Config, nil, "", 0, options, x.sessionGen.Load()); err != nil {
+	if err := startOnly(x, "xray", []string{request.Config}, nil, options, x.sessionGen.Load()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	if want := []string{"server.invalid"}; !slices.Equal(asked, want) {

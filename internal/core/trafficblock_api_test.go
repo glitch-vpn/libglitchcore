@@ -53,7 +53,7 @@ func TestTrafficBlockReplaySurvivesASessionClear(t *testing.T) {
 	x := &CoreController{}
 	const payload = `{"on":true,"localNetworks":true}`
 	x.trafficBlockJSON.Store(payload)
-	x.clearSessionState()
+	x.endCurrentSession()
 	if got, _ := x.trafficBlockJSON.Load().(string); got != payload {
 		t.Fatalf("session clear left %q", got)
 	}
