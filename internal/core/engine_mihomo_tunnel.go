@@ -4,6 +4,7 @@ package core
 
 import (
 	"net/netip"
+	"os"
 
 	"github.com/metacubex/mihomo/adapter/inbound"
 	"github.com/metacubex/mihomo/component/dialer"
@@ -14,6 +15,13 @@ import (
 	"github.com/metacubex/mihomo/listener/sing_tun"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 )
+
+// mihomo's parser drops IPv6 from a config while no adapter has a global IPv6
+// address, the tunnel's own included. A session on a machine with IPv4 alone
+// would answer for a name's IPv6 address only from its first reset on, once its
+// tunnel stands. With fake-ip the address stands for the name and leaves as
+// one, so whether it is given is the session's setting alone, as on xray.
+func init() { _ = os.Setenv("SKIP_SYSTEM_IPV6_CHECK", "true") }
 
 // newMihomoFlows hands the tunnel's flows to mihomo as its own TUN listener
 // would: every query for port 53 goes to its resolver, every other flow to its
@@ -46,10 +54,9 @@ func dialMihomoBesideTunnel(t *tunnel) {
 	}
 	iface.FlushCache()
 	dialer.DefaultInterfaceFinder.Store(mihomoWayOut{t.outside})
-	t.outside.onChange(func() {
-		iface.FlushCache()
-		resolver.ResetConnection()
-	})
+	// mihomo keeps the interfaces it read for 20 s, and refuses to bind to one
+	// that is not among them.
+	t.outside.tell(&networkWatcher{interfacesChanged: iface.FlushCache, defaultMoved: resolver.ResetConnection})
 }
 
 func forgetMihomoTunnel() {

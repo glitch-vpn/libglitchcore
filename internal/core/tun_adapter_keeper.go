@@ -144,8 +144,8 @@ func CloseDesktopAdapter() {
 // once the keeper's create or the last session's Close has returned. With the
 // keeper's adapter missing it tries the create again first, so a core that lost
 // the adapter to another process gets it back when that one leaves, and one
-// that still finds the name held fails the start here, before either engine
-// builds anything, with the reason in the status.
+// that still finds the name held fails the start here, before a device is
+// opened, with the reason in the status.
 func claimDesktopAdapter() (release func(), err error) {
 	release, err = desktopAdapterGate.claim(desktopAdapterWait)
 	if err != nil {

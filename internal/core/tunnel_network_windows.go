@@ -15,9 +15,14 @@ func (*outsideNetwork) interfaceTo(destination netip.Addr) (string, error) {
 	return interfaceOutside(destination)
 }
 
-// machineHasIPv6 is false with IPv6 switched off for the whole machine, where
-// an adapter takes no IPv6 address.
-func machineHasIPv6() bool {
+// tunnelTakesIPv6 is false where the tunnel's adapter has no IPv6 of its own,
+// switched off on it or for the whole machine: an IPv6 address set on it fails
+// the start. An adapter that the start is yet to create is judged by the
+// others.
+func tunnelTakesIPv6() bool {
+	if adapter, err := winipcfg.LUIDFromGUID(adapterGUID(desktopAdapterName)); err == nil {
+		return adapterHasIPv6(adapter)
+	}
 	rows, err := winipcfg.GetIPInterfaceTable(windows.AF_INET6)
 	if err != nil {
 		return false
@@ -28,4 +33,9 @@ func machineHasIPv6() bool {
 		}
 	}
 	return false
+}
+
+func adapterHasIPv6(adapter winipcfg.LUID) bool {
+	_, err := adapter.IPInterface(windows.AF_INET6)
+	return err == nil
 }

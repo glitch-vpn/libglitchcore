@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/link/pipe"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/iface"
 	"github.com/metacubex/mihomo/component/resolver"
 	tun "github.com/metacubex/sing-tun"
 	D "github.com/miekg/dns"
@@ -117,6 +119,31 @@ func TestTunnel_CarriesTheFlowsOfEitherEngine(t *testing.T) {
 	}
 }
 
+// A name's IPv6 address is given whenever the session has IPv6, by either
+// engine and from its first query on, also on a machine with IPv4 alone, as
+// CI's Linux runner is.
+func TestTunnel_GivesANamesIPv6AddressWhateverTheMachineHas(t *testing.T) {
+	for _, engine := range []string{"xray", "mihomo"} {
+		t.Run(engine, func(t *testing.T) {
+			_, _, apps, _ := startTunnelSession(t, engine)
+			exchange := &D.Conn{Conn: dialTunUDP(t, apps, netip.AddrPortFrom(tunnelPrefix4.Addr().Next(), 53))}
+			query := new(D.Msg)
+			query.SetQuestion("site.example.", D.TypeAAAA)
+			_ = exchange.SetDeadline(time.Now().Add(5 * time.Second))
+			if err := exchange.WriteMsg(query); err != nil {
+				t.Fatal(err)
+			}
+			answer, err := exchange.ReadMsg()
+			if err != nil || len(answer.Answer) != 1 {
+				t.Fatalf("the AAAA answer = %v, %v, want one fake address", answer, err)
+			}
+			if address, _ := netip.AddrFromSlice(answer.Answer[0].(*D.AAAA).AAAA); !fakeIPv6Pools.Contains(address) {
+				t.Errorf("the AAAA answer is %s, want one of the fake pools'", address)
+			}
+		})
+	}
+}
+
 // A reset of mihomo's server connections replaces its outbounds and leaves the
 // tunnel as it stands.
 func TestMihomoReset_KeepsTheTunnel(t *testing.T) {
@@ -150,6 +177,19 @@ func TestMihomoTunnel_DialsBesideItWhileItStands(t *testing.T) {
 	}
 	if name := finder.FindInterfaceName(netip.MustParseAddr("127.0.0.1")); name != "" {
 		t.Errorf("a loopback address is dialed by %q, want no interface", name)
+	}
+
+	// A new adapter is no change of the default one, and a socket bound to it
+	// is refused while mihomo goes by the list it read before.
+	read, err := iface.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (announcingFinder{x.tunnel.outside.interfaces, x.tunnel.outside}).Update(); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := iface.Interfaces(); err != nil || reflect.ValueOf(again).Pointer() == reflect.ValueOf(read).Pointer() {
+		t.Errorf("a change of the network left mihomo the interfaces it read before (%v)", err)
 	}
 
 	reset := make(chan struct{}, 4)

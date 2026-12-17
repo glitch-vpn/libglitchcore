@@ -205,9 +205,10 @@ arrives. An echo request is dropped in the switch, for every engine.
 Mihomo's own TUN stays off (`raw.Tun` is never enabled). What its listener did
 beside the flows is here: `newMihomoFlows` is its handler, with every query for
 port 53 answered by its resolver; `dialMihomoBesideTunnel`, called before the
-config is applied, binds its sockets by `outsideNetwork`, resets its resolvers'
-connections when the default interface changes, and keeps the tunnel's own
-resolver out of its system lookups. A start applies the config first and opens
+config is applied, binds its sockets by `outsideNetwork`, has it read the
+interfaces anew at every change of the network and reset its resolvers'
+connections when the default one moves, and keeps the tunnel's own resolver out
+of its system lookups. A start applies the config first and opens
 the tunnel last, so the first flow meets a running engine; a stop closes the
 tunnel first. `outsideNetwork` exists only where the core routes the tunnel
 itself: netlink, which its monitor needs, is closed to apps on Android.
