@@ -37,7 +37,7 @@ func newXrayEntry(t *testing.T, s *engineSession, inst *xrayCore.Instance, tag s
 		t.Fatal(err)
 	}
 	handler := &xrayTunHandler{session: s, udpTimeout: 30 * time.Second}
-	t.Cleanup(handler.closeUDPFlows)
+	t.Cleanup(func() { handler.flows.end(everyFlow) })
 	e := &tunEntry{handler: handler, inbound: inbound}
 	e.nextPort.Store(40000)
 	return e
@@ -144,7 +144,7 @@ func (timeoutError) Timeout() bool   { return true }
 func (timeoutError) Temporary() bool { return true }
 
 func (c *tunPacketConn) Close() error {
-	c.handler.dropUDPFlow(c.key, c.flow)
+	c.handler.dropUDPFlow(c.flow)
 	return nil
 }
 

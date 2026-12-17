@@ -307,6 +307,8 @@ type pipeResponse struct {
 	OK    bool        `json:"ok"`
 	Error string      `json:"error,omitempty"`
 	Data  interface{} `json:"data,omitempty"`
+	// keepsSession: the command was answered and left the session as it was.
+	keepsSession bool
 }
 
 type glitchService struct {
@@ -557,9 +559,18 @@ func (s *glitchService) stopSessionOfAnotherUser() {
 	stopRunningEngine(start.engineID)
 }
 
+// stopRunningEngine stops the session engineID was recorded for, whichever
+// engine has it: a change of session is recorded as it is asked for, and may
+// have failed.
 var stopRunningEngine = func(engineID string) {
 	ctl := globalController.Load()
-	if ctl == nil || ctl.engineIsRunning(engineID) != glitchCoreResultSuccess {
+	if ctl == nil {
+		return
+	}
+	if running := ctl.activeEngineID(); running != "" {
+		engineID = running
+	}
+	if ctl.engineIsRunning(engineID) != glitchCoreResultSuccess {
 		return
 	}
 	if resp := stopEngine(engineID); !resp.OK {
@@ -905,7 +916,7 @@ func handleCommandConnection(ctx context.Context, conn net.Conn, access *pipeAcc
 				return
 			}
 			resp = dispatchCommand(cmd)
-			if resp.OK {
+			if resp.OK && !resp.keepsSession {
 				access.noteSession(cmd, *caller)
 			}
 		}) {
@@ -935,7 +946,10 @@ func startEngine(ctl *CoreController, raw json.RawMessage) pipeResponse {
 	if proxyWithoutCredentials(req) {
 		return pipeResponse{OK: false, Error: proxyWithoutCredentialsReply}
 	}
-	if refusal := stageGeoAssets(&req); refusal != "" {
+	if refusal := stageGeoAssets(ctl, &req); refusal != "" {
+		if sessionSwapAsked(req) {
+			return sessionChangeResponse(ctl.refuseChange(payload.EngineID, refusal))
+		}
 		return pipeResponse{OK: false, Error: refusal}
 	}
 	applyTun2SocksConfig(payload.MTU, payload.UDPTimeoutSec)
@@ -944,10 +958,19 @@ func startEngine(ctl *CoreController, raw json.RawMessage) pipeResponse {
 	result := runFFICall(func() int32 {
 		return ctl.engineStart(payload.EngineID, req)
 	})
+	if sessionSwapAsked(req) {
+		return sessionChangeResponse(result)
+	}
 	if result != glitchCoreResultSuccess {
 		return pipeResponse{OK: false, Error: fmt.Sprintf("engine %q start failed: code %d", payload.EngineID, result)}
 	}
 	return pipeResponse{OK: true}
+}
+
+// sessionChangeResponse carries the result of a start with sessionSwapOption,
+// whose events say the rest.
+func sessionChangeResponse(result int32) pipeResponse {
+	return pipeResponse{OK: true, Data: map[string]int32{"result": result}, keepsSession: result != glitchCoreResultSuccess}
 }
 
 func stopEngine(engineID string) pipeResponse {
@@ -994,7 +1017,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 	action := strings.ToLower(strings.TrimSpace(cmd.Action))
 	switch action {
 	case "ping":
-		return pipeResponse{OK: true, Data: map[string]string{"message": "pong"}}
+		return pipeResponse{OK: true, Data: map[string]any{"message": "pong", "sessionSwap": sessionSwapSupported}}
 	case "engine_start":
 		response := startEngine(ctl, cmd.Payload)
 		if !response.OK {

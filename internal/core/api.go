@@ -15,6 +15,7 @@ const (
 	ResultSuccess            = glitchCoreResultSuccess
 	ResultError              = glitchCoreResultError
 	ResultServiceUnavailable = glitchCoreResultServiceUnavailable
+	ResultReplace            = glitchCoreResultReplace
 )
 
 // Set by the root package from -ldflags -X main.built* (link target stays main).

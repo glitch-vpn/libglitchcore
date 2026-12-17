@@ -13,13 +13,17 @@ import (
 
 	"github.com/miekg/dns"
 	xrayNet "github.com/xtls/xray-core/common/net"
+
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 )
 
-// xrayServerRoute takes a server's socket round the tunnel, whose routes name
+var xrayServerRoute, xrayDirectRoute xraydialer.SocketRoute = serverRoute, directRoute
+
+// serverRoute takes a server's socket round the tunnel, whose routes name
 // no server: bound to the interface that leads to it now, and to an address the
 // tunnel's own resolver had no part in. With no such interface the dial is
 // refused, since unbound it would enter the tunnel it carries.
-func xrayServerRoute(ctx context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
+func serverRoute(ctx context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
 	if server.Address.Family().IsDomain() {
 		host := server.Address.Domain()
 		if strings.EqualFold(host, "localhost") {
@@ -35,12 +39,12 @@ func xrayServerRoute(ctx context.Context, server xrayNet.Destination) (xrayNet.D
 	} else if server.Address.IP().IsLoopback() {
 		return server, "", nil
 	}
-	return xrayDirectRoute(ctx, server)
+	return directRoute(ctx, server)
 }
 
-// xrayDirectRoute takes a direct flow's socket round the tunnel. A name left by
+// directRoute takes a direct flow's socket round the tunnel. A name left by
 // the outbound, which resolves the ones it can, leaves by the default interface.
-func xrayDirectRoute(_ context.Context, destination xrayNet.Destination) (xrayNet.Destination, string, error) {
+func directRoute(_ context.Context, destination xrayNet.Destination) (xrayNet.Destination, string, error) {
 	var address netip.Addr
 	if destination.Address.Family().IsIP() {
 		address, _ = netip.AddrFromSlice(destination.Address.IP())

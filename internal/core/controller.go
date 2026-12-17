@@ -43,6 +43,9 @@ const (
 	glitchCoreResultSuccess = 0
 	// The service did not get the request, or its answer did not arrive.
 	glitchCoreResultServiceUnavailable = 2
+	// A start with sessionSwapOption that the tunnel cannot stand through, with
+	// nothing touched.
+	glitchCoreResultReplace = 3
 )
 
 // Status event codes. Engine id rides in the message payload.
@@ -75,6 +78,9 @@ const (
 	// The service process the client used has ended or been replaced. Text
 	// "[service] Gone".
 	ServiceGone = 509
+	// JSON sessionSwapEvent: the steps of a change of session under a standing
+	// tunnel.
+	SessionSwapEvent = 510
 
 	// JSON hotspotSharingEvent: what the shared connection of a Windows
 	// hotspot is, and whether its clients are blocked.
@@ -91,7 +97,7 @@ const (
 // CoreController runs one session at a time (current). The tunnel's fields are
 // typed by packages a build may exclude, so they come embedded.
 type CoreController struct {
-	// coreMutex is held for the whole run of a start and of a stop.
+	// coreMutex is held for the whole run of a start, a change and a stop.
 	coreMutex sync.Mutex
 	// current is the session whose engine is up, nil for none; written under
 	// coreMutex.
@@ -103,6 +109,13 @@ type CoreController struct {
 	// Closed once the tunnel stopped last has closed its device; nil before any
 	// was. Guarded by coreMutex.
 	tunClosed chan struct{}
+	// turn puts in order what a client hears of sessions: a start's Connected, a
+	// change's steps, a stop, a replay. It is held across their events, so a sink
+	// that calls back into the core for one of these would wait for itself. Taken
+	// after coreMutex and before statsMu and mihomoConfigMu.
+	turn sync.Mutex
+	// change is the change of session under way; guarded by turn.
+	change *sessionChange
 
 	statsMu     sync.Mutex
 	statsTicker *time.Ticker
@@ -126,6 +139,7 @@ type CoreController struct {
 
 	bridgeState
 	tunnelState
+	handoverState
 }
 
 func normalizedVersion(v string) string {

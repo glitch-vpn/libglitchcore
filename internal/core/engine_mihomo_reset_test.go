@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outbound"
@@ -59,6 +60,18 @@ func everyLeaf() *mihomoCfg.Config {
 	}}
 }
 
+// runningMihomo is the run mihomo holds a config of, with every kind of outbound,
+// whose next config is made of raw.
+func runningMihomo(t *testing.T, raw string) *mihomoRun {
+	t.Helper()
+	run := &mihomoRun{session: &engineSession{}, home: mihomoHomeDir, config: everyLeaf()}
+	run.raw, _ = mihomoCfg.UnmarshalRawConfig([]byte(raw))
+	run.followOutbounds(run.config)
+	mihomoRuns = run
+	t.Cleanup(func() { mihomoRuns = nil })
+	return run
+}
+
 // A direct flow and a reject stay up across a reset. A flow to a server is
 // closed: a pool member's, a routing-tier server's and a group's member's, and
 // one whose dial comes back only after the reset.
@@ -66,10 +79,8 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	mihomoTestHome(t)
 	t.Cleanup(mihomoTeardown)
-	run := &mihomoRun{session: &engineSession{}, exit: []string{"proxy-0"}}
-	run.raw, _ = mihomoCfg.UnmarshalRawConfig([]byte(mihomoTeardownConfig))
-	cfg := everyLeaf()
-	run.followOutbounds(cfg)
+	run := runningMihomo(t, mihomoTeardownConfig)
+	cfg := run.config
 	flows := openFlows(t, cfg)
 
 	run.resetConnections()
@@ -86,12 +97,28 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	}
 }
 
+// A stop is answered while another session's config is made: the reset it waits
+// for gives up.
+func TestMihomoReset_GivesWayToAStopWhileAConfigIsMade(t *testing.T) {
+	run := runningMihomo(t, mihomoTeardownConfig)
+	mihomoParseMu.Lock()
+	defer mihomoParseMu.Unlock()
+	done := make(chan struct{})
+	go func() { defer close(done); run.resetConnections() }()
+	time.Sleep(20 * time.Millisecond)
+	run.session.over.Store(true)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the reset waits for the config")
+	}
+}
+
 func TestMihomoResetParseErrorDoesNotSuspend(t *testing.T) {
 	mihomoTunnel.OnRunning()
 	t.Cleanup(func() { mihomoTunnel.OnRunning() })
-	run := &mihomoRun{session: &engineSession{}, raw: &mihomoCfg.RawConfig{Rule: []string{"NO-SUCH-RULE"}}}
-	cfg := everyLeaf()
-	run.followOutbounds(cfg)
+	run := runningMihomo(t, "rules: [NO-SUCH-RULE]")
+	cfg := run.config
 	flows := openFlows(t, cfg)
 
 	run.resetConnections()

@@ -104,6 +104,18 @@ type xrayUserTrafficKey struct{}
 // outbound that carries it.
 type xrayUserFlowKey struct{}
 
+// xrayFlowRoute is what the tunnel's handler learns of where a flow went.
+type xrayFlowRoute struct{ isDirect atomic.Bool }
+
+type xrayFlowRouteKey struct{}
+
+// noted is ctx for a dispatch whose route is noted here.
+func (r *xrayFlowRoute) noted(ctx context.Context) context.Context {
+	return context.WithValue(ctx, xrayFlowRouteKey{}, r)
+}
+
+func (r *xrayFlowRoute) direct() bool { return r.isDirect.Load() }
+
 // xrayUserTrafficApp is the marker app the session's config holds in place of
 // xray's dispatcher; any message type no other app of xray uses would do.
 func xrayUserTrafficApp(name string) *serial.TypedMessage {
@@ -182,6 +194,9 @@ type xrayExitHandler struct {
 }
 
 func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
+	if route, ok := ctx.Value(xrayFlowRouteKey{}).(*xrayFlowRoute); ok && xrayconfig.IsDirectTag(h.Handler.Tag()) {
+		route.isDirect.Store(true)
+	}
 	if h.isExit {
 		if flow, ok := ctx.Value(xrayUserFlowKey{}).(*xrayUserFlow); ok {
 			flow.reachedExit()

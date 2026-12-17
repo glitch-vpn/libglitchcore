@@ -9,6 +9,8 @@ import (
 	"time"
 
 	xrayStatsApp "github.com/xtls/xray-core/app/stats"
+
+	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
 
 func TestSumOutboundTraffic_DownlinkIsRxUplinkIsTx(t *testing.T) {
@@ -46,7 +48,7 @@ func newXrayStatsManager(t *testing.T, tags []string, bytesPerCounter int64) *xr
 func TestXrayTraffic_ReadsWhileAStartOrStopHoldsTheCore(t *testing.T) {
 	tags := []string{"proxy-0", "proxy-1"}
 	x := &CoreController{}
-	x.standIn("xray", 0).run = &xrayRun{stats: newXrayStatsManager(t, tags, 10), tags: tags}
+	x.standIn("xray", 0).run = &xrayRun{stats: newXrayStatsManager(t, tags, 10), profile: &xrayconfig.BuildResult{TrafficTags: tags}}
 
 	rx, tx, running := readTrafficWhileTheCoreIsHeld(t, x)
 	if !running || rx != 20 || tx != 20 {
@@ -75,7 +77,7 @@ func TestXrayTraffic_ReadsRaceASessionEnding(t *testing.T) {
 		}()
 	}
 	for range 200 {
-		x.current.Store(&engineSession{x: x, engine: "xray", run: &xrayRun{stats: newXrayStatsManager(t, tags, 1), tags: tags}})
+		x.current.Store(&engineSession{x: x, engine: "xray", run: &xrayRun{stats: newXrayStatsManager(t, tags, 1), profile: &xrayconfig.BuildResult{TrafficTags: tags}}})
 		x.current.Store(nil)
 	}
 	close(stop)

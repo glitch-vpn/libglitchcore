@@ -36,7 +36,7 @@ func TestMihomoStart_ArmsTheIPEchoBeforeLivenessCanCallTheLinkUp(t *testing.T) {
 	events := collectEvents(t, IPEvent)
 	collect := statusSink.Load().(func(int32, string))
 	setStatusSink(func(code int32, message string) {
-		for deadline := time.Now().Add(3*time.Second); code == ServerEvent && probes.Load() == 0 && time.Now().Before(deadline); {
+		for deadline := time.Now().Add(3 * time.Second); code == ServerEvent && probes.Load() == 0 && time.Now().Before(deadline); {
 			time.Sleep(10 * time.Millisecond)
 		}
 		collect(code, message)

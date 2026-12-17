@@ -28,6 +28,8 @@ type xrayEngine struct{}
 
 func (xrayEngine) ID() string { return "xray" }
 
+func (xrayEngine) links(config string) ([]string, error) { return splitLinks(config), nil }
+
 func (xrayEngine) Start(x *CoreController, req EngineStartRequest) int32 {
 	return x.HandleXrayStart(req)
 }
@@ -53,8 +55,7 @@ func (x *CoreController) HandleXrayStart(req EngineStartRequest) int32 {
 	if x == nil {
 		return glitchCoreResultError
 	}
-	links := func(config string) ([]string, error) { return splitLinks(config), nil }
-	return x.startSession("xray", req, links, x.launchXray)
+	return x.startSession("xray", req, xrayEngine{}.links, x.launchXray)
 }
 
 func (x *CoreController) HandleXrayStop() int32 {
@@ -98,13 +99,13 @@ type xrayRun struct {
 	endLife context.CancelFunc
 	managed *xrayManagedSession
 	sockets *xraydialer.InstanceSockets
-	// The outbounds whose traffic the session shows, and their counters, which
-	// are atomics.
+	profile *xrayconfig.BuildResult
+	// The outbounds' counters, which are atomics.
 	stats xrayStats.Manager
-	tags  []string
 	// The user's flows as the dispatcher counts them, for the liveness loop.
 	users *xrayUserTraffic
 	xrayFeed
+	leave sync.Once
 }
 
 // launchXray is xray's start: the instance first, then the tunnel that feeds
@@ -134,7 +135,7 @@ func (x *CoreController) launchXray(s *engineSession, tun *tunCopy) error {
 	}
 	log.Println("[Xray] Started successfully, running")
 	s.run = run
-	x.watch(s, func() { s.initXrayServerState(res, run.stats) }, run.exitEcho(), run.liveness())
+	x.watch(s, run.watches())
 	return nil
 }
 
@@ -255,7 +256,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult) (_ *xrayRun, err 
 		sockets.Close()
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	run.tags = res.TrafficTags
+	run.profile = res
 	defer func() {
 		if err != nil {
 			run.close()
@@ -286,29 +287,29 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult) (_ *xrayRun, err 
 	return run, nil
 }
 
-// exitEcho asks through the proxy, ahead of the routing tiers.
-func (r *xrayRun) exitEcho() ipResolveConfig {
+func (r *xrayRun) watches() sessionWatches {
 	o := r.session.opts
-	return ipResolveConfig{
-		enabled:             o.resolveIP,
-		urlV4:               o.ipEchoV4,
-		urlV6:               o.ipEchoV6,
-		skipV6:              o.dns.DisableIPv6,
-		dial:                r.dial(xrayconfig.ExitEchoTag),
-		localNetworksDirect: o.routing.LocalNetworks,
-	}
-}
-
-// liveness probes inside xray, pinned to the proxy like the exit echo: a tier
-// that rejects the probe host must not read as link-down. Dialing in-process
-// also works on Android, where our own sockets bypass the VPN.
-func (r *xrayRun) liveness() livenessParams {
-	return livenessParams{
-		engine:  "xray",
-		timings: r.session.opts.liveness,
-		traffic: counted(r.users.read),
-		probe:   tunnelProber(r.dial(xrayconfig.ExitEchoTag), r.session.opts.probeURL),
-		reset:   r.sockets.Reset,
+	// The echo and the probe go through the proxy, ahead of the routing tiers:
+	// one that rejects the probe host must not read as link-down. Dialing
+	// in-process also works on Android, where our own sockets bypass the VPN.
+	dial := r.dial(xrayconfig.ExitEchoTag)
+	return sessionWatches{
+		selectServer: func() { r.session.initXrayServerState(r.profile, r.stats) },
+		echo: ipResolveConfig{
+			enabled:             o.resolveIP,
+			urlV4:               o.ipEchoV4,
+			urlV6:               o.ipEchoV6,
+			skipV6:              o.dns.DisableIPv6,
+			dial:                dial,
+			localNetworksDirect: o.routing.LocalNetworks,
+		},
+		link: livenessParams{
+			engine:  "xray",
+			timings: o.liveness,
+			traffic: counted(r.users.read),
+			probe:   tunnelProber(dial, o.probeURL),
+			reset:   r.sockets.Reset,
+		},
 	}
 }
 
@@ -376,31 +377,43 @@ func (r *xrayRun) attachManaged(managed *xrayManagedSession, mux []xrayMuxTag) e
 
 // xrayCloseWait bounds the wait for an instance that does not close; its close
 // carries on.
-const xrayCloseWait = 5 * time.Second
+var xrayCloseWait = 5 * time.Second
+
+// closeXrayInstance is a variable for the tests, whose instance may not close.
+var closeXrayInstance = xraydialer.Close
 
 func (r *xrayRun) close() {
-	r.closeFlows()
+	r.endFlows(everyFlow)
 	r.endLife()
-	r.sockets.Close()
-	if r.managed != nil {
-		r.managed.release()
-	}
-	xraydialer.EndSession(r.inst)
-	done := make(chan struct{})
-	started := time.Now()
-	go func() {
-		if err := xraydialer.Close(r.inst); err != nil {
-			logfmt.Errorf("[Xray] Core shutdown error: %v", err)
+	r.leaveServers()
+}
+
+// leaveServers closes the instance and every connection to a server. The flows
+// that go direct end with the instance's life, not with the instance.
+func (r *xrayRun) leaveServers() {
+	r.leave.Do(func() {
+		r.endFlows(serverFlow)
+		r.sockets.Close()
+		if r.managed != nil {
+			r.managed.release()
 		}
-		close(done)
-	}()
-	select {
-	case <-done:
-		logTunStep("xray instance closed", started)
-	case <-time.After(xrayCloseWait):
-		logfmt.Warnf("[Xray] Xray core close timed out after %s", xrayCloseWait)
-	}
-	registerCoreLogHandler()
+		xraydialer.EndSession(r.inst)
+		done := make(chan struct{})
+		started := time.Now()
+		go func() {
+			if err := closeXrayInstance(r.inst); err != nil {
+				logfmt.Errorf("[Xray] Core shutdown error: %v", err)
+			}
+			close(done)
+		}()
+		select {
+		case <-done:
+			logTunStep("xray instance closed", started)
+		case <-time.After(xrayCloseWait):
+			logfmt.Warnf("[Xray] Xray core close timed out after %s", xrayCloseWait)
+		}
+		registerCoreLogHandler()
+	})
 }
 
 // dial dials inside the instance as the inbound tag names:
@@ -448,7 +461,7 @@ func (c *xrayDialConn) RawConn() net.Conn { return c.Conn }
 func (*xrayDialConn) Splice() bool        { return true }
 
 func (r *xrayRun) traffic() (rx, tx uint64) {
-	return sumOutboundTraffic(xrayStatsSource{r.stats}, r.tags)
+	return sumOutboundTraffic(xrayStatsSource{r.stats}, r.profile.TrafficTags)
 }
 
 func sumOutboundTraffic(src statsSource, tags []string) (rx, tx uint64) {

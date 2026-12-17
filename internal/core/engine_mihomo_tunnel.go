@@ -26,19 +26,17 @@ func init() { _ = os.Setenv("SKIP_SYSTEM_IPV6_CHECK", "true") }
 // newMihomoFlows hands the tunnel's flows to mihomo as its own TUN listener
 // would: every query for port 53 goes to its resolver, every other flow to its
 // rules, sniffer and process lookup.
-func newMihomoFlows() (sessionFlows, error) {
-	handler, err := sing.NewListenerHandler(sing.ListenerConfig{
-		Tunnel:    mihomoTunnel.Tunnel,
+func newMihomoFlows(run *mihomoRun) sessionFlows {
+	// Only an option of its mux, which a TUN has none of, makes it fail.
+	handler, _ := sing.NewListenerHandler(sing.ListenerConfig{
+		Tunnel:    mihomoDoor{mihomoTunnel.Tunnel},
 		Type:      C.TUN,
 		Additions: []inbound.Addition{inbound.WithInName("DEFAULT-TUN"), inbound.WithSpecialRules("")},
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &sing_tun.ListenerHandler{
+	return &mihomoTunFlows{run: run, handler: &sing_tun.ListenerHandler{
 		ListenerHandler: handler,
 		DnsAddrPorts:    []netip.AddrPort{netip.AddrPortFrom(netip.IPv4Unspecified(), 53)},
-	}, nil
+	}}
 }
 
 // tunnelResolvers are the addresses the tunnel gives the adapter for its DNS.

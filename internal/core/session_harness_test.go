@@ -32,6 +32,7 @@ func (x *CoreController) closeCurrent() {
 
 // startOnly is a start with no request around it, as its goroutine runs it.
 func startOnly(x *CoreController, engine string, links []string, tun *tunCopy, opts engineOpts, mark int64) error {
+	opts.tunMTU, _ = currentTun2SocksConfig()
 	s := &engineSession{x: x, engine: engine, mark: mark, links: links, opts: opts}
 	return x.runStart(s, func() error { return testLaunches[engine](x, s, tun) })
 }

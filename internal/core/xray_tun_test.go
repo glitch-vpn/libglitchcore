@@ -141,7 +141,7 @@ func startTunRigWithUDPTimeout(t *testing.T, inst tunInstance, prof routing.Prof
 	}
 	coreSide, appSide := pipe.New("", "", mtu)
 	startTestTunnel(t, &pipeTun{ep: coreSide}, mtu, h)
-	t.Cleanup(h.closeUDPFlows)
+	t.Cleanup(func() { h.flows.end(everyFlow) })
 	return &tunRig{session: owner, handler: h, apps: tunApps(t, appSide), appSide: appSide}
 }
 
@@ -219,7 +219,11 @@ func TestXrayTun_CarriesTCPAndUDPAcrossTheStack(t *testing.T) {
 // several segments crosses a TUN narrower than the default.
 func TestXrayTun_CarriesTCPAtTheConfiguredMTU(t *testing.T) {
 	t.Setenv("GLITCH_TUN2SOCKS_MTU", "1280")
-	options := tunnelOptions("android", tunnelSpecOf(routing.Profile{}), 7)
+	asked, err := optsFromRequest(EngineStartRequest{}, "xray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := tunnelOptions("android", tunnelSpecOf(asked), 7)
 	if options.MTU != 1280 {
 		t.Fatalf("the TUN's MTU is %d, want the configured 1280", options.MTU)
 	}

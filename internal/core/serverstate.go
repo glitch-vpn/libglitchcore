@@ -39,6 +39,8 @@ func (s *engineSession) setServerSelection(sel *serverinfo.Selection) {
 func (x *CoreController) replaySession() bool {
 	x.replayHotspot()
 	x.replayTrafficBlock()
+	x.turn.Lock()
+	defer x.turn.Unlock()
 	s := x.current.Load()
 	if s == nil {
 		x.replayOwnTraffic()
@@ -46,6 +48,9 @@ func (x *CoreController) replaySession() bool {
 	}
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", engineDisplayName(s.engine)))
 	x.reemitSessionState(s)
+	if x.change != nil {
+		x.emitSessionSwap(x.change.event(swapSwitching, "", ""))
+	}
 	x.startStats(time.Second)
 	return true
 }
@@ -53,11 +58,15 @@ func (x *CoreController) replaySession() bool {
 // For clients attaching to an already-running engine.
 func (x *CoreController) reemitSessionState(s *engineSession) {
 	x.replayOwnTraffic()
-	if selection, _ := s.serverSelJSON.Load().(string); selection != "" {
-		s.emit(ServerEvent, selection)
-	}
+	s.reemitServer()
 	if addresses, _ := s.ipStateJSON.Load().(string); addresses != "" {
 		s.emit(IPEvent, s.withCurrentIPv6Verdict(addresses))
+	}
+}
+
+func (s *engineSession) reemitServer() {
+	if selection, _ := s.serverSelJSON.Load().(string); selection != "" {
+		s.emit(ServerEvent, selection)
 	}
 }
 

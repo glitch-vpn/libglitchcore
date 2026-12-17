@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
+	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
@@ -112,6 +113,22 @@ func InvalidateOwnTraffic() {
 	appTraffic.mu.Lock()
 	defer appTraffic.mu.Unlock()
 	appTraffic.invalidateLocked()
+}
+
+// changeOwnTraffic is InvalidateOwnTraffic as a session takes the place of
+// another, with the policy the new one came with.
+func changeOwnTraffic(policy *owntraffic.Policy) {
+	appTraffic.mu.Lock()
+	defer appTraffic.mu.Unlock()
+	before := appTraffic.state.Generation
+	if policy != nil {
+		if err := appTraffic.admitLocked(*policy, true); err != nil {
+			logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
+		}
+	}
+	if appTraffic.state.Generation == before {
+		appTraffic.invalidateLocked()
+	}
 }
 
 func (b *ownTrafficBroker) invalidateLocked() {

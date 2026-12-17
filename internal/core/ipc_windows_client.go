@@ -172,10 +172,15 @@ func relayServiceEvents(conn net.Conn, invalidate, subscribed func()) bool {
 // service, which dispatches via its own registry (tun2socks config rides along,
 // separate process).
 func serviceEngineStart(id string, req EngineStartRequest) error {
+	_, err := callEngineStart(id, req)
+	return err
+}
+
+func callEngineStart(id string, req EngineStartRequest) (serviceResponse, error) {
 	mtu, udpTimeoutSec := currentTun2SocksConfig()
 	reqJSON, err := json.Marshal(req)
 	if err != nil {
-		return fmt.Errorf("marshal engine request: %w", err)
+		return serviceResponse{}, fmt.Errorf("marshal engine request: %w", err)
 	}
 	resp, err := callService("engine_start", map[string]any{
 		"engineId":      id,
@@ -186,7 +191,32 @@ func serviceEngineStart(id string, req EngineStartRequest) error {
 	if err == nil {
 		useServiceProcess(resp.processID)
 	}
-	return err
+	return resp, err
+}
+
+// serviceSessionChange is a start with sessionSwapOption, and its result. A
+// service that does not know the option would answer it as a start over a
+// running session, "already running", so it is asked first.
+func serviceSessionChange(id string, req EngineStartRequest) (int32, error) {
+	pong, err := callServiceWithin(serviceAnswerLimit, "ping", nil)
+	if err != nil {
+		return 0, err
+	}
+	var service struct {
+		SessionSwap bool `json:"sessionSwap"`
+	}
+	if err := json.Unmarshal(pong.Data, &service); err != nil || !service.SessionSwap {
+		return glitchCoreResultReplace, nil
+	}
+	resp, err := callEngineStart(id, req)
+	if err != nil {
+		return 0, err
+	}
+	var answer struct {
+		Result int32 `json:"result"`
+	}
+	err = json.Unmarshal(resp.Data, &answer)
+	return answer.Result, err
 }
 
 func serviceEngineStop(id string) error {

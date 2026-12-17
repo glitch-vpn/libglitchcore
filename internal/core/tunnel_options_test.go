@@ -13,7 +13,7 @@ import (
 )
 
 func TestTunnelOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T) {
-	options := tunnelOptions("windows", tunnelSpecOf(routing.Profile{LocalNetworks: true}), -1)
+	options := tunnelOptions("windows", tunnelSpecOf(engineOpts{routing: routing.Profile{LocalNetworks: true}}), -1)
 	if options.Name != desktopAdapterName || options.Inet4Address[0].Addr() != desktopTunnelAddress {
 		t.Errorf("adapter %q at %v, want the kept %q at %s, by which a standing tunnel is known", options.Name, options.Inet4Address, desktopAdapterName, desktopTunnelAddress)
 	}
@@ -61,7 +61,7 @@ func TestTunnelOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T) 
 }
 
 func TestTunnelOptions_WindowsKeepsLocalNetworksOnTheTUNUnlessTheProfileSaysOtherwise(t *testing.T) {
-	options := tunnelOptions("windows", tunnelSpecOf(routing.Profile{DisableIPv6: true}), -1)
+	options := tunnelOptions("windows", tunnelSpecOf(engineOpts{routing: routing.Profile{DisableIPv6: true}}), -1)
 	if len(options.Inet4RouteExcludeAddress) != 0 {
 		t.Errorf("excluded %v with local networks off", options.Inet4RouteExcludeAddress)
 	}
@@ -74,7 +74,7 @@ func TestTunnelOptions_WindowsKeepsLocalNetworksOnTheTUNUnlessTheProfileSaysOthe
 }
 
 func TestTunnelOptions_AFdIsTheWholeSetupWhereThePlatformRoutes(t *testing.T) {
-	options := tunnelOptions("android", tunnelSpecOf(routing.Profile{LocalNetworks: true}), 42)
+	options := tunnelOptions("android", tunnelSpecOf(engineOpts{routing: routing.Profile{LocalNetworks: true}}), 42)
 	if options.FileDescriptor != 42 {
 		t.Errorf("fd %d, want the platform's 42", options.FileDescriptor)
 	}
@@ -85,7 +85,7 @@ func TestTunnelOptions_AFdIsTheWholeSetupWhereThePlatformRoutes(t *testing.T) {
 
 func TestTunnelOptions_AnotherDesktopLeavesLocalNetworksOffItsRoutes(t *testing.T) {
 	for _, localNetworks := range []bool{true, false} {
-		options := tunnelOptions("linux", tunnelSpecOf(routing.Profile{LocalNetworks: localNetworks}), -1)
+		options := tunnelOptions("linux", tunnelSpecOf(engineOpts{routing: routing.Profile{LocalNetworks: localNetworks}}), -1)
 		if !options.AutoRoute || options.StrictRoute || options.DNSMode != tun.DNSModeHijack {
 			t.Errorf("auto route %v, strict route %v, DNS mode %q", options.AutoRoute, options.StrictRoute, options.DNSMode)
 		}
