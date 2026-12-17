@@ -418,6 +418,7 @@ func (x *CoreController) newXrayInstance(cfg *xrayCore.Config, exitTags []string
 	if !countUserTraffic(cfg) {
 		return nil, errors.New("config has no dispatcher to count the user's traffic at")
 	}
+	keepFakeAddresses(cfg)
 	life, cancel := context.WithCancel(context.WithValue(context.Background(), xrayUserTrafficKey{}, counter))
 	inst, err := xraydialer.NewSession(life, cfg)
 	if err != nil {

@@ -12,7 +12,6 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/hub/executor"
 
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
@@ -58,8 +57,7 @@ func applyMihomoConfig(cfg *mihomoCfg.Config, inbound mihomoconfig.Inbound, brid
 	if guard {
 		guardDirectAppAddressBlocks(cfg, &mihomoDirectLookup)
 	}
-	// ApplyConfig is void but blocks through TUN creation.
-	executor.ApplyConfig(cfg, force)
+	executeMihomoConfig(cfg, force)
 	if guard {
 		mihomoDirectLookup.set(resolver.DirectHostResolver)
 	}

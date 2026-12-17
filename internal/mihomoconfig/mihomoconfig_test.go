@@ -833,8 +833,8 @@ func TestBuildConfig_BridgeFakeIP(t *testing.T) {
 	if cfg.DNS == nil || !cfg.DNS.Enable {
 		t.Fatalf("bridge DNS not enabled: %+v", cfg.DNS)
 	}
-	if got := cfg.DNS.FakeIPRange.String(); got != fakeIPRangeBridge {
-		t.Fatalf("fake-ip range = %q, want %q", got, fakeIPRangeBridge)
+	if got := cfg.DNS.FakeIPRange.String(); got != fakeIPRange {
+		t.Fatalf("fake-ip range = %q, want %q", got, fakeIPRange)
 	}
 
 	// Fake-ip off: the bridge hands mihomo's resolver the :53, which answers
@@ -1049,8 +1049,8 @@ func TestBuildConfig_RefusesFlowsAddressedByAFakePool(t *testing.T) {
 		in   Inbound
 		want []string
 	}{
-		{"bridge", Inbound{Bridge: true, ForceProxy: true, DNS: fake}, []string{"198.19.0.0/16"}},
-		{"native tun", Inbound{Tun: &TunInbound{Device: "GlitchVPN", DNS: fake}}, []string{"198.18.0.1/16", "fc00::/18"}},
+		{"bridge", Inbound{Bridge: true, ForceProxy: true, DNS: fake}, []string{"198.18.0.1/16"}},
+		{"native tun", Inbound{Tun: &TunInbound{Device: "GlitchVPN", DNS: fake}}, []string{"198.18.0.1/16", "fc00:4000::/18"}},
 		{"bridge without fake-ip", Inbound{Bridge: true, DNS: dnsconfig.Config{}}, nil},
 	} {
 		cfg, err := BuildConfig([]string{link}, tc.in, Options{}, routing.Profile{})

@@ -36,8 +36,8 @@ const (
 // Sniffing recovers the domain for connections arriving as IP literals or fake
 // IPs so domain rules match them - without it a host's v4 and v6 flows can
 // route differently ("IPv4 direct, IPv6 leaked"). routeOnly: the domain drives
-// routing only, not the dial. "fakedns" is inert when fake-ip is off (xray
-// swallows the sniffer-init error), so it is safe unconditionally. Without
+// routing only, not the dial. With fake-ip off "fakedns" names only an
+// address an earlier session gave out, so it is safe unconditionally. Without
 // content sniffing only "fakedns" stays: the fake-IP->domain mapping lives
 // inside xray's sniffing framework, so switching sniffing fully off would kill
 // fake-ip mode.
@@ -60,10 +60,10 @@ func sniffingConfig() *xrayConf.SniffingConfig {
 // localSniffExclusions lists the local networks content sniffing leaves
 // alone: a LAN device reached by IP keeps its address-based routing instead of
 // being re-routed by a name read from its traffic. The fake-IP pools stay out
-// of it, since fake-DNS restoration is itself a sniffer and fc00::/18 lies
+// of it, since fake-DNS restoration is itself a sniffer and the IPv6 ones lie
 // inside the local fc00::/7.
 func localSniffExclusions() []string {
-	hole := netip.MustParsePrefix(fakeIPv6Pool)
+	hole := netip.MustParsePrefix(fakeIPv6Pools)
 	var out []string
 	for _, c := range routing.LocalNetworkCIDRs {
 		p := netip.MustParsePrefix(c)

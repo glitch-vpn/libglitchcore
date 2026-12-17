@@ -191,6 +191,23 @@ and reports `engine`, `alive`, `delayMs` and `error` when present. Use a unique
 probes. The original run's reply includes results from probes that started,
 including any canceled in flight. An unknown or finished ID is a no-op.
 
+### Fake addresses
+
+An app keeps the address fake-ip gave it for longer than a session lasts, so
+every address given out goes on naming its site in the sessions that follow:
+of either engine, and of one with fake-ip or IPv6 off. The pools belong to the
+process. A stop does not empty them, since a replace is a stop and a start and
+the core cannot tell the two apart; nothing is written to disk. A pool's size
+is its only bound, per family: 65 535 names for xray, 1 000 for mihomo, the
+name used least recently going first.
+
+xray's instances get the process's pools through an app in place of xray's own
+(`keepFakeAddresses`), whose start would empty them. A parsed mihomo config is
+given the earlier pools' entries before it is applied (`executeMihomoConfig`,
+the one caller of mihomo's `ApplyConfig` besides the teardown), and mihomo's
+host mapper is wrapped to look in xray's pools too. The four pools share no
+address (`xrayconfig/dns.go`, `mihomoconfig.go`).
+
 ### Traffic block (Windows)
 
 A kept block installs persistent and boot-time ALE and inbound Ethernet frame

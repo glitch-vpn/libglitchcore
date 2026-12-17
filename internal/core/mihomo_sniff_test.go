@@ -56,7 +56,7 @@ func TestMihomoBridge_SniffsFlowsAddressedByIP(t *testing.T) {
 			lan := net.ParseIP("127.0.0.5")
 			pinned := net.ParseIP("127.0.0.9")
 			public := net.ParseIP("203.0.113.7")
-			stale := net.ParseIP("198.19.250.250")
+			stale := net.ParseIP("198.18.250.250")
 			for _, host := range []net.IP{lan, pinned} {
 				for _, port := range []int{80, 443} {
 					listenDirect(t, host, port, direct, nil)
@@ -95,8 +95,8 @@ func TestMihomoBridge_SniffsFlowsAddressedByIP(t *testing.T) {
 
 			fake := fakeIPFor(t, "fake.test")
 			fakeBlocked := fakeIPFor(t, "blocked.test")
-			if !strings.HasPrefix(fake.String(), "198.19.") {
-				t.Fatalf("fake-ip %s, want 198.19.0.0/16", fake)
+			if !strings.HasPrefix(fake.String(), "198.18.") {
+				t.Fatalf("fake-ip %s, want 198.18.0.0/16", fake)
 			}
 
 			// mihomo logs a fake-ip flow by its restored name, any other by address.

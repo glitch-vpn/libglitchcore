@@ -39,13 +39,11 @@ const (
 	// Matches the xray observatory default probe URL.
 	probeURL = "https://www.gstatic.com/generate_204"
 
-	fakeIPRange = "198.18.0.1/16"
-	// Same v6 pool as xray's fakedns (xrayconfig/dns.go).
-	fakeIPRange6 = "fc00::/18"
-
-	// Bridge-path pool: clear of the wireguard/Wintun TUN's own 198.18.0.1, yet
-	// still inside its 128.0.0.0/1 split-default so fake IPs route in.
-	fakeIPRangeBridge = "198.19.0.0/16"
+	// Apart from xray's pools (xrayconfig/dns.go), so that an address an app
+	// kept from one engine names one site under the other. The TUN's own
+	// 198.18.0.1 is the pool's gateway, which is never given out.
+	fakeIPRange  = "198.18.0.1/16"
+	fakeIPRange6 = "fc00:4000::/18"
 )
 
 // TunInbound: Android adopts a VpnService fd; desktop creates the adapter.
@@ -253,7 +251,7 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 		// The bridge's TUN carries v4 only, so no AAAA is answered: a real v6
 		// address would be reached outside the tunnel.
 		raw.DNS.IPv6 = false
-		applyAnsweredDNS(raw, in.DNS, prof, target, fakeIPRangeBridge)
+		applyAnsweredDNS(raw, in.DNS, prof, target, fakeIPRange)
 	}
 	if in.Interface != "" {
 		raw.Interface = in.Interface

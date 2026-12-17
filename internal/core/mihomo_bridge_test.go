@@ -154,7 +154,7 @@ func TestMihomoBridge_AnswersTheAppsDNSInProcess(t *testing.T) {
 		t.Fatalf("DialUDP: %v", err)
 	}
 	defer pc.Close()
-	requireFakeIPAnswer(t, pc, resolver, "198.19.")
+	requireFakeIPAnswer(t, pc, resolver, "198.18.")
 
 	conn, err := app.DialContext(context.Background(), bridgeTestFlow(M.TCP, &net.TCPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}))
 	if err != nil {
@@ -172,7 +172,7 @@ func TestMihomoBridge_AnswersTheAppsDNSInProcess(t *testing.T) {
 	if err != nil || len(r.Answer) == 0 {
 		t.Fatalf("tcp answer %v, err %v", r, err)
 	}
-	if a, ok := r.Answer[0].(*D.A); !ok || !strings.HasPrefix(a.A.String(), "198.19.") {
+	if a, ok := r.Answer[0].(*D.A); !ok || !strings.HasPrefix(a.A.String(), "198.18.") {
 		t.Fatalf("tcp answer %v, want a fake IP", r.Answer[0])
 	}
 }

@@ -27,10 +27,13 @@ const (
 	// v4 pool: upper /16 of xray's default 198.18.0.0/15, clear of the Windows
 	// TUN's own 198.18.0.1. The v6 pool is mandatory even on a v4-only TUN -
 	// without it AAAA falls through to a real resolver and native IPv6 leaks
-	// around the tunnel.
+	// around the tunnel. Both are apart from mihomo's (mihomoconfig).
 	fakeIPv4Pool   = "198.19.0.0/16"
 	fakeIPv6Pool   = "fc00::/18"
 	fakeIPPoolSize = 65535
+
+	// Both engines' IPv6 pools: an address mihomo gave out is looked up too.
+	fakeIPv6Pools = "fc00::/17"
 )
 
 // ApplyDNS reads the routing profile only to place DirectServers (normal mode

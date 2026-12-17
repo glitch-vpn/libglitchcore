@@ -102,6 +102,19 @@ func startSniffInstance(t *testing.T, prof routing.Profile, socksPort int) *xray
 
 func startSniffInstanceDNS(t *testing.T, prof routing.Profile, socksPort int, dns dnsconfig.Config) *xrayCore.Instance {
 	t.Helper()
+	inst, err := xrayCore.New(socksProxiedConfig(t, prof, socksPort, dns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	return inst
+}
+
+func socksProxiedConfig(t *testing.T, prof routing.Profile, socksPort int, dns dnsconfig.Config) *xrayCore.Config {
+	t.Helper()
 	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none")
 	if err != nil {
 		t.Fatal(err)
@@ -117,15 +130,7 @@ func startSniffInstanceDNS(t *testing.T, prof routing.Profile, socksPort int, dn
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xrayCore.New(built)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := inst.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = inst.Close() })
-	return inst
+	return built
 }
 
 // fakeAnswer asks the instance's fake DNS for name and returns the fake IP.

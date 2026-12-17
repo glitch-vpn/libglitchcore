@@ -67,11 +67,11 @@ const (
 	tcpDrop
 )
 
-// The fake-ip pool of IPv6 addresses: a flow to one of them is for a name, and
-// crosses the exit. The same range is in mihomoconfig and xrayconfig.
+// The fake-ip pools of IPv6 addresses, both engines': a flow to one of them is
+// for a name, and crosses the exit. mihomoconfig and xrayconfig hold a half each.
 var (
 	uniqueLocalPrefix = netip.MustParsePrefix("fc00::/7")
-	fakeIPv6Pool      = netip.MustParsePrefix("fc00::/18")
+	fakeIPv6Pools     = netip.MustParsePrefix("fc00::/17")
 )
 
 // perExitSelection reports whether the selection names one exit at a time: a
@@ -225,7 +225,7 @@ func (x *CoreController) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 		return tcpAdmit
 	}
 	if cfg, _ := x.ipResolve.Load().(ipResolveConfig); cfg.localNetworksDirect &&
-		uniqueLocalPrefix.Contains(addr) && !fakeIPv6Pool.Contains(addr) {
+		uniqueLocalPrefix.Contains(addr) && !fakeIPv6Pools.Contains(addr) {
 		return tcpAdmit
 	}
 	switch x.exitIPv6.Load() {
