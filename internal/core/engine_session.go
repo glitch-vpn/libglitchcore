@@ -403,7 +403,25 @@ func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 		log.Printf("[%s] a start after this stop owns an engine; not reporting disconnected", label)
 		return
 	}
-	x.emitStatus(EngineDisconnected, fmt.Sprintf("[%s] Disconnected", label))
+	text := fmt.Sprintf("[%s] Disconnected", label)
+	if x.tunStillOpen() {
+		text += ": TUN still open"
+	}
+	x.emitStatus(EngineDisconnected, text)
+}
+
+// tunStillOpen: a stop gave up waiting for the tunnel to close, so a reader
+// of the platform's TUN can be left. The caller holds coreMutex.
+func (x *CoreController) tunStillOpen() bool {
+	if x.tunClosed == nil {
+		return false
+	}
+	select {
+	case <-x.tunClosed:
+		return false
+	default:
+		return true
+	}
 }
 
 // closeSessionBefore closes, under coreMutex, the session a start before
