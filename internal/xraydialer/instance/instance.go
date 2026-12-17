@@ -1,5 +1,3 @@
-//go:build !no_xray
-
 // Package instance coordinates xray constructors that share the system dialer.
 package instance
 
