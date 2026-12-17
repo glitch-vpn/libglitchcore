@@ -171,9 +171,10 @@ answer, and dials only the addresses it checked.
   process is exempt. The private ranges are left out of the TUN's routes when
   the profile keeps local networks direct; the proxy servers are not, so what
   another program sends to a server's address goes through the tunnel. The
-  engine's own sockets are bound to the interface that holds the default route,
-  looked up anew for each connection. With no default route at all a server
-  cannot be reached, one on the local network included. A TUN that has
+  engine's own sockets, to a server or direct, are bound to the interface that
+  holds the default route, or to the one on the address's own network, looked up
+  anew for each connection. With no default route at all only the networks the
+  machine is on can be reached. A TUN that has
   no IPv6 address blocks IPv6 for that reason: with IPv6 off the TUN takes none.
   An echo request to an address beyond the TUN is dropped, so a ping shows no
   latency that crossed no tunnel. A ping of the TUN's own address is answered

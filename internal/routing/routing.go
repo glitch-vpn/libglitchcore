@@ -93,10 +93,12 @@ type Profile struct {
 	// resolved name goes direct on a geoip or CIDR entry only to an address
 	// the entry holds.
 	// mihomo has no equivalent knob and ignores it.
-	DomainStrategy    string
-	LocalNetworks     bool
-	DirectSendThrough string // bind direct egress to this NIC IP (Windows, source IP)
-	DirectInterface   string // bind direct egress to this NIC by name (Windows, IP_UNICAST_IF) - required so direct traffic escapes the TUN default route
+	DomainStrategy string
+	LocalNetworks  bool
+	// DirectIPv4First has xray dial a direct name at its IPv4 address where it
+	// has one, and not at any of its addresses: Windows binds the socket to one
+	// interface, which may carry no IPv6.
+	DirectIPv4First bool
 	// DisableIPv6 blocks all IPv6 traffic (::/0 -> reject) ahead of every other
 	// rule; the DNS side (AAAA suppression) is carried by dnsconfig.Config.
 	DisableIPv6 bool

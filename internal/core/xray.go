@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -158,9 +159,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 	log.Printf("[Xray] Parsing link(s)")
 	links := splitLinks(rawconfig)
 	routing := o.routing
-	// Windows: direct egress must bind the physical NIC (IP_UNICAST_IF), else it
-	// loops back through the TUN - a source-IP bind is not enough.
-	routing.DirectInterface, routing.DirectSendThrough = xrayDirectEgress()
+	routing.DirectIPv4First = runtime.GOOS == "windows"
 	ds, ok := xrayconfig.NormalizeDomainStrategy(routing.DomainStrategy)
 	if !ok {
 		return fmt.Errorf("[Xray] invalid domainStrategy %q (want asis|ipifnonmatch|ipondemand)", routing.DomainStrategy)
@@ -395,7 +394,7 @@ func waitSocksReady(endpoint string) bool {
 }
 
 func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*xrayCore.Instance, error) {
-	sockets, err := xraydialer.BindSessionSockets(cfg, res, xrayServerRoute)
+	sockets, err := xraydialer.BindSessionSockets(cfg, res, xrayServerRoute, xrayDirectRoute)
 	if err != nil {
 		return nil, err
 	}

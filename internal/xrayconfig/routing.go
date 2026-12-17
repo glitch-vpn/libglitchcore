@@ -371,15 +371,8 @@ func directOutbound(p RoutingProfile, tag string) xrayConf.OutboundDetourConfig 
 			SocketSettings: &xrayConf.SocketConfig{DomainStrategy: "UseIP"},
 		},
 	}
-	if p.DirectSendThrough != "" {
-		st := p.DirectSendThrough
-		ob.SendThrough = &st
-	}
-	// Bind direct egress to the physical NIC (IP_UNICAST_IF on Windows) so it
-	// leaves the machine instead of looping back into the TUN default route.
-	// Source-IP bind (SendThrough) alone does not achieve this on Windows.
-	if p.DirectInterface != "" {
-		ob.StreamSetting.SocketSettings.Interface = p.DirectInterface
+	if p.DirectIPv4First {
+		ob.StreamSetting.SocketSettings.DomainStrategy = "UseIPv4v6"
 	}
 	return ob
 }
@@ -410,6 +403,11 @@ func forceDirectOutbound(p RoutingProfile, tag string, blocked []string) xrayCon
 
 func tierDirectTag(tierIndex int) string {
 	return fmt.Sprintf("%s-%d", directTag, tierIndex)
+}
+
+// IsDirectTag reports whether the tag is a direct outbound's.
+func IsDirectTag(tag string) bool {
+	return tag == directTag || strings.HasPrefix(tag, directTag+"-")
 }
 
 type freedomFirewallRule struct {

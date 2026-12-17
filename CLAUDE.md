@@ -223,14 +223,20 @@ address (`xrayconfig/dns.go`, `mihomoconfig.go`).
 
 The tunnel's routes name no server, so a server's socket left unbound enters
 the tunnel it carries and loops. Every socket xray opens toward a server, of any
-transport, passes `InstanceSockets.dialServer`, which asks the session's
-`ServerRoute` (`xrayServerRoute`) just before it opens it: the interface with
+transport, passes `instanceSocketDial.open`, which asks the session's
+`SocketRoute` (`xrayServerRoute`) just before it opens it: the interface with
 the machine's default route at that moment, and an address for a name. The
 config holds no interface for a server. A transport that dials by a way of its
 own has to be brought there (`server_route_test.go` lists those that do pass).
-With no default route the dial is refused. A loopback server stays unbound. Mihomo
-binds its own the same way. The direct outbounds keep the interface and the
-source address the session started with.
+An address on a network of the machine's own is reached by that network's
+adapter (`interfaceOutside`). With no default route any other dial is refused. A
+loopback server stays unbound. Mihomo binds its own the same way.
+
+The direct outbounds' sockets ask `xrayDirectRoute` in the same place, so they
+too leave by the interface that is the default as they open. They are not the
+session's server sockets: a reset and the end of the session's sockets leave
+them open. A direct name is dialed at its IPv4 address where it has one
+(`DirectIPv4First`).
 
 While a tunnel stands, as with the switch on or a hold, a server's name is asked
 of the physical interface's resolvers, at the start and at a dial by name
