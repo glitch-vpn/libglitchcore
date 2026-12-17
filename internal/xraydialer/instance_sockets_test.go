@@ -15,7 +15,7 @@ import (
 )
 
 func TestInstanceSocketResetClosesTCPAndUDP(t *testing.T) {
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{})
+	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestInstanceSocketResetClosesTCPAndUDP(t *testing.T) {
 // A dial under a retired tag, as a transport's detached retry makes after the
 // instance closed, is refused before it reaches the network.
 func TestRetiredTagRefusesADial(t *testing.T) {
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{})
+	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestRetiredTagRefusesADial(t *testing.T) {
 // A probe that closes retires its own tags only: the sockets of a session
 // running beside it stay open.
 func TestProbeCloseLeavesASessionsSocketsOpen(t *testing.T) {
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{})
+	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

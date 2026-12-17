@@ -5,7 +5,7 @@ package core
 import "testing"
 
 func TestTrafficBlockSinkRoutePriority(t *testing.T) {
-	sink := trafficBlockSinkOptions(parkedRoutes(true, false, nil))
+	sink := trafficBlockSinkOptions(parkedRoutes(true, false))
 	const tunnelMetric, physicalMetric = 0, 5
 	if sink.Metric != tunnelMetric+1 {
 		t.Errorf("sink metric = %d, want %d", sink.Metric, tunnelMetric+1)

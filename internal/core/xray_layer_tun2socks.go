@@ -41,7 +41,6 @@ func (x *CoreController) startXrayTunLayer(fdCopy *tunCopy, p xrayTunParams) err
 		forceProxy:  forceProxy,
 		forceDirect: forceDirect,
 		tunFd:       p.tunFd,
-		serverIPv4s: p.serverHosts,
 		dnsServer:   p.dnsServer,
 		// Master switch off (default) holds tun2socks silent, whatever the connect logLevel.
 		logLevel: xrayconfig.Tun2socksLogLevel(p.logLevel, atomic.LoadInt32(&statusVerbosity) >= 0),

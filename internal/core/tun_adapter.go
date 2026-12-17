@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"log"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -18,6 +19,11 @@ func logTunStep(step string, started time.Time) {
 // one name is the one network identity Windows keeps for the VPN. Linux
 // limits an interface name to 15 characters.
 const desktopAdapterName = "GlitchVPN"
+
+// desktopTunnelAddress is what the TUN of every engine and both layers takes
+// for as long as its session runs. mihomo takes it from its fake-ip range
+// (mihomoconfig's fakeIPRange).
+var desktopTunnelAddress = netip.MustParseAddr("198.18.0.1")
 
 // desktopTunnelType is the adapter's description on Windows, "<type> Tunnel",
 // and the label of the firewall filters sing-tun installs for it.

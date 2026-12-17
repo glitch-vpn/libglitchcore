@@ -19,7 +19,7 @@ import (
 
 // The TUN's own addresses, the pair mihomo's native TUN takes.
 var (
-	xrayTunPrefix4 = netip.MustParsePrefix("198.18.0.1/30")
+	xrayTunPrefix4 = netip.PrefixFrom(desktopTunnelAddress, 30)
 	xrayTunPrefix6 = netip.MustParsePrefix("fdfe:dcba:9876::1/126")
 )
 
@@ -80,10 +80,10 @@ func adapterAsksTheTunnel() bool { return runtime.GOOS == "windows" }
 // DNS and IPv6 from leaving by another interface; everywhere else the
 // platform handed over an fd it has already routed.
 //
-// With auto route, the proxy servers and, when the profile keeps local
-// networks direct, the private ranges are left out of the TUN's routes, so
-// they take the physical adapter's default.
-func xrayTunOptions(goos string, p xrayTunParams, servers []netip.Addr) (tun.Options, error) {
+// With auto route, the private ranges are left out of the TUN's routes when the
+// profile keeps local networks direct, so they take the physical adapter's
+// default.
+func xrayTunOptions(goos string, p xrayTunParams) (tun.Options, error) {
 	mtu, _ := currentTun2SocksConfig()
 	options := tun.Options{
 		Name:         desktopAdapterName,
@@ -108,7 +108,7 @@ func xrayTunOptions(goos string, p xrayTunParams, servers []netip.Addr) (tun.Opt
 	// the adapter's own network has no other way out; xray's DNS rule takes
 	// every query by its port.
 	options.DNSMode = tun.DNSModeHijack
-	for _, prefix := range parkedRoutes(false, p.routing.LocalNetworks, servers) {
+	for _, prefix := range parkedRoutes(false, p.routing.LocalNetworks) {
 		if prefix.Addr().Is4() {
 			options.Inet4RouteAddress = append(options.Inet4RouteAddress, prefix)
 		} else if !p.routing.DisableIPv6 {
@@ -128,13 +128,7 @@ func (x *CoreController) startXrayTunLayer(fdCopy *tunCopy, p xrayTunParams) err
 		return err
 	}
 	p.tunFd = fdCopy.take()
-	var servers []netip.Addr
-	if runtime.GOOS == "windows" {
-		started := time.Now()
-		servers = serverAddresses(p.serverHosts, lookupIPv4)
-		logTunStep("server addresses resolved", started)
-	}
-	options, err := xrayTunOptions(runtime.GOOS, p, servers)
+	options, err := xrayTunOptions(runtime.GOOS, p)
 	if err != nil {
 		return err
 	}

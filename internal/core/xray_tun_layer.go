@@ -19,10 +19,7 @@ type xrayTunParams struct {
 	mark     int64
 	// tunFd is the platform's TUN fd, taken from the start's own copy by the
 	// layer; unused on Windows.
-	tunFd int
-	// serverHosts are the proxy servers' addresses or names, kept off the TUN
-	// on Windows.
-	serverHosts []string
-	dnsServer   string
-	logLevel    int
+	tunFd     int
+	dnsServer string
+	logLevel  int
 }

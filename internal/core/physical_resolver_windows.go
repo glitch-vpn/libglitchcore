@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -28,34 +29,78 @@ func trafficBlockUsesPhysicalDNS() bool {
 func init() {
 	systemLookup := lookupIPv4
 	lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
-		if trafficBlockUsesPhysicalDNS() || replaceHoldActive() {
-			return lookupPhysicalIPv4(ctx, host)
+		if systemResolverIsTunneled() {
+			return lookupPhysical(ctx, host, dns.TypeA)
 		}
 		return systemLookup(ctx, host)
 	}
 }
 
-func lookupPhysicalIPv4(ctx context.Context, host string) ([]net.IP, error) {
-	index, servers, err := physicalDNSServers()
+// systemResolverIsTunneled says that Windows' own lookup of a server's name
+// would not leave the machine as it should: the kill switch stops it, or a
+// tunnel answers it, with a fake address under fake-ip.
+func systemResolverIsTunneled() bool {
+	return trafficBlockUsesPhysicalDNS() || replaceHoldActive() || tunnelStands()
+}
+
+// tunnelStands reports whether a session's tunnel is up, this process's or
+// another's: the adapter outlives its sessions, the address does not.
+var tunnelStands = func() bool {
+	adapter, err := net.InterfaceByName(desktopAdapterName)
+	if err != nil {
+		return false
+	}
+	addresses, err := adapter.Addrs()
+	return err == nil && slices.ContainsFunc(addresses, func(address net.Addr) bool {
+		prefix, ok := address.(*net.IPNet)
+		return ok && prefix.IP.Equal(desktopTunnelAddress.AsSlice())
+	})
+}
+
+func lookupPhysical(ctx context.Context, host string, record uint16) ([]net.IP, error) {
+	physical, err := physicalDefault()
 	if err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{Control: control.BindToInterface(nil, "", int(index))}
-	return queryPhysicalIPv4(ctx, host, index, servers, func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error) {
+	servers, err := physical.luid.DNS()
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Control: control.BindToInterface(nil, "", int(physical.index))}
+	return queryPhysical(ctx, host, record, physical.index, servers, func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error) {
 		client := dns.Client{Net: network, Dialer: dialer, UDPSize: 1232}
 		answer, _, err := client.ExchangeContext(ctx, query, server)
 		return answer, err
 	})
 }
 
-func physicalDNSServers() (uint32, []netip.Addr, error) {
-	routes, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
-	if err != nil {
-		return 0, nil, err
+// physicalAdapter is the one the machine's own traffic leaves by.
+type physicalAdapter struct {
+	luid  winipcfg.LUID
+	index uint32
+	name  string
+}
+
+var errNoPhysicalDefault = errors.New("no physical default interface")
+
+// physicalDefault reads the routes as they are now. A machine with no IPv4
+// default route leaves by its IPv6 one.
+func physicalDefault() (physicalAdapter, error) {
+	adapter, err := physicalDefaultFor(windows.AF_INET)
+	if errors.Is(err, errNoPhysicalDefault) {
+		adapter, err = physicalDefaultFor(windows.AF_INET6)
 	}
-	// Rank IPv4 defaults as sing-tun's Windows interface monitor does.
-	var best winipcfg.LUID
-	var index uint32
+	return adapter, err
+}
+
+// physicalDefaultFor ranks a family's default routes as sing-tun's Windows
+// interface monitor does.
+func physicalDefaultFor(family winipcfg.AddressFamily) (physicalAdapter, error) {
+	var best physicalAdapter
+	routes, err := winipcfg.GetIPForwardTable2(family)
+	if err != nil {
+		return best, err
+	}
 	bestMetric := ^uint32(0)
 	for _, route := range routes {
 		if route.DestinationPrefix.PrefixLength != 0 || route.NextHop.Addr() == netip.AddrFrom4([4]byte{25, 255, 255, 254}) {
@@ -66,17 +111,17 @@ func physicalDNSServers() (uint32, []netip.Addr, error) {
 			row.Type == winipcfg.IfTypePropVirtual || row.Type == winipcfg.IfTypeSoftwareLoopback {
 			continue
 		}
-		iface, err := route.InterfaceLUID.IPInterface(windows.AF_INET)
+		iface, err := route.InterfaceLUID.IPInterface(family)
 		if err != nil || !iface.Connected || route.Metric+iface.Metric >= bestMetric {
 			continue
 		}
-		best, index, bestMetric = route.InterfaceLUID, row.InterfaceIndex, route.Metric+iface.Metric
+		best = physicalAdapter{luid: route.InterfaceLUID, index: row.InterfaceIndex, name: row.Alias()}
+		bestMetric = route.Metric + iface.Metric
 	}
-	if index == 0 {
-		return 0, nil, errors.New("no physical default interface")
+	if best.index == 0 {
+		return best, errNoPhysicalDefault
 	}
-	servers, err := best.DNS()
-	return index, servers, err
+	return best, nil
 }
 
 type physicalDNSExchange func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error)
@@ -88,10 +133,11 @@ const physicalLookupFirstWait = 500 * time.Millisecond
 // physicalLookupLimit bounds a lookup whose caller set no deadline.
 const physicalLookupLimit = 3 * time.Second
 
-// queryPhysicalIPv4 asks the servers in turn, and those that stayed silent
-// again until ctx ends, as Windows' own client does: a resolver, or a Wi-Fi
-// link, can lose a single question. Silence from all of them is errResolverSilent.
-func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers []netip.Addr, exchange physicalDNSExchange) ([]net.IP, error) {
+// queryPhysical asks the servers for the name's A or AAAA records in turn, and
+// those that stayed silent again until ctx ends, as Windows' own client does: a
+// resolver, or a Wi-Fi link, can lose a single question. Silence from all of
+// them is errResolverSilent.
+func queryPhysical(ctx context.Context, host string, record uint16, index uint32, servers []netip.Addr, exchange physicalDNSExchange) ([]net.IP, error) {
 	name := dns.Fqdn(host)
 	if _, ok := dns.IsDomainName(name); !ok {
 		return nil, errors.New("invalid server DNS name")
@@ -102,7 +148,7 @@ func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers [
 		defer cancel()
 	}
 	query := new(dns.Msg)
-	query.SetQuestion(name, dns.TypeA)
+	query.SetQuestion(name, record)
 	answered := false
 	unanswered := physicalDNSTargets(index, servers)
 	if len(unanswered) == 0 {
@@ -121,11 +167,11 @@ func queryPhysicalIPv4(ctx context.Context, host string, index uint32, servers [
 			}
 			answered = true
 			if answer.Response && answer.Rcode == dns.RcodeSuccess {
-				if ips := physicalIPv4Answers(name, answer.Answer); len(ips) != 0 {
+				if ips := physicalAnswers(name, answer.Answer); len(ips) != 0 {
 					return ips, nil
 				}
 			}
-			lastErr = fmt.Errorf("physical DNS returned no IPv4 address (rcode %d)", answer.Rcode)
+			lastErr = fmt.Errorf("physical DNS returned no %s record (rcode %d)", dns.TypeToString[record], answer.Rcode)
 		}
 		unanswered = silent
 		if len(unanswered) == 0 {
@@ -179,7 +225,7 @@ func askPhysicalDNS(ctx context.Context, wait time.Duration, target physicalDNST
 	return answer, err
 }
 
-func physicalIPv4Answers(name string, records []dns.RR) []net.IP {
+func physicalAnswers(name string, records []dns.RR) []net.IP {
 	names := map[string]bool{dns.CanonicalName(name): true}
 	for changed := true; changed; {
 		changed = false
@@ -194,8 +240,14 @@ func physicalIPv4Answers(name string, records []dns.RR) []net.IP {
 	}
 	var ips []net.IP
 	for _, record := range records {
-		if ip, ok := record.(*dns.A); ok && names[dns.CanonicalName(ip.Hdr.Name)] {
-			ips = append(ips, ip.A)
+		if !names[dns.CanonicalName(record.Header().Name)] {
+			continue
+		}
+		switch address := record.(type) {
+		case *dns.A:
+			ips = append(ips, address.A)
+		case *dns.AAAA:
+			ips = append(ips, address.AAAA)
 		}
 	}
 	return ips

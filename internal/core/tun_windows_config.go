@@ -3,7 +3,6 @@
 package core
 
 import (
-	"context"
 	"fmt"
 	"log"
 	"net"
@@ -26,9 +25,8 @@ var (
 )
 
 var (
-	lastPlan        tunPlan
-	lastPhyLUID     winipcfg.LUID
-	lastServerIPv4s []netip.Addr
+	lastPlan    tunPlan
+	lastPhyLUID winipcfg.LUID
 )
 
 func addressFamily(prefix netip.Prefix) winipcfg.AddressFamily {
@@ -139,18 +137,6 @@ func defaultGateway() (gw netip.Addr, ifIdx uint32, err error) {
 	return
 }
 
-// providerLookupIPv4 resolves host via the system resolver -- it runs BEFORE TUN
-// routes exist, so it must not depend on them.
-func providerLookupIPv4(ctx context.Context, host string) (string, error) {
-	rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	ips, err := net.DefaultResolver.LookupIP(rctx, "ip4", host)
-	if err != nil || len(ips) == 0 {
-		return "", fmt.Errorf("providerLookupIPv4: resolve %s failed: %w", host, err)
-	}
-	return ips[0].String(), nil
-}
-
 func setDNS(tunIfIndex uint32, dnsAddr string) {
 	luidTun, err := winipcfg.LUIDFromIndex(tunIfIndex)
 	if err != nil {
@@ -192,7 +178,7 @@ func addRouteIgnoringExisting(luid winipcfg.LUID, destination netip.Prefix, next
 	}
 }
 
-func configureTunV3(ifaceName string, serverHostsOrIPv4 []string, dnsAddr string, plan tunPlan) error {
+func configureTunV3(ifaceName string, dnsAddr string, plan tunPlan) error {
 	var (
 		luidTun  winipcfg.LUID
 		ok       bool
@@ -237,53 +223,6 @@ func configureTunV3(ifaceName string, serverHostsOrIPv4 []string, dnsAddr string
 				}
 				lastPhyLUID = phyLuid
 			}
-		}
-	}
-
-	// Pre-resolve each server to IPv4 and pin a /32 via the physical NIC so
-	// proxy-server traffic bypasses the TUN.
-	lastServerIPv4s = nil
-	var (
-		gw              netip.Addr
-		gwIfIdx         uint32
-		gatewayResolved bool
-	)
-	for _, serverHostOrIPv4 := range serverHostsOrIPv4 {
-		if serverHostOrIPv4 == "" {
-			continue
-		}
-		var serverIPv4Addr netip.Addr
-		if ip, e := netip.ParseAddr(serverHostOrIPv4); e == nil && ip.Is4() {
-			serverIPv4Addr = ip
-		} else {
-			rctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			ipStr, rerr := providerLookupIPv4(rctx, serverHostOrIPv4)
-			cancel()
-			if rerr == nil && ipStr != "" {
-				serverIPv4Addr = netip.MustParseAddr(ipStr)
-				log.Printf("%s server pre-resolve (system): %s -> %s", logPrefix, serverHostOrIPv4, ipStr)
-			} else {
-				logfmt.Errorf("%s server pre-resolve FAILED for %q: %v", logPrefix, serverHostOrIPv4, rerr)
-			}
-		}
-		if !serverIPv4Addr.IsValid() {
-			continue
-		}
-
-		if !gatewayResolved {
-			g, idx, gwErr := defaultGateway()
-			if gwErr != nil {
-				return fmt.Errorf("%s: failed to get default gateway: %v", logPrefix, gwErr)
-			}
-			gw, gwIfIdx, gatewayResolved = g, idx, true
-		}
-
-		host := netip.PrefixFrom(serverIPv4Addr, 32)
-		// Remove any stale on-link route first (safe no-op).
-		_ = luidTun.DeleteRoute(host, netip.IPv4Unspecified())
-		if phyLuid2, luidErr := winipcfg.LUIDFromIndex(gwIfIdx); luidErr == nil {
-			addRouteIgnoringExisting(phyLuid2, host, gw, "server")
-			lastServerIPv4s = append(lastServerIPv4s, serverIPv4Addr)
 		}
 	}
 
@@ -352,17 +291,6 @@ func cleanupTun(ifaceName string) {
 	_ = luidTun.FlushIPAddresses(familyIPv4)
 	_ = luidTun.FlushIPAddresses(familyIPv6)
 	_ = luidTun.SetDNS(familyIPv4, nil, nil)
-
-	if len(lastServerIPv4s) > 0 {
-		if gw, ifIdx, err := defaultGateway(); err == nil {
-			if phyLuid, e := winipcfg.LUIDFromIndex(ifIdx); e == nil {
-				for _, ip := range lastServerIPv4s {
-					_ = phyLuid.DeleteRoute(netip.PrefixFrom(ip, 32), gw)
-				}
-			}
-		}
-		lastServerIPv4s = nil
-	}
 
 	if len(lastPlan.BypassRoutes) > 0 && lastPhyLUID != 0 {
 		if gw, _, err := defaultGateway(); err == nil {

@@ -34,8 +34,8 @@ func TestPhysicalLookupResolvesFirstHopsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(asked, []string{"one.example"}) || !slices.Contains(res.DialIPv4s, "192.0.2.11") {
-		t.Fatalf("queries %v, pinned IPv4s %v", asked, res.DialIPv4s)
+	if !slices.Equal(asked, []string{"one.example"}) || dialedAddress(t, res, OutboundTag) != "192.0.2.10" {
+		t.Fatalf("queries %v, the pool's server is dialed at %s", asked, dialedAddress(t, res, OutboundTag))
 	}
 
 	unreachable := errors.New("resolver unreachable")
@@ -53,12 +53,14 @@ func TestPreResolvingKeepsTheNamesTheResolverDoesNotKnow(t *testing.T) {
 		}
 		return nil, errors.New("no IPv4 address")
 	}
-	res, err := BuildConfigPreResolvedBy([]string{linkOne, linkTwo}, BalancerOptions{}, routing.Profile{}, "none", lookup)
+	links := []string{vlessTLSLink("one.example"), vlessTLSLink("two.example")}
+	res, err := BuildConfigPreResolvedBy(links, BalancerOptions{}, routing.Profile{}, "none", lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(res.PoolLinks, []string{linkOne, linkTwo}) || !slices.Equal(res.DialIPv4s, []string{"one.example", "192.0.2.12"}) {
-		t.Fatalf("pool = %v, route pins = %v, want both links and only the second pinned by address", res.PoolLinks, res.DialIPv4s)
+	dialed := []string{dialedAddress(t, res, "proxy-0"), dialedAddress(t, res, "proxy-1")}
+	if !slices.Equal(res.PoolLinks, links) || !slices.Equal(dialed, []string{"one.example", "192.0.2.12"}) {
+		t.Fatalf("pool = %v, dialed at %v, want both links and only the second by address", res.PoolLinks, dialed)
 	}
 }
 
@@ -75,9 +77,8 @@ func TestPhysicalLookupSkipsUnresolvedPoolEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(res.PoolLinks, []string{linkTwo, poolLink}) ||
-		!slices.Equal(res.Servers, []string{"two.example", "192.0.2.10"}) ||
-		!slices.Equal(res.DialIPv4s, []string{"192.0.2.12", "192.0.2.10"}) {
-		t.Fatalf("pool = %v, servers = %v, route pins = %v", res.PoolLinks, res.Servers, res.DialIPv4s)
+		!slices.Equal(res.Servers, []string{"two.example", "192.0.2.10"}) {
+		t.Fatalf("pool = %v, servers = %v", res.PoolLinks, res.Servers)
 	}
 	if fallback := res.Config.RouterConfig.Balancers[0].FallbackTag; fallback != res.OutboundTags[0] {
 		t.Errorf("fallback = %q, want the first surviving tag %q", fallback, res.OutboundTags[0])
@@ -106,6 +107,22 @@ func namedProfile(routes ...routing.Route) routing.Profile {
 			Chains:  []routing.TargetChain{{ID: "c1", Hops: []string{"s1", "s2", "s3"}}},
 		},
 	}
+}
+
+func vlessTLSLink(host string) string {
+	return "vless://" + testVMessUUID + "@" + host + ":443?security=tls"
+}
+
+// dialedAddress is the server address xray is given for the outbound.
+func dialedAddress(t *testing.T, res *BuildResult, tag string) string {
+	t.Helper()
+	var settings struct {
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal(*outboundByTag(t, res.Config, tag).Settings, &settings); err != nil {
+		t.Fatal(err)
+	}
+	return settings.Address
 }
 
 func outboundByTag(t *testing.T, cfg *xrayConf.Config, tag string) xrayConf.OutboundDetourConfig {
@@ -259,12 +276,6 @@ func TestNamedTargets_LaterHopsAreNotResolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(res.DialIPv4s, "192.0.2.11") {
-		t.Errorf("DialIPv4s %v must pin the entry hop", res.DialIPv4s)
-	}
-	if slices.Contains(res.DialIPv4s, "192.0.2.12") {
-		t.Errorf("DialIPv4s %v must not pin a later hop", res.DialIPv4s)
-	}
 	hop := outboundByTag(t, res.Config, "rc-c1-1")
 	raw, _ := json.Marshal(hop)
 	if !strings.Contains(string(raw), "two.example") || strings.Contains(string(raw), "192.0.2.12") {
@@ -272,22 +283,6 @@ func TestNamedTargets_LaterHopsAreNotResolved(t *testing.T) {
 	}
 	if got := hop.StreamSetting.SocketSettings.DomainStrategy; got != "" {
 		t.Errorf("a later hop carries no domainStrategy, got %q", got)
-	}
-}
-
-func TestNamedTargets_DirectlyDialledServersArePinned(t *testing.T) {
-	resolveAs(t, map[string]string{"one.example": "192.0.2.11", "two.example": "192.0.2.12"})
-	res, err := BuildConfig([]string{poolLink}, BalancerOptions{}, namedProfile(
-		routing.Route{To: "s1", Match: []string{"full:a.example"}},
-		routing.Route{To: "g1", Match: []string{"full:b.example"}},
-	), "none")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ip := range []string{"192.0.2.10", "192.0.2.11", "192.0.2.12"} {
-		if !slices.Contains(res.DialIPv4s, ip) {
-			t.Errorf("DialIPv4s %v lack %s", res.DialIPv4s, ip)
-		}
 	}
 }
 

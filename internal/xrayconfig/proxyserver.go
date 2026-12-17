@@ -11,13 +11,13 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 )
 
-func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
+func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
 	l, err := proxylink.Parse(link)
 	if err != nil {
 		if errors.Is(err, proxylink.ErrSkipTLSVerification) {
-			return nil, "", "", linkverdict.New(linkverdict.Unsafe, "skipping certificate verification is not supported; pin the certificate with pcs")
+			return nil, "", linkverdict.New(linkverdict.Unsafe, "skipping certificate verification is not supported; pin the certificate with pcs")
 		}
-		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed proxy link", err)
+		return nil, "", linkverdict.Wrap(linkverdict.Malformed, "malformed proxy link", err)
 	}
 	address := &xrayConf.Address{Address: xrayNet.ParseAddress(l.Host)}
 	var protocol string
@@ -25,7 +25,7 @@ func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	switch l.Protocol {
 	case proxylink.Socks:
 		if len(l.Username) > 255 || len(l.Password) > 255 {
-			return nil, "", "", linkverdict.New(linkverdict.Invalid, "credentials for SOCKS5 cannot exceed 255 bytes per field")
+			return nil, "", linkverdict.New(linkverdict.Invalid, "credentials for SOCKS5 cannot exceed 255 bytes per field")
 		}
 		protocol = "socks"
 		settings = &xrayConf.SocksClientConfig{Address: address, Port: uint16(l.Port), Username: l.Username, Password: l.Password}
@@ -40,7 +40,7 @@ func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	if l.TLS {
 		pin, err := certificatePin(l.Pin)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", err
 		}
 		// Without an sni xray verifies the server's own name.
 		stream.Security = "tls"
@@ -52,9 +52,9 @@ func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		Settings:      &settingsRaw,
 		StreamSetting: stream,
 	}
-	addrForDial, err := resolve(l.Host)
-	if err != nil {
-		return nil, "", "", err
+	// The name stays for each dial. The lookup tells whether a pool keeps the link.
+	if _, err := resolve(l.Host); err != nil {
+		return nil, "", err
 	}
-	return ob, l.Host, addrForDial, nil
+	return ob, l.Host, nil
 }

@@ -3,10 +3,8 @@ package core
 import (
 	"context"
 	"errors"
-	"log"
 	"net"
 	"net/netip"
-	"time"
 
 	"go4.org/netipx"
 
@@ -52,23 +50,16 @@ func untilResolverSilent(lookup func(context.Context, string) ([]net.IP, error))
 	}
 }
 
-func parkedRoutes(sink, lanDirect bool, servers []netip.Addr) []netip.Prefix {
+// parkedRoutes are the routes of the sink adapter, or of a tunnel. They name no
+// server: the engines bind their own sockets to the physical interface, which
+// picks it before the routes do.
+func parkedRoutes(sink, lanDirect bool) []netip.Prefix {
 	var public netipx.IPSetBuilder
 	for _, half := range parkedRouteHalves {
 		public.AddPrefix(half)
 	}
 	for _, prefix := range parkedLAN {
 		public.RemovePrefix(prefix)
-	}
-	bypass := func(set *netipx.IPSetBuilder) {
-		for _, server := range servers {
-			if server.Unmap().Is4() {
-				set.RemovePrefix(netip.PrefixFrom(server.Unmap(), 32))
-			}
-		}
-	}
-	if !sink {
-		bypass(&public)
 	}
 	set, _ := public.IPSet()
 	var routes []netip.Prefix
@@ -97,43 +88,6 @@ func parkedRoutes(sink, lanDirect bool, servers []netip.Addr) []netip.Prefix {
 			private.RemovePrefix(netip.MustParsePrefix(cidr))
 		}
 	}
-	bypass(&private)
 	set, _ = private.IPSet()
 	return append(routes, set.Prefixes()...)
-}
-
-func serverAddresses(hosts []string, lookup func(ctx context.Context, host string) ([]net.IP, error)) []netip.Addr {
-	var out []netip.Addr
-	seen := map[netip.Addr]bool{}
-	queried := map[string]bool{}
-	for _, host := range hosts {
-		if host == "" || queried[host] {
-			continue
-		}
-		queried[host] = true
-		var found []netip.Addr
-		if ip, err := netip.ParseAddr(host); err == nil {
-			found = append(found, ip.Unmap())
-		} else {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			ips, err := lookup(ctx, host)
-			cancel()
-			if err != nil || len(ips) == 0 {
-				log.Printf("[tun] server address did not resolve: %v", err)
-				continue
-			}
-			for _, ip := range ips {
-				if addr, ok := netip.AddrFromSlice(ip); ok {
-					found = append(found, addr.Unmap())
-				}
-			}
-		}
-		for _, addr := range found {
-			if addr.Is4() && !seen[addr] {
-				seen[addr] = true
-				out = append(out, addr)
-			}
-		}
-	}
-	return out
 }

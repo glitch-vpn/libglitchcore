@@ -79,7 +79,6 @@ func (o BalancerOptions) normalized() (BalancerOptions, error) {
 type BuildResult struct {
 	Config          *xrayConf.Config
 	OutboundTags    []string // proxy-traffic-carrying tags, summed for stats
-	DialIPv4s       []string // pre-resolved server IPv4s (route exclusion on Windows)
 	Servers         []string // server hostnames, in link order
 	PoolLinks       []string // links that produced OutboundTags, in the same order
 	RouteTarget     string   // tag the tun2socks rule routes to
@@ -139,16 +138,11 @@ func BuildConfigWithServerIPv4Lookup(links []string, opts BalancerOptions, routi
 // outlives the address it was built with would otherwise reach whatever name a
 // tunnel's fake-ip pool hands that address to next.
 func BuildConfigResolvingAtDial(link string) (*BuildResult, error) {
-	res, err := buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", keepHost)
-	if err != nil {
-		return nil, err
-	}
-	res.DialIPv4s = nil // the server's name is not an address to route around
-	return res, nil
+	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", keepHost)
 }
 
 // BuildConfigWithManagedServerDials leaves server identities intact and omits
-// preResolveIPv4 and Windows host route pins.
+// preResolveIPv4.
 func BuildConfigWithManagedServerDials(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string) (*BuildResult, error) {
 	return buildConfigMode(links, opts, routing, logLevel, keepHost, true)
 }
@@ -182,11 +176,11 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 	}
 
 	if len(clean) == 1 {
-		ob, server, dialIP, err := outboundFromLink(clean[0], OutboundTag, resolve)
+		ob, server, err := outboundFromLink(clean[0], OutboundTag, resolve)
 		if err != nil {
 			return nil, err
 		}
-		res.recordServerDial(ob, clean[0], server, dialIP, routing.DirectInterface, "")
+		res.recordServerDial(ob, clean[0], server, "")
 		cfg.OutboundConfigs = []xrayConf.OutboundDetourConfig{*ob}
 		res.OutboundTags = []string{OutboundTag}
 		res.Servers = []string{server}
@@ -211,7 +205,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 	var lookupErr error
 	for i, link := range clean {
 		tag := fmt.Sprintf("%s%d", proxyTagPrefix, i)
-		ob, server, dialIP, berr := outboundFromLink(link, tag, resolve)
+		ob, server, berr := outboundFromLink(link, tag, resolve)
 		if berr != nil {
 			if errors.Is(berr, errPhysicalLookup) {
 				if lookupErr == nil {
@@ -221,7 +215,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 			}
 			return nil, fmt.Errorf("link %d: %w", i, berr)
 		}
-		res.recordServerDial(ob, link, server, dialIP, routing.DirectInterface, "")
+		res.recordServerDial(ob, link, server, "")
 		cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
 		res.OutboundTags = append(res.OutboundTags, tag)
 		res.Servers = append(res.Servers, server)
@@ -259,8 +253,8 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 	return res, nil
 }
 
-// outboundFromLink also returns the server host and its pre-resolved IPv4 dial address.
-func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
+// outboundFromLink also returns the server host.
+func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
 	// Dispatch by scheme alone so these parsers handle broken separators and base64 that url.Parse would misread.
 	if prefix, _, ok := strings.Cut(strings.TrimSpace(link), ":"); ok {
 		switch {
@@ -281,7 +275,7 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 		}
 	}
 
-	var build func(*url.URL, string, dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error)
+	var build func(*url.URL, string, dialResolver) (*xrayConf.OutboundDetourConfig, string, error)
 	switch scheme {
 	case "vless":
 		build = outboundFromVLESS
@@ -295,18 +289,18 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 		}
 		fallthrough
 	default:
-		return nil, "", "", linkverdict.New(linkverdict.Protocol, "link protocol is not supported by xray")
+		return nil, "", linkverdict.New(linkverdict.Protocol, "link protocol is not supported by xray")
 	}
 	if err != nil {
-		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed share link", logfmt.WithoutURL(err))
+		return nil, "", linkverdict.Wrap(linkverdict.Malformed, "malformed share link", logfmt.WithoutURL(err))
 	}
 	if build == nil {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "share link has no scheme")
+		return nil, "", linkverdict.New(linkverdict.Malformed, "share link has no scheme")
 	}
 	return build(u, tag, resolve)
 }
 
-func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
+func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
 	// vless://<uuid>@host:port?type=ws&security=tls&path=/xxx&host=example.com&sni=example.com&alpn=h2,http/1.1&fp=chrome
 	userID := ""
 	if u.User != nil {
@@ -319,32 +313,32 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 		port = uint16(p)
 	}
 	if userID == "" || host == "" || port == 0 {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing user ID, server host or port for VLESS")
+		return nil, "", linkverdict.New(linkverdict.Malformed, "missing user ID, server host or port for VLESS")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
 	stream, gap, err := buildStreamSettings(host, q)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("vless: %w", err)
+		return nil, "", fmt.Errorf("vless: %w", err)
 	}
 	encryption, err := vlessencryption.Normalize(q.Get("encryption"))
 	if err != nil {
-		return nil, "", "", linkverdict.Wrap(linkverdict.Invalid, "invalid VLESS encryption", err)
+		return nil, "", linkverdict.Wrap(linkverdict.Invalid, "invalid VLESS encryption", err)
 	}
 	addrForDial, err := resolve(host)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 	if err := requireVLESSSecurity(addrForDial, stream.Security != "" || encryption != vlessencryption.None); err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 	if gap != nil {
-		return nil, "", "", fmt.Errorf("vless: %w", gap)
+		return nil, "", fmt.Errorf("vless: %w", gap)
 	}
 	flow := strings.TrimSpace(q.Get("flow"))
 	if (flow == "xtls-rprx-vision" || flow == "xtls-rprx-vision-udp443") && encryption == vlessencryption.None &&
 		(*stream.Network != "tcp" || stream.Security == "") {
-		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "without VLESS encryption, VLESS Vision requires TLS or REALITY directly over TCP")
+		return nil, "", linkverdict.New(linkverdict.Unsupported, "without VLESS encryption, VLESS Vision requires TLS or REALITY directly over TCP")
 	}
 	vlessSettings := &xrayConf.VLessOutboundConfig{
 		Address:    &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
@@ -362,7 +356,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 		Settings:      &settingsRaw,
 		StreamSetting: stream,
 	}
-	return ob, host, addrForDial, nil
+	return ob, host, nil
 }
 
 // buildStreamSettings maps the transport (type=) and security (security=) query
@@ -536,7 +530,7 @@ func resolveServerIPv4(ctx context.Context, host string, lookup func(context.Con
 }
 
 // outboundFromTrojan parses trojan://password@host:port?security=tls&sni=...
-func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
+func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
 	password := ""
 	if u.User != nil {
 		password = u.User.Username()
@@ -547,7 +541,7 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		port = uint16(p)
 	}
 	if password == "" || host == "" || port == 0 {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing password, server host or port for Trojan")
+		return nil, "", linkverdict.New(linkverdict.Malformed, "missing password, server host or port for Trojan")
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
@@ -559,14 +553,14 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 	q.Set("security", s)
 	stream, gap, err := buildStreamSettings(host, q)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("trojan: %w", err)
+		return nil, "", fmt.Errorf("trojan: %w", err)
 	}
 	if gap != nil {
-		return nil, "", "", fmt.Errorf("trojan: %w", gap)
+		return nil, "", fmt.Errorf("trojan: %w", gap)
 	}
 	addrForDial, err := resolve(host)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 
 	trojanSettings := &xrayConf.TrojanClientConfig{
@@ -583,10 +577,10 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		Settings:      &settingsRaw,
 		StreamSetting: stream,
 	}
-	return ob, host, addrForDial, nil
+	return ob, host, nil
 }
 
-func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
+func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
 	// Takes ss://method:password@host:port, SIP002's
 	// ss://BASE64(method:password)@host:port and ss://BASE64(method:password@host:port).
 	method := ""
@@ -611,23 +605,23 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 		raw = strings.SplitN(raw, "?", 2)[0]
 		decoded, derr := tryDecodeBase64(raw)
 		if derr != nil {
-			return nil, "", "", derr
+			return nil, "", derr
 		}
 		at := strings.LastIndex(decoded, "@")
 		if at <= 0 {
-			return nil, "", "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks payload")
+			return nil, "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks payload")
 		}
 		creds := decoded[:at]
 		addr := decoded[at+1:]
 		col := strings.Index(creds, ":")
 		if col <= 0 {
-			return nil, "", "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks credentials")
+			return nil, "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks credentials")
 		}
 		method = creds[:col]
 		password = creds[col+1:]
 		h, pstr, serr := net.SplitHostPort(addr)
 		if serr != nil {
-			return nil, "", "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks server address")
+			return nil, "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks server address")
 		}
 		host = h
 		if p, err := strconv.Atoi(pstr); err == nil && p > 0 && p <= 65535 {
@@ -636,10 +630,10 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 	}
 
 	if method == "" || password == "" || host == "" || port == 0 {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing cipher, password, server host or port for Shadowsocks")
+		return nil, "", linkverdict.New(linkverdict.Malformed, "missing cipher, password, server host or port for Shadowsocks")
 	}
 	if err := checkSSCipher(method); err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 
 	ssSettings := &xrayConf.ShadowsocksClientConfig{
@@ -662,11 +656,11 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 			},
 		},
 	}
-	addrForDial, err := resolve(host)
-	if err != nil {
-		return nil, "", "", err
+	// The name stays for each dial. The lookup tells whether a pool keeps the link.
+	if _, err := resolve(host); err != nil {
+		return nil, "", err
 	}
-	return ob, host, addrForDial, nil
+	return ob, host, nil
 }
 
 func tryDecodeBase64(s string) (string, error) {

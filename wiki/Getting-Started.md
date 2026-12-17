@@ -237,8 +237,8 @@ filters without a sink, so WSL has no network while the switch is on.
 
 Event 601 can report an adapter error with `on:true` because the frame
 filters are active. Repair may stop the service to release its dynamic frame
-permit. Xray resolves first-hop names through the physical interface's DNS
-servers while the switch is on. Trial IDs fit in a JSON safe integer.
+permit. Xray resolves its servers' names through the physical interface's DNS
+servers while the switch is on or a tunnel is up. Trial IDs fit in a JSON safe integer.
 
 **Replacing a session**
 

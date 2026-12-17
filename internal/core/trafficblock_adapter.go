@@ -73,7 +73,7 @@ func (a *trafficBlockAdapter) reconcile(on bool, now time.Time) error {
 		return a.problem
 	}
 	if a.sink == nil {
-		sink, err := a.os.openSink(parkedRoutes(true, false, nil))
+		sink, err := a.os.openSink(parkedRoutes(true, false))
 		if err == nil {
 			a.sink = sink
 			if !sink.Intact() {

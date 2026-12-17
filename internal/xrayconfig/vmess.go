@@ -23,13 +23,13 @@ var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305"}
 // (alterId above 0), the HTTP/2 and QUIC transports and allowInsecure; such
 // links fail here, with the reason, rather than in xray's builder or as
 // something else.
-func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, string, error) {
+func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
 	l, err := vmesslink.Parse(link)
 	if err != nil {
-		return nil, "", "", linkverdict.Wrap(linkverdict.Malformed, "malformed VMess link", err)
+		return nil, "", linkverdict.Wrap(linkverdict.Malformed, "malformed VMess link", err)
 	}
 	if l.ID == "" || l.Host == "" {
-		return nil, "", "", linkverdict.New(linkverdict.Malformed, "missing user ID or server host for VMess")
+		return nil, "", linkverdict.New(linkverdict.Malformed, "missing user ID or server host for VMess")
 	}
 	var gap error
 	if l.AlterID > 0 {
@@ -37,15 +37,15 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	}
 	cipher := strings.ToLower(l.Cipher)
 	if !slices.Contains(vmessCiphers, cipher) {
-		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
+		return nil, "", linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
 	}
 	q := l.Params
 	if strings.ToLower(strings.TrimSpace(q.Get("security"))) == "reality" {
-		return nil, "", "", linkverdict.New(linkverdict.Unsupported, "cannot use REALITY with VMess")
+		return nil, "", linkverdict.New(linkverdict.Unsupported, "cannot use REALITY with VMess")
 	}
 	stream, streamGap, err := buildStreamSettings(l.Host, q)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("vmess: %w", err)
+		return nil, "", fmt.Errorf("vmess: %w", err)
 	}
 	if gap == nil {
 		gap = streamGap
@@ -53,7 +53,7 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 
 	addrForDial, err := resolve(l.Host)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 	settings, _ := json.Marshal(&xrayConf.VMessOutboundConfig{
 		Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
@@ -74,13 +74,13 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		switch ech := strings.TrimSpace(q.Get("ech")); strings.ToLower(ech) {
 		case "", "0", "false":
 		case "1", "true":
-			return nil, "", "", linkverdict.New(linkverdict.Invalid, "missing config list or DNS server for VMess ECH")
+			return nil, "", linkverdict.New(linkverdict.Invalid, "missing config list or DNS server for VMess ECH")
 		default:
 			tls.ECHConfigList = ech
 		}
 	}
 	if gap != nil {
-		return nil, "", "", gap
+		return nil, "", gap
 	}
-	return ob, l.Host, addrForDial, nil
+	return ob, l.Host, nil
 }

@@ -69,7 +69,6 @@ func mihomoBridgeInbound(dns *dnsconfig.Config, prof routing.Profile) (mihomocon
 	return in, b
 }
 
-// serverIPv4s empty: Windows binds by interface, Android excludes our package.
 func (x *CoreController) mihomoStartBridge(b *bridgeSetup, prof routing.Profile, dns dnsconfig.Config, tunFd int, mark int64) error {
 	dnsServer := dns.FirstPlainServer()
 	if dnsServer == "" {

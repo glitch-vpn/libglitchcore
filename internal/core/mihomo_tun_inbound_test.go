@@ -116,6 +116,9 @@ func TestMihomoTunInbound_BuildsANativeTunThatKeepsServersOff(t *testing.T) {
 	if !tun.Enable || tun.Device != desktopAdapterName {
 		t.Errorf("tun enabled %v on %q, want the desktop adapter", tun.Enable, tun.Device)
 	}
+	if len(tun.Inet4Address) != 1 || tun.Inet4Address[0].Addr() != desktopTunnelAddress {
+		t.Errorf("addresses %v, want %s, by which a standing tunnel is known", tun.Inet4Address, desktopTunnelAddress)
+	}
 	if !tun.AutoRoute || !tun.AutoDetectInterface {
 		t.Errorf("auto-route %v, auto-detect-interface %v: the servers would loop into the TUN", tun.AutoRoute, tun.AutoDetectInterface)
 	}

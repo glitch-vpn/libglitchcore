@@ -305,7 +305,7 @@ func TestXrayTun_CarriesTCPAndUDPAcrossTheStack(t *testing.T) {
 // several segments crosses a TUN narrower than the default.
 func TestXrayTun_CarriesTCPAtTheConfiguredMTU(t *testing.T) {
 	t.Setenv("GLITCH_TUN2SOCKS_MTU", "1280")
-	options, err := xrayTunOptions("android", xrayTunParams{tunFd: 7}, nil)
+	options, err := xrayTunOptions("android", xrayTunParams{tunFd: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -691,9 +691,8 @@ func TestResolversOf(t *testing.T) {
 }
 
 func TestXrayTunOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T) {
-	servers := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.4")}
 	p := xrayTunParams{dnsServer: "9.9.9.9", routing: routing.Profile{LocalNetworks: true}, tunFd: -1}
-	options, err := xrayTunOptions("windows", p, servers)
+	options, err := xrayTunOptions("windows", p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +731,6 @@ func TestXrayTunOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T)
 	}
 	for addr, want := range map[string]bool{
 		"8.8.8.8": true, "203.0.113.9": true, "11.0.0.1": true,
-		"192.0.2.1": false, "198.51.100.4": false, // the proxy servers
 		"10.1.2.3": false, "172.16.9.9": false, "192.168.1.20": false, // local networks
 	} {
 		if routed(addr) != want {
@@ -742,12 +740,12 @@ func TestXrayTunOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T)
 }
 
 func TestXrayTunOptions_WindowsKeepsLocalNetworksOnTheTUNUnlessTheProfileSaysOtherwise(t *testing.T) {
-	options, err := xrayTunOptions("windows", xrayTunParams{routing: routing.Profile{DisableIPv6: true}}, nil)
+	options, err := xrayTunOptions("windows", xrayTunParams{routing: routing.Profile{DisableIPv6: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(options.Inet4RouteExcludeAddress) != 0 {
-		t.Errorf("excluded %v with local networks off and no servers", options.Inet4RouteExcludeAddress)
+		t.Errorf("excluded %v with local networks off", options.Inet4RouteExcludeAddress)
 	}
 	if len(options.Inet6Address) != 0 {
 		t.Errorf("IPv6 off: addresses %v; strict route blocks IPv6 only while the TUN has none", options.Inet6Address)
@@ -758,7 +756,7 @@ func TestXrayTunOptions_WindowsKeepsLocalNetworksOnTheTUNUnlessTheProfileSaysOth
 }
 
 func TestXrayTunOptions_AFdIsTheWholeSetupWhereThePlatformRoutes(t *testing.T) {
-	options, err := xrayTunOptions("android", xrayTunParams{tunFd: 42, routing: routing.Profile{LocalNetworks: true}, dnsServer: "9.9.9.9"}, []netip.Addr{netip.MustParseAddr("192.0.2.1")})
+	options, err := xrayTunOptions("android", xrayTunParams{tunFd: 42, routing: routing.Profile{LocalNetworks: true}, dnsServer: "9.9.9.9"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -768,28 +766,8 @@ func TestXrayTunOptions_AFdIsTheWholeSetupWhereThePlatformRoutes(t *testing.T) {
 	if options.AutoRoute || options.StrictRoute || len(options.Inet4RouteExcludeAddress) != 0 || len(options.DNSServers) != 0 {
 		t.Errorf("options %+v: sing-tun must not route, exclude or set DNS where VpnService does", options)
 	}
-	if _, err := xrayTunOptions("android", xrayTunParams{tunFd: -1}, nil); err == nil {
+	if _, err := xrayTunOptions("android", xrayTunParams{tunFd: -1}); err == nil {
 		t.Error("a start with no fd opened a TUN")
-	}
-}
-
-func TestServerAddresses_ResolvesNamesAndKeepsOnlyIPv4Once(t *testing.T) {
-	lookups := 0
-	lookup := func(_ context.Context, host string) ([]net.IP, error) {
-		lookups++
-		switch host {
-		case "vpn.example":
-			return []net.IP{net.ParseIP("203.0.113.7"), net.ParseIP("2001:db8::7")}, nil
-		}
-		return nil, errors.New("no such host")
-	}
-	got := serverAddresses([]string{"192.0.2.1", "vpn.example", "192.0.2.1", "gone.example", "", "2001:db8::1", "203.0.113.7"}, lookup)
-	want := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("203.0.113.7")}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("servers %v, want %v", got, want)
-	}
-	if lookups != 2 {
-		t.Errorf("%d lookups, want one for each name", lookups)
 	}
 }
 

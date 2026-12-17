@@ -173,7 +173,7 @@ func (x *CoreController) xrayStart(rawconfig string, tun *tunCopy, dnsServer str
 		res, err = xrayconfig.BuildConfigWithManagedServerDials(links, balancer, routing, xrayconfig.InstanceLogLevel)
 	case trafficBlockUsesPhysicalDNS():
 		res, err = xrayconfig.BuildConfigWithServerIPv4Lookup(links, balancer, routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
-	case replaceHoldActive():
+	case replaceHoldActive() || tunnelStands():
 		res, err = xrayconfig.BuildConfigPreResolvedBy(links, balancer, routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
 	default:
 		res, err = xrayconfig.BuildConfig(links, balancer, routing, xrayconfig.InstanceLogLevel)
@@ -208,7 +208,6 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		return fmt.Errorf("[Xray] No outbound built from link")
 	}
 
-	serverDialIPv4s := res.DialIPv4s
 	if res.RouteIsBalancer {
 		log.Printf("[Xray] Load balancing across %d servers via tags %v", len(res.OutboundTags), res.OutboundTags)
 	}
@@ -331,13 +330,12 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	}
 	log.Println("[Xray] Starting the TUN layer")
 	if err := x.startXrayTunLayer(tun, xrayTunParams{
-		instance:    x.xrayCoreInstance,
-		sniffing:    sniffing,
-		routing:     routing,
-		mark:        mark,
-		serverHosts: serverDialIPv4s,
-		dnsServer:   dnsServer,
-		logLevel:    logLevel,
+		instance:  x.xrayCoreInstance,
+		sniffing:  sniffing,
+		routing:   routing,
+		mark:      mark,
+		dnsServer: dnsServer,
+		logLevel:  logLevel,
 	}); err != nil {
 		x.stopXrayTunLayer()
 		x.xrayRollback()
@@ -397,7 +395,7 @@ func waitSocksReady(endpoint string) bool {
 }
 
 func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*xrayCore.Instance, error) {
-	sockets, err := xraydialer.BindSessionSockets(cfg, res)
+	sockets, err := xraydialer.BindSessionSockets(cfg, res, xrayServerRoute)
 	if err != nil {
 		return nil, err
 	}

@@ -332,7 +332,7 @@ func mihomoTunInbound(dns dnsconfig.Config, fd int) *mihomoconfig.TunInbound {
 	tin.ProcessFirst = true
 	tin.StrictRoute = runtime.GOOS == "windows"
 	if tin.StrictRoute {
-		tin.RouteAddress = parkedRoutes(false, false, nil)
+		tin.RouteAddress = parkedRoutes(false, false)
 	}
 	return tin
 }
@@ -343,7 +343,7 @@ func buildMihomoRawConfig(links []string, inbound mihomoconfig.Inbound, opts mih
 		return nil, err
 	}
 	if inbound.Tun != nil && len(inbound.Tun.RouteAddress) > 0 {
-		raw.Tun.RouteAddress = parkedRoutes(false, prof.LocalNetworks, nil)
+		raw.Tun.RouteAddress = parkedRoutes(false, prof.LocalNetworks)
 	}
 	return raw, nil
 }

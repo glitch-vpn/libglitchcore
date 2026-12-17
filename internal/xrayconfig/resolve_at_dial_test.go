@@ -34,9 +34,6 @@ func TestBuildConfigResolvingAtDialKeepsTheServersName(t *testing.T) {
 	if text := outboundAddressText(t, atDial); !strings.Contains(text, "server.example") || strings.Contains(text, "198.19.0.7") {
 		t.Errorf("BuildConfigResolvingAtDial outbound = %s, want the name left to the dial", text)
 	}
-	if len(atDial.DialIPv4s) != 0 {
-		t.Errorf("DialIPv4s = %v, want none: a name is no address to route around", atDial.DialIPv4s)
-	}
 	if _, err := atDial.Config.Build(); err != nil {
 		t.Errorf("the config does not build: %v", err)
 	}

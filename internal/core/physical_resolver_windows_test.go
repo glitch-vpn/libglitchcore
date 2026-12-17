@@ -16,7 +16,7 @@ import (
 func TestPhysicalDNSUsesOnlySelectedServersAndRetriesTruncatedUDP(t *testing.T) {
 	servers := []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("fe80::1"), netip.MustParseAddr("192.0.2.53")}
 	var seen []string
-	ips, err := queryPhysicalIPv4(context.Background(), "first-hop.example", 19, servers,
+	ips, err := queryPhysical(context.Background(), "first-hop.example", dns.TypeA, 19, servers,
 		func(_ context.Context, transport, target string, query *dns.Msg) (*dns.Msg, error) {
 			seen = append(seen, transport+" "+target)
 			if len(query.Question) != 1 || query.Question[0].Name != "first-hop.example." || query.Question[0].Qtype != dns.TypeA {
@@ -41,7 +41,7 @@ func TestPhysicalDNSUsesOnlySelectedServersAndRetriesTruncatedUDP(t *testing.T) 
 	if err != nil || len(ips) != 1 || ips[0].String() != "203.0.113.2" || !slices.Equal(seen, want) {
 		t.Fatalf("lookup = %v, %v, requests %v", ips, err, seen)
 	}
-	if _, err := queryPhysicalIPv4(context.Background(), "first-hop.example", 19, nil,
+	if _, err := queryPhysical(context.Background(), "first-hop.example", dns.TypeA, 19, nil,
 		func(context.Context, string, string, *dns.Msg) (*dns.Msg, error) {
 			t.Fatal("lookup attempted with no physical DNS servers")
 			return nil, nil
@@ -82,7 +82,7 @@ func TestPhysicalDNSAsksAgainWhenAQuestionIsLost(t *testing.T) {
 				asked := map[string]int{}
 				var seen []string
 				started := time.Now()
-				ips, err := queryPhysicalIPv4(ctx, "first-hop.example", 19, test.servers,
+				ips, err := queryPhysical(ctx, "first-hop.example", dns.TypeA, 19, test.servers,
 					func(ctx context.Context, _, target string, query *dns.Msg) (*dns.Msg, error) {
 						seen = append(seen, target)
 						server := netip.MustParseAddrPort(target).Addr().String()
@@ -119,7 +119,7 @@ func TestPhysicalDNSHearsASlowServer(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 		asked := 0
-		ips, err := queryPhysicalIPv4(ctx, "first-hop.example", 19, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
+		ips, err := queryPhysical(ctx, "first-hop.example", dns.TypeA, 19, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
 			func(ctx context.Context, _, _ string, query *dns.Msg) (*dns.Msg, error) {
 				asked++
 				select {
@@ -150,7 +150,7 @@ func TestPhysicalDNSSaysWhenNoServerAnswered(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// No deadline of the caller's: the lookup has one of its own.
-				_, err := queryPhysicalIPv4(t.Context(), "first-hop.example", 19, []netip.Addr{first, second},
+				_, err := queryPhysical(t.Context(), "first-hop.example", dns.TypeA, 19, []netip.Addr{first, second},
 					func(ctx context.Context, _, target string, query *dns.Msg) (*dns.Msg, error) {
 						if target == test.refuses {
 							response := new(dns.Msg).SetReply(query)
@@ -173,7 +173,7 @@ func TestPhysicalDNSDoesNotAskARefusingSocketInATightLoop(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 		asked := 0
-		_, err := queryPhysicalIPv4(ctx, "first-hop.example", 19, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
+		_, err := queryPhysical(ctx, "first-hop.example", dns.TypeA, 19, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
 			func(context.Context, string, string, *dns.Msg) (*dns.Msg, error) {
 				asked++
 				return nil, errors.New("port unreachable")

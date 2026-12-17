@@ -30,7 +30,6 @@ type tun2socksParams struct {
 	forceProxy  t2sproxy.Proxy // always tunnels: where process->proxy flows go (may be nil)
 	forceDirect t2sproxy.Proxy // meets the blocks, then goes direct: where process->direct flows go (may be nil)
 	tunFd       int            // fd path (non-Windows): a copy this start owns
-	serverIPv4s []string       // proxy server IPs pinned off the TUN (Windows)
 	dnsServer   string
 	logLevel    string
 	routing     routing.Profile
@@ -112,7 +111,7 @@ func (x *CoreController) startTun2socks(p tun2socksParams) error {
 	log.Println("[tun2socks] started")
 
 	if runtime.GOOS == "windows" {
-		if err := configureTunV3(desktopAdapterName, p.serverIPv4s, p.dnsServer, planTun(!p.routing.DisableIPv6, p.routing.LocalNetworks)); err != nil {
+		if err := configureTunV3(desktopAdapterName, p.dnsServer, planTun(!p.routing.DisableIPv6, p.routing.LocalNetworks)); err != nil {
 			return fmt.Errorf("configure tun: %w", err)
 		}
 	}

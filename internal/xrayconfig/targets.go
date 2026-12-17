@@ -78,11 +78,11 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 		if via == "" && res.ServerDials == nil {
 			resolve = firstHopResolver
 		}
-		ob, server, dialIP, err := outboundFromLink(link, tag, resolve)
+		ob, server, err := outboundFromLink(link, tag, resolve)
 		if err != nil {
 			return nil, fmt.Errorf("target %q: %w", id, err)
 		}
-		res.recordServerDial(ob, link, server, dialIP, p.DirectInterface, via)
+		res.recordServerDial(ob, link, server, via)
 		return ob, nil
 	}
 

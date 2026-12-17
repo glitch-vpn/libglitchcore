@@ -16,7 +16,7 @@ import (
 // CheckLink checks the pool and named-hop builds without resolving or starting xray.
 func CheckLink(link, fingerprint string) (bool, error) {
 	link = strings.TrimSpace(link)
-	ob, _, _, err := outboundFromLink(link, OutboundTag, keepHost)
+	ob, _, err := outboundFromLink(link, OutboundTag, keepHost)
 	if err != nil {
 		return false, err
 	}
@@ -28,7 +28,7 @@ func checkLaterHop(link string) bool {
 		return false
 	}
 	// Named hops have their own stream settings and retain the link fingerprint.
-	ob, _, _, err := outboundFromLink(link, chainHopTagPrefix+"check-1", keepHost)
+	ob, _, err := outboundFromLink(link, chainHopTagPrefix+"check-1", keepHost)
 	return err == nil && setDialerProxy(ob, chainHopTagPrefix+"check-0") == nil && checkOutbound(*ob, nil, "") == nil
 }
 

@@ -29,10 +29,7 @@ type tunPlan struct {
 	InterfaceMetric uint32
 }
 
-const (
-	defaultTunCIDR   = "198.18.0.1/32"
-	defaultTunCIDRv6 = "fdfe:dcba:9876::1/128"
-)
+const defaultTunCIDRv6 = "fdfe:dcba:9876::1/128"
 
 var (
 	tunHalvesV4 = []string{"0.0.0.0/1", "128.0.0.0/1"}
@@ -41,7 +38,7 @@ var (
 
 func planTun(ipv6, localNetworks bool) tunPlan {
 	plan := tunPlan{
-		Addresses:       []netip.Prefix{netip.MustParsePrefix(defaultTunCIDR)},
+		Addresses:       []netip.Prefix{netip.PrefixFrom(desktopTunnelAddress, 32)},
 		InterfaceMetric: 1,
 	}
 	if ipv6 {

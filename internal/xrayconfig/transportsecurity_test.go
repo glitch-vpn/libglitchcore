@@ -78,8 +78,8 @@ func TestTransportSecurity_DecidedOnTheAddressXrayGets(t *testing.T) {
 		"lan.example.org": "192.168.1.10",
 		"cdn.example.org": "1.2.3.4",
 	})
-	if res := buildLink(t, "vless://"+testVMessUUID+"@lan.example.org:443"); res.DialIPv4s[0] != "192.168.1.10" {
-		t.Fatalf("dial address = %v", res.DialIPv4s)
+	if res := buildLink(t, "vless://"+testVMessUUID+"@lan.example.org:443"); dialedAddress(t, res, OutboundTag) != "192.168.1.10" {
+		t.Fatalf("dial address = %v", dialedAddress(t, res, OutboundTag))
 	}
 	_, err := BuildConfig([]string{"vless://" + testVMessUUID + "@localhost:443"}, BalancerOptions{}, RoutingProfile{}, "none")
 	if err != nil {

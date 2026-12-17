@@ -208,6 +208,25 @@ the one caller of mihomo's `ApplyConfig` besides the teardown), and mihomo's
 host mapper is wrapped to look in xray's pools too. The four pools share no
 address (`xrayconfig/dns.go`, `mihomoconfig.go`).
 
+### Server sockets (Windows)
+
+The tunnel's routes name no server, so a server's socket left unbound enters
+the tunnel it carries and loops. Every socket xray opens toward a server, of any
+transport, passes `InstanceSockets.dialServer`, which asks the session's
+`ServerRoute` (`xrayServerRoute`) just before it opens it: the interface with
+the machine's default route at that moment, and an address for a name. The
+config holds no interface for a server. A transport that dials by a way of its
+own has to be brought there (`server_route_test.go` lists those that do pass).
+With no default route the dial is refused. A loopback server stays unbound. Mihomo
+binds its own the same way. The direct outbounds keep the interface and the
+source address the session started with.
+
+While a tunnel stands, as with the switch on or a hold, a server's name is asked
+of the physical interface's resolvers, at the start and at a dial by name
+(Shadowsocks, SOCKS5, HTTP and an XHTTP download server keep their names): the
+system's lookup would be answered through the tunnel, with a fake address under
+fake-ip.
+
 ### Traffic block (Windows)
 
 A kept block installs persistent and boot-time ALE and inbound Ethernet frame
@@ -228,7 +247,7 @@ If parking fails, event 601 carries the error and the frame block stays in
 effect. The tun2socks variant has no sink or dynamic frame permit. WSL loses
 network access while the traffic block is on in that variant.
 
-When the block is on, xray resolves first-hop names on the physical default
+When the block is on, xray resolves its servers' names on the physical default
 interface using that interface's DNS servers. It asks the servers that stayed
 silent again, as Windows' own client does, until the lookup's three seconds
 end, retries truncated UDP answers over TCP on the same interface and omits

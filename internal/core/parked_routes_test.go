@@ -16,14 +16,13 @@ import (
 )
 
 func TestParkedRoutesCoverTheWindowsTunnel(t *testing.T) {
-	sink := parkedRoutes(true, false, nil)
+	sink := parkedRoutes(true, false)
 	direct := make([]netip.Prefix, 0, len(routing.LocalNetworkTunBypass))
 	for _, cidr := range routing.LocalNetworkTunBypass {
 		direct = append(direct, netip.MustParsePrefix(cidr))
 	}
-	servers := []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("10.0.0.4")}
 
-	addresses := append([]netip.Addr(nil), servers...)
+	var addresses []netip.Addr
 	for _, list := range [][]netip.Prefix{sink, parkedLAN} {
 		for _, prefix := range list {
 			first := prefix.Addr()
@@ -39,7 +38,7 @@ func TestParkedRoutesCoverTheWindowsTunnel(t *testing.T) {
 		addresses = append(addresses, netip.AddrFrom4(v4), netip.AddrFrom16(v6))
 	}
 
-	if len(sink) > 64 || len(parkedRoutes(false, false, nil)) > 64 {
+	if len(sink) > 64 || len(parkedRoutes(false, false)) > 64 {
 		t.Fatal("the base lists exceed 64 routes")
 	}
 	var sinkSetBuilder netipx.IPSetBuilder
@@ -48,7 +47,7 @@ func TestParkedRoutesCoverTheWindowsTunnel(t *testing.T) {
 	}
 	sinkSet, _ := sinkSetBuilder.IPSet()
 	for _, lanDirect := range []bool{false, true} {
-		routes := parkedRoutes(false, lanDirect, servers)
+		routes := parkedRoutes(false, lanDirect)
 		var actual, want netipx.IPSetBuilder
 		for _, p := range routes {
 			actual.AddPrefix(p)
@@ -61,9 +60,6 @@ func TestParkedRoutesCoverTheWindowsTunnel(t *testing.T) {
 		}
 		want.AddPrefix(netip.MustParsePrefix("0.0.0.0/0"))
 		want.AddPrefix(netip.MustParsePrefix("::/0"))
-		for _, server := range servers {
-			want.Remove(server)
-		}
 		if lanDirect {
 			for _, prefix := range direct {
 				want.RemovePrefix(prefix)
@@ -80,8 +76,7 @@ func TestParkedRoutesCoverTheWindowsTunnel(t *testing.T) {
 			}
 			sinkBits := longestParkedRoute(sink, addr)
 			tunBits := longestParkedRoute(routes, addr)
-			server := addr == servers[0] || addr == servers[1]
-			wantTunnel := !server && !(lanDirect && longestParkedRoute(direct, addr) >= 0)
+			wantTunnel := !(lanDirect && longestParkedRoute(direct, addr) >= 0)
 			if (tunBits >= 0) != wantTunnel || (wantTunnel && tunBits < sinkBits) {
 				t.Fatalf("%s, LAN direct %t: sink /%d tunnel /%d, want tunnel %t", addr, lanDirect, sinkBits, tunBits, wantTunnel)
 			}
