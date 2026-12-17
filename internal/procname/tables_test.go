@@ -85,3 +85,30 @@ func TestMatchPid_NoMatchAndTruncated(t *testing.T) {
 		t.Error("matched in empty table")
 	}
 }
+
+func TestHoldsIPv4Wildcard(t *testing.T) {
+	listen := func(addr [4]byte, port uint16, state uint32) []byte {
+		row := tcp4Row(1, addr, port)
+		binary.LittleEndian.PutUint32(row[0:], state)
+		return row
+	}
+	const established, listening = 5, 2
+	for name, test := range map[string]struct {
+		table  []byte
+		layout tableLayout
+		want   bool
+	}{
+		"listener on 0.0.0.0":             {table(listen([4]byte{}, 7000, listening)), tcp4Layout, true},
+		"listener on the same port":       {table(listen([4]byte{127, 0, 0, 2}, 7000, listening)), tcp4Layout, false},
+		"listener on another port":        {table(listen([4]byte{}, 7001, listening)), tcp4Layout, false},
+		"a connection of the port":        {table(listen([4]byte{192, 0, 2, 1}, 7000, established)), tcp4Layout, false},
+		"wildcard that is not a listener": {table(listen([4]byte{}, 7000, established)), tcp4Layout, false},
+		"UDP socket on 0.0.0.0":           {table(udp4Row(1, [4]byte{}, 7000)), udp4Layout, true},
+		"UDP socket on loopback":          {table(udp4Row(1, [4]byte{127, 0, 0, 1}, 7000)), udp4Layout, false},
+		"empty table":                     {nil, tcp4Layout, false},
+	} {
+		if got := holdsIPv4Wildcard(test.table, test.layout, 7000); got != test.want {
+			t.Errorf("%s: %t, want %t", name, got, test.want)
+		}
+	}
+}

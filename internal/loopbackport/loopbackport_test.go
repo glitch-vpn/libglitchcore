@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -61,6 +63,18 @@ func TestAddressInUse_NamesALostBindWhateverLanguageItsMessageIsIn(t *testing.T)
 	}
 	if AddressInUse(nil) || AddressInUse(errors.New("address already in use")) || AddressInUse(syscall.ECONNREFUSED) {
 		t.Error("AddressInUse is true for what is not a lost bind")
+	}
+}
+
+// An exclusive holder and a range Windows reserves both answer a bind with
+// WSAEACCES, which no other call of the system gives for a port.
+func TestAddressInUse_NamesAWindowsBindRefusedByAccess(t *testing.T) {
+	refused := fmt.Errorf("listen tcp: %w", os.NewSyscallError("bind", windowsAccessDenied))
+	if got := AddressInUse(refused); got != (runtime.GOOS == "windows") {
+		t.Errorf("AddressInUse(%v) = %t on %s", refused, got, runtime.GOOS)
+	}
+	if AddressInUse(fmt.Errorf("listen tcp: %w", os.NewSyscallError("connect", windowsAccessDenied))) {
+		t.Error("AddressInUse is true for a refusal that is not a bind's")
 	}
 }
 

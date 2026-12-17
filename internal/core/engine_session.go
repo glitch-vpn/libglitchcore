@@ -239,6 +239,10 @@ func startFailureText(label string, err error) string {
 	if errors.Is(err, errAdapterHeld) {
 		return fmt.Sprintf("[%s] Adapter held: %v", label, err)
 	}
+	var taken *portInUseError
+	if errors.As(err, &taken) {
+		return fmt.Sprintf("[%s] Port in use: %s", label, taken.address)
+	}
 	return fmt.Sprintf("[%s] Failed to start: %v", label, err)
 }
 

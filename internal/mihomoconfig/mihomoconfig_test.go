@@ -156,6 +156,9 @@ func TestBuildConfig_ProxyAuth(t *testing.T) {
 	if !ok || authed.General.MixedPort != 0 {
 		t.Fatalf("credentials want the %q listener in place of the open mixed port; have %v, mixed %d", ProxyInName, authed.Listeners, authed.General.MixedPort)
 	}
+	if listener.RawAddress() != "127.0.0.1:17890" {
+		t.Fatalf("the proxy listener binds %s, want 127.0.0.1:17890", listener.RawAddress())
+	}
 	opt, ok := listener.Config().(*inbound.MixedOption)
 	if !ok || opt.UDP || len(opt.Users) != 1 || opt.Users[0].Username != "bob" || opt.Users[0].Password != "secret" {
 		t.Fatalf("the proxy listener must carry the credentials and no UDP, got %+v", listener.Config())
@@ -165,8 +168,12 @@ func TestBuildConfig_ProxyAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildConfig(open): %v", err)
 	}
-	if len(open.Users) != 0 || len(open.Listeners) != 0 || open.General.MixedPort != 17890 {
-		t.Fatalf("an open proxy is the plain mixed port: users %d, listeners %v, mixed %d", len(open.Users), open.Listeners, open.General.MixedPort)
+	openListener, ok := open.Listeners[ProxyInName]
+	if len(open.Users) != 0 || !ok || open.General.MixedPort != 0 {
+		t.Fatalf("an open proxy is the %q listener with no users: users %d, listeners %v, mixed %d", ProxyInName, len(open.Users), open.Listeners, open.General.MixedPort)
+	}
+	if opt, ok := openListener.Config().(*inbound.MixedOption); !ok || !opt.UDP || len(opt.Users) != 0 {
+		t.Fatalf("the open proxy listener must carry UDP and no users, got %+v", openListener.Config())
 	}
 }
 

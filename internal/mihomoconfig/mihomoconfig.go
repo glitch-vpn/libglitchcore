@@ -108,7 +108,7 @@ const DirectFlowsSubRule = "direct-flows"
 // forceFlowsSubRule names the sub-rule that holds the force-proxy flows' rules.
 const forceFlowsSubRule = "force-flows"
 
-// ProxyInName names the proxy-mode listener that carries credentials.
+// ProxyInName names the proxy-mode listener.
 const ProxyInName = "proxy"
 
 type Options struct {
@@ -217,20 +217,23 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 	}
 
 	if in.MixedPort > 0 {
+		// The core binds this listener itself (listenProxyInbound), so the
+		// bind's own error reaches the start; handed to mihomo's executor, a
+		// failed bind is only logged.
+		listener := map[string]any{
+			"name":   ProxyInName,
+			"type":   "mixed",
+			"listen": "127.0.0.1",
+			"port":   in.MixedPort,
+			"udp":    true,
+		}
 		if in.ProxyUser != "" && in.ProxyPass != "" {
 			// UDP off: SOCKS5 UDP is not bound to the authenticated
 			// connection, so the credentials could not cover it.
-			raw.Listeners = append(raw.Listeners, map[string]any{
-				"name":   ProxyInName,
-				"type":   "mixed",
-				"listen": "127.0.0.1",
-				"port":   in.MixedPort,
-				"users":  []map[string]any{{"username": in.ProxyUser, "password": in.ProxyPass}},
-				"udp":    false,
-			})
-		} else {
-			raw.MixedPort = in.MixedPort // allow-lan:false forces it onto 127.0.0.1
+			listener["users"] = []map[string]any{{"username": in.ProxyUser, "password": in.ProxyPass}}
+			listener["udp"] = false
 		}
+		raw.Listeners = append(raw.Listeners, listener)
 	}
 	target := Target(links)
 	if in.MixedPort > 0 || in.Bridge {

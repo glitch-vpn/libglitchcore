@@ -426,12 +426,18 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		return fmt.Errorf("[mihomo] config build: %w", err)
 	}
 	exitNames := mihomoconfig.ProxyNames(links)
+	// The proxy-mode listener is bound by the core below, never by the executor
+	// (see detachProxyInbound), so a config applied again leaves it alone.
+	var proxyInbound C.InboundListener
 	parse := func() (*mihomoCfg.Config, error) {
 		// The parser can trim the raw IPv6 settings as interfaces change.
 		settings := *raw
 		cfg, err := mihomoCfg.ParseRawConfig(&settings)
 		if err == nil {
 			countMihomoOffExit(cfg, &mihomoSessionTraffic, exitNames)
+			if detached := detachProxyInbound(cfg); proxyInbound == nil {
+				proxyInbound = detached
+			}
 		}
 		return cfg, err
 	}
@@ -462,7 +468,15 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 	applyStarted := time.Now()
 	apply(cfg, true)
 	tunStarted := listener.GetTunConf().Enable
+	var bindErr error
+	if proxyInbound != nil {
+		bindErr = listenProxyInbound(proxyInbound, o.proxyPort)
+	}
 	mihomoConfigMu.Unlock()
+	if bindErr != nil {
+		mihomoTeardown()
+		return bindErr
+	}
 	logTunStep("mihomo config applied", applyStarted)
 	if bridge == nil && proxyPort <= 0 && !tunStarted {
 		mihomoTeardown()
@@ -593,6 +607,7 @@ func mihomoTeardown() {
 	// packet can arrive: a query between the two would otherwise be answered
 	// by mihomo's system client, plain.
 	shutdownStarted := time.Now()
+	closeProxyInbound()
 	executor.Shutdown()
 	logTunStep("mihomo listeners and TUN shut down", shutdownStarted)
 	closeMihomoProxies()

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 	"github.com/xtls/xray-core/common/geodata"
@@ -43,6 +44,10 @@ func (xrayEngine) Traffic(x *CoreController) (uint64, uint64, bool) {
 	rx, tx := x.getXrayTraffic()
 	return rx, tx, true
 }
+
+// startXrayProxy runs the start that binds xray's proxy listener at address,
+// where a platform can make the bind exclusive.
+var startXrayProxy = func(_ string, start func() error) error { return start() }
 
 func init() {
 	xraydialer.InstallManagedDialer()
@@ -271,8 +276,11 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		stats := x.xrayCoreInstance.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 		x.xrayTraffic.Store(&xrayTrafficSource{stats: stats, tags: res.TrafficTags})
 		x.xraySession.up(mark)
-		if err = x.xrayCoreInstance.Start(); err != nil {
+		if err = startXrayProxy(endpoint, x.xrayCoreInstance.Start); err != nil {
 			x.xrayRollback()
+			if loopbackport.AddressInUse(err) {
+				return &portInUseError{address: endpoint}
+			}
 			return fmt.Errorf("[Xray] Startup failed: %w", err)
 		}
 		if !waitSocksReady(endpoint) {

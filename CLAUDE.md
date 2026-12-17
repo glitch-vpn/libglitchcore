@@ -132,7 +132,21 @@ break it.
 
 Startup errors use `EngineError` with `[<engine>] Failed to start: <error>`.
 When another process holds the desktop adapter, the text is
-`[<engine>] Adapter held: <error>`.
+`[<engine>] Adapter held: <error>`. A proxy-mode start whose port another
+socket holds ends with `[<engine>] Port in use: 127.0.0.1:<port>`, with nothing
+left running: xray reads it from its listener's bind error, and the core binds
+mihomo's proxy listener itself (`listenProxyInbound`), since mihomo's executor
+only logs a failed bind.
+
+On Windows a port held by a socket on the IPv4 wildcard (a dual-stack IPv6 one
+too), one held exclusively and one in a reserved range (WSAEACCES on the bind)
+read `Port in use` as well, and the proxy listener is bound
+`SO_EXCLUSIVEADDRUSE` so that no program takes the port from under it. The
+wildcard holder is read from the system's TCP and UDP tables
+(`procname.HoldsIPv4Wildcard`), where a dual-stack wildcard is listed beside
+an IPv4 one and an IPv6-only one is not; a socket on another loopback address,
+on `[::1]`, or another program's outgoing connection that has the port as its
+local port is no conflict.
 
 `EngineStart` and `EngineIsRunning` return 0, 1 or 2
 (`glitchCoreResult*`). 2 is `glitchCoreResultServiceUnavailable`, on Windows

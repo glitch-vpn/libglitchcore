@@ -390,7 +390,7 @@ func TestXrayManagedFailedProxyStartReleasesMarker(t *testing.T) {
 	}{
 		{"inbound", link, "proxy inbound:", 65536},
 		{"build", link + "?type=xhttp&mode=invalid", "Config build failed:", port},
-		{"start", link, "Startup failed:", port},
+		{"start", link, "port in use:", port},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			links := []string{tc.link}

@@ -547,3 +547,10 @@ func connectingAnnouncedAfterTheStartIsCountedScenario(t *testing.T, s *engineSe
 		t.Fatalf("lifecycle %v: Disconnected over B's session", life.snapshot())
 	}
 }
+
+func TestStartFailureText_PortInUse(t *testing.T) {
+	err := fmt.Errorf("wrapped: %w", &portInUseError{address: "127.0.0.1:10808"})
+	if got, want := startFailureText("Xray", err), "[Xray] Port in use: 127.0.0.1:10808"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
