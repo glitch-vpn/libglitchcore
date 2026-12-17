@@ -4,6 +4,7 @@ package instance
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	_ "unsafe" // go:linkname
 
@@ -16,11 +17,23 @@ import (
 )
 
 var (
-	mu              sync.Mutex
-	session         *xrayCore.Instance
-	systemClient    dns.Client
-	systemOutbounds outbound.Manager
+	mu sync.Mutex
+	// sessions are the sessions' instances, the newest last: two live at once
+	// while one takes the place of another. The system dialer is the newest
+	// one's, and the one before has it back when that one ends.
+	sessions []dialerSource
+	// system is what the system dialer works through now. The last session's
+	// stays in it, and a probe's when no session has been.
+	system dialerSource
 )
+
+// dialerSource is an instance with the two features the system dialer takes
+// from it.
+type dialerSource struct {
+	inst      *xrayCore.Instance
+	client    dns.Client
+	outbounds outbound.Manager
+}
 
 // xray builds the matchers for its private ranges the first time something
 // asks, from whatever registries are set then. Built here they never read a
@@ -38,16 +51,18 @@ func NewSession(ctx context.Context, cfg *xrayCore.Config) (*xrayCore.Instance, 
 		restoreSystemDialer()
 		return nil, err
 	}
-	session = inst
-	rememberSystemDialer(inst)
+	system = dialerSourceOf(inst)
+	sessions = append(sessions, system)
 	return inst, nil
 }
 
 func EndSession(inst *xrayCore.Instance) {
 	mu.Lock()
 	defer mu.Unlock()
-	if session == inst {
-		session = nil
+	sessions = slices.DeleteFunc(sessions, func(s dialerSource) bool { return s.inst == inst })
+	if system.inst == inst && len(sessions) > 0 {
+		system = sessions[len(sessions)-1]
+		restoreSystemDialer()
 	}
 }
 
@@ -55,10 +70,10 @@ func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	inst, err := construct(func() (*xrayCore.Instance, error) { return xrayCore.New(cfg) })
-	if session != nil || err != nil {
+	if len(sessions) > 0 || err != nil {
 		restoreSystemDialer()
 	} else {
-		rememberSystemDialer(inst)
+		system = dialerSourceOf(inst)
 	}
 	return inst, err
 }
@@ -89,8 +104,8 @@ func ForgetGeoLists() {
 	defer mu.Unlock()
 	geodata.IPReg = newIPRegistry()
 	geodata.DomainReg = newDomainRegistry()
-	if session == nil {
-		systemClient, systemOutbounds = nil, nil
+	if len(sessions) == 0 {
+		system = dialerSource{}
 		restoreSystemDialer()
 	}
 }
@@ -103,11 +118,13 @@ func BuildIPMatcher(rules []*geodata.IPRule) (geodata.IPMatcher, error) {
 	return geodata.IPReg.BuildIPMatcher(rules)
 }
 
-func rememberSystemDialer(inst *xrayCore.Instance) {
-	systemClient, _ = inst.GetFeature(dns.ClientType()).(dns.Client)
-	systemOutbounds, _ = inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+func dialerSourceOf(inst *xrayCore.Instance) dialerSource {
+	source := dialerSource{inst: inst}
+	source.client, _ = inst.GetFeature(dns.ClientType()).(dns.Client)
+	source.outbounds, _ = inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	return source
 }
 
 func restoreSystemDialer() {
-	internet.InitSystemDialer(systemClient, systemOutbounds)
+	internet.InitSystemDialer(system.client, system.outbounds)
 }
