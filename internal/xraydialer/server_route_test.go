@@ -24,20 +24,20 @@ import (
 
 type openedSocket struct{ network, server, boundTo string }
 
-// recordServerSockets takes the place of the system dialer: it notes what each
+// recordSockets takes the place of the system dialer: it notes what each
 // socket would be opened with and opens none.
-func recordServerSockets(t *testing.T) (opened func() []openedSocket) {
+func recordSockets(t *testing.T) (opened func() []openedSocket) {
 	t.Helper()
 	var mu sync.Mutex
 	var sockets []openedSocket
-	system := openServerSocket
-	openServerSocket = func(_ *internet.DefaultSystemDialer, _ context.Context, _ xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	system := openSocket
+	openSocket = func(_ *internet.DefaultSystemDialer, _ context.Context, _ xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		sockets = append(sockets, openedSocket{dst.Network.SystemString(), dst.NetAddr(), opts.GetInterface()})
 		return nil, errors.New("recorded, not opened")
 	}
-	t.Cleanup(func() { openServerSocket = system })
+	t.Cleanup(func() { openSocket = system })
 	return func() []openedSocket {
 		mu.Lock()
 		defer mu.Unlock()
@@ -47,14 +47,14 @@ func recordServerSockets(t *testing.T) (opened func() []openedSocket) {
 	}
 }
 
-func startRoutedSession(t *testing.T, res *xrayconfig.BuildResult, route ServerRoute) *xrayCore.Instance {
+func startRoutedSession(t *testing.T, res *xrayconfig.BuildResult, servers, direct SocketRoute) *xrayCore.Instance {
 	t.Helper()
 	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	instance.StripLogApp(built)
-	sockets, err := BindSessionSockets(built, res, route)
+	sockets, err := BindSessionSockets(built, res, servers, direct)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestEveryServerSocketIsBoundToTheInterfaceThatIsDefaultNow(t *testing.T) {
 		{what: "a chain", link: "ss://chacha20-ietf-poly1305:pw@203.0.113.99:443", profile: chain, want: []openedSocket{server("tcp")}},
 	} {
 		t.Run(test.what, func(t *testing.T) {
-			opened := recordServerSockets(t)
+			opened := recordSockets(t)
 			var mu sync.Mutex
 			physical := "Wi-Fi"
 			route := func(_ context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
@@ -150,7 +150,7 @@ func TestEveryServerSocketIsBoundToTheInterfaceThatIsDefaultNow(t *testing.T) {
 			if test.change != nil {
 				test.change(&res.Config.OutboundConfigs[0])
 			}
-			inst := startRoutedSession(t, res, route)
+			inst := startRoutedSession(t, res, route, nil)
 			for _, name := range []string{"Wi-Fi", "Ethernet"} {
 				mu.Lock()
 				physical = name
@@ -201,21 +201,93 @@ func requireSockets(t *testing.T, inst *xrayCore.Instance, network string, opene
 // A route that finds no way out refuses the dial: opened all the same, the
 // socket would enter the tunnel.
 func TestAServerSocketWithNoWayOutIsNotOpened(t *testing.T) {
-	opened := recordServerSockets(t)
+	opened := recordSockets(t)
 	noWayOut := errors.New("no default interface")
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, func(_ context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
+	sockets := newInstanceSockets()
+	t.Cleanup(sockets.Close)
+	stream := &internet.StreamConfig{}
+	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets, route: func(_ context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
 		return server, "", noWayOut
-	})
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&managedSystemDialer{}).Dial(t.Context(), nil, xrayNet.TCPDestination(xrayNet.ParseAddress("203.0.113.7"), 443), stream.SocketSettings)
+	if !errors.Is(err, noWayOut) || len(opened()) != 0 {
+		t.Fatalf("dial = %v, opened %v, want the route's refusal and no socket", err, opened())
+	}
+}
+
+// A direct flow leaves by the interface that leads out when its socket opens,
+// at its name's IPv4 address where the session asks for that.
+func TestEveryDirectSocketTakesTheWayOutAsItOpens(t *testing.T) {
+	profile := routing.Profile{
+		Mode:            routing.ModeProxyAll,
+		DirectIPv4First: true,
+		Tiers: []routing.Tier{
+			{Direct: []string{"full:flow.test", "198.51.100.0/24"}},
+			{Block: []string{"192.0.2.0/24"}},
+		},
+	}
+	res, err := xrayconfig.BuildConfig([]string{"socks://203.0.113.7:443"}, xrayconfig.BalancerOptions{}, profile, xrayconfig.InstanceLogLevel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(sockets.Close)
-	stream := &internet.StreamConfig{}
-	if err := sockets.markStream(stream); err != nil {
+	res.Config.DNSConfig = &xrayConf.DNSConfig{Hosts: &xrayConf.HostsWrapper{}}
+	if err := json.Unmarshal([]byte(`{"flow.test":["2001:db8::9","198.51.100.9"]}`), res.Config.DNSConfig.Hosts); err != nil {
 		t.Fatal(err)
 	}
-	_, err = (&managedSystemDialer{}).Dial(t.Context(), nil, xrayNet.TCPDestination(xrayNet.ParseAddress("203.0.113.7"), 443), stream.SocketSettings)
-	if !errors.Is(err, noWayOut) || len(opened()) != 0 {
-		t.Fatalf("dial = %v, opened %v, want the route's refusal and no socket", err, opened())
+	opened := recordSockets(t)
+	var mu sync.Mutex
+	wayOut := ""
+	direct := func(_ context.Context, destination xrayNet.Destination) (xrayNet.Destination, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return destination, wayOut, nil
+	}
+	inst := startRoutedSession(t, res, nil, direct)
+	for _, name := range []string{"Wi-Fi", "Ethernet"} {
+		mu.Lock()
+		wayOut = name
+		mu.Unlock()
+		opened()
+		for _, network := range []string{"tcp", "udp"} {
+			requireSockets(t, inst, network, opened, []openedSocket{{network, "198.51.100.9:443", name}})
+			time.Sleep(20 * time.Millisecond)
+			opened()
+		}
+	}
+}
+
+// A direct connection reaches no server, so neither a reset of the server
+// connections nor the end of the session's sockets closes it; a dial after that
+// end is refused.
+func TestADirectSocketOutlivesTheSessionsServerSockets(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	destination, err := xrayNet.ParseDestination("tcp:" + listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sockets := newInstanceSockets()
+	stream := &internet.StreamConfig{}
+	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets, direct: true}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := (&managedSystemDialer{}).Dial(t.Context(), nil, destination, stream.SocketSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	for what, end := range map[string]func(){"a reset": sockets.Reset, "the end": sockets.Close} {
+		end()
+		if err := conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+			t.Fatalf("%s closed the direct connection: %v", what, err)
+		}
+	}
+	if _, err := (&managedSystemDialer{}).Dial(t.Context(), nil, destination, stream.SocketSettings); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("a dial after the end = %v, want net.ErrClosed", err)
 	}
 }

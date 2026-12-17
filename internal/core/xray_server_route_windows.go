@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -15,9 +16,9 @@ import (
 )
 
 // xrayServerRoute takes a server's socket round the tunnel, whose routes name
-// no server: bound to the interface that is the machine's default now, and to
-// an address the tunnel's own resolver had no part in. With no such interface
-// the dial is refused, since unbound it would enter the tunnel it carries.
+// no server: bound to the interface that leads to it now, and to an address the
+// tunnel's own resolver had no part in. With no such interface the dial is
+// refused, since unbound it would enter the tunnel it carries.
 func xrayServerRoute(ctx context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
 	if server.Address.Family().IsDomain() {
 		host := server.Address.Domain()
@@ -34,8 +35,18 @@ func xrayServerRoute(ctx context.Context, server xrayNet.Destination) (xrayNet.D
 	} else if server.Address.IP().IsLoopback() {
 		return server, "", nil
 	}
-	physical, err := physicalDefault()
-	return server, physical.name, err
+	return xrayDirectRoute(ctx, server)
+}
+
+// xrayDirectRoute takes a direct flow's socket round the tunnel. A name left by
+// the outbound, which resolves the ones it can, leaves by the default interface.
+func xrayDirectRoute(_ context.Context, destination xrayNet.Destination) (xrayNet.Destination, string, error) {
+	var address netip.Addr
+	if destination.Address.Family().IsIP() {
+		address, _ = netip.AddrFromSlice(destination.Address.IP())
+	}
+	name, err := interfaceOutside(address)
+	return destination, name, err
 }
 
 // serverNameLife is how long a looked-up address serves the dials to its name:

@@ -235,32 +235,9 @@ func configureTunV3(ifaceName string, dnsAddr string, plan tunPlan) error {
 	return nil
 }
 
-// physicalInterfaceIP is the IPv4 of the default gateway's interface, used to
-// bind Xray's "freedom" outbound so direct traffic bypasses the TUN.
-func physicalInterfaceIP() string {
-	_, ifIdx, err := defaultGateway()
-	if err != nil {
-		return ""
-	}
-	iface, err := net.InterfaceByIndex(int(ifIdx))
-	if err != nil {
-		return ""
-	}
-	addrs, err := iface.Addrs()
-	if err != nil {
-		return ""
-	}
-	for _, a := range addrs {
-		if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.To4() != nil {
-			return ipnet.IP.String()
-		}
-	}
-	return ""
-}
-
-// physicalInterfaceName is the default gateway's interface name - set as xray's
-// sockopt.interface (IP_UNICAST_IF), so direct traffic egresses the NIC instead
-// of looping into the TUN (a source-IP bind via SendThrough is not enough).
+// physicalInterfaceName is the default gateway's interface name, which the
+// bridge binds mihomo's outbounds to so they leave the NIC instead of looping
+// into the TUN.
 func physicalInterfaceName() string {
 	_, ifIdx, err := defaultGateway()
 	if err != nil {

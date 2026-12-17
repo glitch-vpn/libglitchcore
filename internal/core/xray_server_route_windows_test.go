@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -46,9 +47,6 @@ func TestXrayServerRoute_LeavesByTheDefaultInterface(t *testing.T) {
 	if err != nil {
 		t.Skipf("no default route on this machine: %v", err)
 	}
-	if direct, _ := xrayDirectEgress(); direct != physical.name {
-		t.Errorf("servers leave by %q, direct flows by %q", physical.name, direct)
-	}
 	if _, err := net.InterfaceByName(physical.name); err != nil {
 		t.Errorf("xray cannot bind to %q: %v", physical.name, err)
 	}
@@ -64,6 +62,41 @@ func TestXrayServerRoute_LeavesByTheDefaultInterface(t *testing.T) {
 		if err != nil || name != server.interfaceName || dialed != dst {
 			t.Errorf("%s: dialed %s by %q, %v, want itself by %q", server.address, dialed, name, err, server.interfaceName)
 		}
+		// A direct flow takes the same way out, save that it never reaches
+		// the machine's own loopback.
+		if dialed, name, err := xrayDirectRoute(t.Context(), dst); err != nil || name != physical.name || dialed != dst {
+			t.Errorf("direct to %s: dialed %s by %q, %v, want itself by %q", server.address, dialed, name, err, physical.name)
+		}
+	}
+}
+
+// An address on a network of the machine's own leaves by that network's
+// adapter, a virtual machine's or a second card's, and not by the default one.
+func TestInterfaceOutside_IsTheOneOnTheAddressesNetwork(t *testing.T) {
+	adapters, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, adapter := range adapters {
+		if adapter.Flags&net.FlagUp == 0 || adapter.Flags&net.FlagLoopback != 0 || adapter.Name == desktopAdapterName {
+			continue
+		}
+		addresses, _ := adapter.Addrs()
+		for _, address := range addresses {
+			prefix, ok := address.(*net.IPNet)
+			if !ok || prefix.IP.To4() == nil {
+				continue
+			}
+			own, _ := netip.AddrFromSlice(prefix.IP)
+			if name, err := interfaceOutside(own); err != nil || name != adapter.Name {
+				t.Errorf("%s leaves by %q, %v, want %q", own, name, err, adapter.Name)
+			}
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Skip("no adapter with an IPv4 address is up")
 	}
 }
 
@@ -155,9 +188,9 @@ func TestXrayStart_BesideATunnelAsksThePhysicalResolvers(t *testing.T) {
 	}
 }
 
-func BenchmarkPhysicalDefault(b *testing.B) {
+func BenchmarkInterfaceOutside(b *testing.B) {
 	for b.Loop() {
-		if _, err := physicalDefault(); err != nil {
+		if _, err := interfaceOutside(netip.MustParseAddr("203.0.113.7")); err != nil {
 			b.Skip(err)
 		}
 	}
