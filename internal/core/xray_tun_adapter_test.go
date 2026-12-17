@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,64 @@ func (d blockingTun) Close() error {
 	return nil
 }
 
+// startTestTunLayer puts the layer over the device newTunDevice gives in front
+// of an instance.
+func startTestTunLayer(t *testing.T, x *CoreController, options tun.Options) {
+	t.Helper()
+	inst := startTunInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, nil)
+	handler, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, routing: routing.Profile{}, mark: x.sessionGen.Load()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, release, err := openXrayTun(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := startXrayTunStack(device, options, handler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.device, session.releaseAdapter = device, release
+	x.xrayTun = session
+}
+
+// Disconnected says that the TUN is still open while the Close a stop gave up
+// on has not returned, whichever engine reports it.
+func TestReportDisconnected_SaysThatTheTunIsStillOpen(t *testing.T) {
+	prevNew, prevStopWait := newTunDevice, tunLayerStopWait
+	t.Cleanup(func() { newTunDevice, tunLayerStopWait = prevNew, prevStopWait })
+	tunLayerStopWait = 50 * time.Millisecond
+	closeReturns := make(chan struct{})
+	newTunDevice = func(tun.Options) (tun.Tun, error) {
+		return blockingTun{channelTun: channelTun{ep: channel.New(8, 1500, "")}, closeReturns: closeReturns}, nil
+	}
+	var reports []string
+	setStatusSink(func(code int32, text string) {
+		if code == EngineDisconnected {
+			reports = append(reports, text)
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+
+	x := &CoreController{}
+	startTestTunLayer(t, x, tunTestOptions(1500))
+	x.stopXrayTunLayer()
+	x.reportDisconnected("Xray", 1)
+	x.reportDisconnected("mihomo", 1)
+	close(closeReturns)
+	select {
+	case <-x.tunClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the layer did not close")
+	}
+	x.reportDisconnected("Xray", 1)
+
+	want := []string{"[Xray] Disconnected: TUN still open", "[mihomo] Disconnected: TUN still open", "[Xray] Disconnected"}
+	if !slices.Equal(reports, want) {
+		t.Fatalf("reports = %q, want %q", reports, want)
+	}
+}
+
 // A stop gives up on a Close that hangs and reports the layer stopped. The
 // next start, whichever engine it is, must still not create the one adapter
 // until that Close has returned.
@@ -46,22 +105,8 @@ func TestXrayTunLayer_NextAdapterWaitsForALateClose(t *testing.T) {
 	}
 
 	x := &CoreController{}
-	inst := startTunInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, nil)
-	handler, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, routing: routing.Profile{}, mark: x.sessionGen.Load()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	options := tunTestOptions(1500)
-	device, release, err := openXrayTun(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := startXrayTunStack(device, options, handler)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session.device, session.releaseAdapter = device, release
-	x.xrayTun = session
+	startTestTunLayer(t, x, options)
 
 	stopped := make(chan struct{})
 	go func() {
@@ -116,22 +161,7 @@ func TestXrayTunLayer_LogsTheDurationOfEachStep(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prevWriter); log.SetFlags(prevFlags) })
 
 	x := &CoreController{}
-	inst := startTunInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, nil)
-	handler, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, routing: routing.Profile{}, mark: x.sessionGen.Load()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	options := tunTestOptions(1500)
-	device, release, err := openXrayTun(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := startXrayTunStack(device, options, handler)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session.device, session.releaseAdapter = device, release
-	x.xrayTun = session
+	startTestTunLayer(t, x, tunTestOptions(1500))
 	x.stopXrayTunLayer()
 
 	out := logged.String()

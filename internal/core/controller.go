@@ -98,11 +98,14 @@ type CoreController struct {
 	// Releases desktopAdapterGate for the adapter mihomo's native TUN or the
 	// tun2socks bridge holds; guarded by coreMutex.
 	desktopAdapterRelease func()
-	statsMu               sync.Mutex
-	statsTicker           *time.Ticker
-	statsQuit             chan struct{}
-	statsDone             chan struct{}
-	connectedAtUnixMs     atomic.Int64
+	// Closed once the TUN layer stopped last has closed its device; nil before
+	// any was. Guarded by coreMutex.
+	tunClosed         chan struct{}
+	statsMu           sync.Mutex
+	statsTicker       *time.Ticker
+	statsQuit         chan struct{}
+	statsDone         chan struct{}
+	connectedAtUnixMs atomic.Int64
 	// atomic.Int32 holding a liveness.State.
 	linkState   atomic.Int32
 	linkProbeMs atomic.Int64

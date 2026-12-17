@@ -184,6 +184,7 @@ func (x *CoreController) stopXrayTunLayer() {
 	}
 	x.xrayTun = nil
 	done := make(chan struct{})
+	x.tunClosed = done
 	go func() {
 		session.close()
 		close(done)

@@ -250,7 +250,9 @@ setting. The order of calls:
 1. `SetTrafficBlock({"holdSeconds":30,"localNetworks":…})`. 0 says that the
    traffic is held; on any other answer nothing of it is, the running session is
    untouched, and the caller goes on.
-2. One `EngineStop` of the old session, and its 504.
+2. One `EngineStop` of the old session, and its 504. On Android a 504 that ends
+   with `: TUN still open` says that the old engine can still read the TUN it was
+   given: give the next one another.
 3. `EngineStart` of the new one.
 
 The hold ends by itself when that start is up, fails or is refused, at a second
