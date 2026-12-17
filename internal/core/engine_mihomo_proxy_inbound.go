@@ -19,9 +19,12 @@ import (
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 )
 
-// mihomoProxyInbound is the proxy-mode listener of the running session, held
-// under mihomoConfigMu.
-var mihomoProxyInbound C.InboundListener
+// mihomoProxyInbound is the proxy-mode listener of the running session, and
+// mihomoProxyClients its clients' connections, both held under mihomoConfigMu.
+var (
+	mihomoProxyInbound C.InboundListener
+	mihomoProxyClients *proxyClients
+)
 
 // mihomoProxyListenControl is a platform's hook on the proxy listener's sockets.
 var mihomoProxyListenControl func(network, address string, c syscall.RawConn) error
@@ -41,20 +44,23 @@ func detachProxyInbound(cfg *mihomoCfg.Config) C.InboundListener {
 }
 
 // listenProxyInbound binds listener on 127.0.0.1:port and keeps it for the
-// session. A port another socket holds is a portInUseError, and nothing stays
-// bound. The caller holds mihomoConfigMu.
+// session, with every connection it accepts. A port another socket holds is a
+// portInUseError, and nothing stays bound. The caller holds mihomoConfigMu.
 func listenProxyInbound(listener C.InboundListener, port int) error {
+	options, ok := listener.Config().(*mihomoInbound.MixedOption)
+	if !ok {
+		return fmt.Errorf("[mihomo] unexpected proxy listener config %T", listener.Config())
+	}
+	var sockets C.InboundListenConfig = mihomoAdapterInbound.NewListenConfig()
 	if mihomoProxyListenControl != nil {
-		options, ok := listener.Config().(*mihomoInbound.MixedOption)
-		if !ok {
-			return fmt.Errorf("[mihomo] unexpected proxy listener config %T", listener.Config())
-		}
 		lc := &net.ListenConfig{Control: mihomoProxyListenControl}
 		keepalive.SetNetListenConfig(lc)
 		mptcp.SetNetListenConfig(lc, mihomoAdapterInbound.MPTCP())
-		options.ListenConfigForAPI = lc
+		sockets = lc
 	}
-	if err := listener.Listen(mihomoTunnel.Tunnel); err != nil {
+	clients := newProxyClients()
+	options.ListenConfigForAPI = &proxyListenConfig{inner: sockets, clients: clients}
+	if err := listener.Listen(proxyTunnel{Tunnel: mihomoTunnel.Tunnel, clients: clients}); err != nil {
 		_ = listener.Close()
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 		if loopbackport.AddressInUse(err) {
@@ -62,15 +68,17 @@ func listenProxyInbound(listener C.InboundListener, port int) error {
 		}
 		return fmt.Errorf("[mihomo] proxy listener on %s: %w", address, err)
 	}
-	mihomoProxyInbound = listener
+	mihomoProxyInbound, mihomoProxyClients = listener, clients
 	return nil
 }
 
-// closeProxyInbound releases the session's proxy-mode listener. The caller
-// holds mihomoConfigMu.
+// closeProxyInbound releases the session's proxy-mode listener and ends its
+// clients' connections, so that none is served once the session is over. The
+// caller holds mihomoConfigMu.
 func closeProxyInbound() {
 	if mihomoProxyInbound != nil {
 		_ = mihomoProxyInbound.Close()
-		mihomoProxyInbound = nil
+		mihomoProxyClients.closeAll()
+		mihomoProxyInbound, mihomoProxyClients = nil, nil
 	}
 }

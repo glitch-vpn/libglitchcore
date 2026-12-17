@@ -146,6 +146,12 @@ only logs a failed bind. The proxy login that `Scrub` removes (as given,
 percent-encoded, and as `login:password` in base64) stays removed for the life
 of the process; the engine's start adds the login of the session that runs.
 
+The core owns mihomo's proxy listener and the connections it accepts
+(`proxyClients`): the session's end, however it comes, closes them before the
+port is given back, so a connection a client kept over the stop is not served
+by what is left of the engine. xray closes its own, a SOCKS5 association's
+control connection a moment later or not at all.
+
 On Windows a port held by a socket on the IPv4 wildcard (a dual-stack IPv6 one
 too), one held exclusively and one in a reserved range (WSAEACCES on the bind)
 read `Port in use` as well, and the proxy listener is bound
