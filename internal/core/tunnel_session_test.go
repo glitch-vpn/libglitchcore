@@ -28,13 +28,21 @@ import (
 // adapter, to a server that names what it was asked for.
 func startTunnelSession(t *testing.T, engine string) (x *CoreController, links []string, apps *stack.Stack, asked chan string) {
 	t.Helper()
+	return startTunnelOver(t, engine, engineOpts{
+		dns:      dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"127.0.0.1:1"}},
+		probeURL: "http://127.0.0.1:1/",
+	})
+}
+
+// startTunnelOver is startTunnelSession on the session's own options.
+func startTunnelOver(t *testing.T, engine string, options engineOpts) (x *CoreController, links []string, apps *stack.Stack, asked chan string) {
+	t.Helper()
 	coreSide, appSide := pipe.New("", "", tunTestMTU)
 	replaceTunDevice(t, func(tun.Options) (tun.Tun, error) { return &pipeTun{ep: coreSide}, nil })
 	port, asked := namingSocks(t)
 	links = []string{"socks5://" + netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)).String()}
-	options := engineOpts{
-		dns:      dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"127.0.0.1:1"}},
-		probeURL: "http://127.0.0.1:1/",
+	if options.probeURL == "" {
+		options.probeURL = "http://127.0.0.1:1/"
 	}
 	var err error
 	switch engine {
@@ -115,6 +123,26 @@ func TestTunnel_CarriesTheFlowsOfEitherEngine(t *testing.T) {
 		t.Run(engine, func(t *testing.T) {
 			_, _, apps, asked := startTunnelSession(t, engine)
 			requireTunnelCarries(t, apps, asked, "site.example")
+		})
+	}
+}
+
+// A session that brings no resolvers of its own still answers a query sent to
+// the address the adapter is given for its DNS. mihomo takes whatever address
+// the query names; xray does once it has resolvers to answer with.
+func TestTunnel_AnswersItsOwnResolverWithNoResolvers(t *testing.T) {
+	const name = "pinned.example"
+	want := netip.MustParseAddr("192.0.2.55")
+	for _, engine := range []string{"xray", "mihomo"} {
+		t.Run(engine, func(t *testing.T) {
+			_, _, apps, _ := startTunnelOver(t, engine, engineOpts{
+				dns:      dnsconfig.Config{Hosts: map[string][]string{name: {want.String()}}},
+				probeURL: "http://127.0.0.1:1/",
+			})
+			got := askFakeIP(t, dialTunUDP(t, apps, netip.AddrPortFrom(tunnelPrefix4.Addr().Next(), 53)), name)
+			if got != want {
+				t.Fatalf("%s is at %s, want %s", name, got, want)
+			}
 		})
 	}
 }
