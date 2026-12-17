@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -163,6 +164,28 @@ func EngineTraffic() (rx, tx uint64, running bool) {
 		return 0, 0, false
 	}
 	return x.readEngineTraffic()
+}
+
+// EngineTrafficLine is the notification's read: "rx,tx,link" while an engine
+// runs, "" otherwise. link is up or down as the stats event's linkUp says, and
+// empty while nothing conclusive was observed.
+func EngineTrafficLine() string {
+	x := globalController.Load()
+	if x == nil {
+		return ""
+	}
+	rx, tx, running := x.readEngineTraffic()
+	if !running {
+		return ""
+	}
+	link := ""
+	if up, _, known := x.livenessSnapshot(); known {
+		link = "down"
+		if up {
+			link = "up"
+		}
+	}
+	return fmt.Sprintf("%d,%d,%s", rx, tx, link)
 }
 
 func EngineResetConnections() {

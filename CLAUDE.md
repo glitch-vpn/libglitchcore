@@ -284,6 +284,10 @@ interval (120 an hour by default), and an exit flow beside direct or blocked tra
 first. A flow that sends continuously and is answered only every few seconds is asked about as the
 silence window comes round, at most every 5 s.
 
+The Android notification reads the same state in the JNI call `glitchEngineTraffic`, which answers
+`rx,tx,link` while an engine runs and an empty string otherwise. `link` is `up` or `down` as `linkUp`
+says, and empty while nothing conclusive was observed (`EngineTrafficLine`).
+
 Reading down resets the server connections at once and then after waits of
 10 s, 30 s and 60 s, followed by the idle interval. The schedule is cleared
 once the link has stayed up for 60 s; a fall back to down before then
