@@ -1,5 +1,7 @@
 package core
 
+import "testing"
+
 // idleRun is an engine that carries nothing.
 type idleRun struct{}
 
@@ -28,6 +30,26 @@ func (x *CoreController) closeCurrent() {
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
 	x.closeCurrentLocked()
+}
+
+func TestTunPacketSize_TakesUpTo16000(t *testing.T) {
+	t.Setenv("GLITCH_TUN2SOCKS_MTU", "")
+	if mtu, _ := currentTun2SocksConfig(); mtu != defaultTunMTU {
+		t.Fatalf("the default MTU is %d", mtu)
+	}
+	applyTun2SocksConfig(9000, 0)
+	if mtu, _ := currentTun2SocksConfig(); mtu != 9000 {
+		t.Fatalf("MTU is %d, want 9000", mtu)
+	}
+	applyTun2SocksConfig(16000, 0)
+	if mtu, _ := currentTun2SocksConfig(); mtu != 16000 {
+		t.Fatalf("MTU is %d, want 16000", mtu)
+	}
+	applyTun2SocksConfig(16001, 0)
+	applyTun2SocksConfig(1199, 0)
+	if mtu, _ := currentTun2SocksConfig(); mtu != 16000 {
+		t.Fatalf("a size outside 1200 to 16000 changed the MTU to %d", mtu)
+	}
 }
 
 // startOnly is a start with no request around it, as its goroutine runs it.

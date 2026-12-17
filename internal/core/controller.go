@@ -29,6 +29,8 @@ var inFFICall atomic.Int64
 
 const (
 	defaultTunMTU           = 1420
+	minTunMTU               = 1200
+	maxTunMTU               = 16000
 	defaultTunUDPTimeoutSec = 30
 )
 
@@ -204,7 +206,7 @@ func applyStatusVerbosity(level int) {
 }
 
 func applyTun2SocksConfig(mtu int, udpTimeoutSec int) {
-	if mtu >= 1200 && mtu <= 1500 {
+	if mtu >= minTunMTU && mtu <= maxTunMTU {
 		_ = os.Setenv("GLITCH_TUN2SOCKS_MTU", strconv.Itoa(mtu))
 	}
 	if udpTimeoutSec >= 5 && udpTimeoutSec <= 300 {
@@ -215,7 +217,7 @@ func applyTun2SocksConfig(mtu int, udpTimeoutSec int) {
 func currentTun2SocksConfig() (int, int) {
 	mtu := defaultTunMTU
 	if s := os.Getenv("GLITCH_TUN2SOCKS_MTU"); s != "" {
-		if v, err := strconv.Atoi(s); err == nil && v >= 1200 && v <= 1500 {
+		if v, err := strconv.Atoi(s); err == nil && v >= minTunMTU && v <= maxTunMTU {
 			mtu = v
 		}
 	}
