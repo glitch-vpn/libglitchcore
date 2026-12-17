@@ -51,6 +51,9 @@ func (x *CoreController) startXrayTunLayer(fdCopy *tunCopy, p xrayTunParams) err
 
 func (x *CoreController) stopXrayTunLayer() { x.stopTun2socks() }
 
+// adapterAsksTheTunnel: here the adapter's DNS is the caller's own resolver.
+func adapterAsksTheTunnel() bool { return false }
+
 // xrayDirectEgress is the physical NIC's name and IPv4 on Windows, where
 // direct egress must bind them or loop back into the TUN.
 func xrayDirectEgress() (iface, sendThrough string) {

@@ -675,6 +675,21 @@ func TestXrayTunnelDial_ExitEchoTakesTheProxyAheadOfTheTiers(t *testing.T) {
 	}
 }
 
+// An adapter that asks the tunnel needs an engine that answers, also where the
+// caller named no resolver.
+func TestResolversOf(t *testing.T) {
+	for list, want := range map[string]string{
+		"":                        "1.1.1.1",
+		"resolver.example":        "1.1.1.1",
+		"9.9.9.9":                 "9.9.9.9",
+		"9.9.9.9:53, 8.8.8.8;::1": "9.9.9.9 8.8.8.8",
+	} {
+		if got := strings.Join(resolversOf(list), " "); got != want {
+			t.Errorf("resolversOf(%q) = %q, want %q", list, got, want)
+		}
+	}
+}
+
 func TestXrayTunOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T) {
 	servers := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.4")}
 	p := xrayTunParams{dnsServer: "9.9.9.9", routing: routing.Profile{LocalNetworks: true}, tunFd: -1}
@@ -685,8 +700,9 @@ func TestXrayTunOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T)
 	if !options.AutoRoute || !options.StrictRoute {
 		t.Errorf("auto route %v, strict route %v: both are on, as on mihomo's TUN", options.AutoRoute, options.StrictRoute)
 	}
-	if options.DNSMode != tun.DNSModeHijack || len(options.DNSServers) != 1 || options.DNSServers[0] != netip.MustParseAddr("9.9.9.9") {
-		t.Errorf("DNS mode %q servers %v, want the core's resolver hijacked in", options.DNSMode, options.DNSServers)
+	asked, err := options.Inet4DNSAddress()
+	if err != nil || options.DNSMode != tun.DNSModeHijack || len(asked) != 1 || !options.Inet4Address[0].Contains(asked[0]) {
+		t.Errorf("DNS mode %q asks %v (%v), want an address on the adapter's own network %v", options.DNSMode, asked, err, options.Inet4Address)
 	}
 	if len(options.Inet6Address) != 1 {
 		t.Errorf("IPv6 on: addresses %v, want the TUN's IPv6 one", options.Inet6Address)

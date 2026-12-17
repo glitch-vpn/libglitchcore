@@ -133,3 +133,16 @@ func parseDNSListToAddrs(s string) []netip.Addr {
 	}
 	return out
 }
+
+// resolversOf are the servers of a DNS list, or the default resolver when it
+// names none an engine can ask.
+func resolversOf(list string) []string {
+	var out []string
+	for _, addr := range parseDNSListToAddrs(list) {
+		out = append(out, addr.String())
+	}
+	if len(out) == 0 {
+		out = []string{dnsconfig.DefaultResolver}
+	}
+	return out
+}

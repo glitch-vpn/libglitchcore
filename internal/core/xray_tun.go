@@ -71,6 +71,10 @@ func startXrayTunStack(device tun.Tun, options tun.Options, handler *xrayTunHand
 	return &xrayTunSession{stack: stack, handler: handler}, nil
 }
 
+// adapterAsksTheTunnel: the session sets the adapter's DNS to an address that
+// only the engine answers, so the engine needs resolvers of its own.
+func adapterAsksTheTunnel() bool { return runtime.GOOS == "windows" }
+
 // xrayTunOptions is what sing-tun gets for one session on goos. Windows has
 // sing-tun create the adapter and its routes and DNS, and strict route keeps
 // DNS and IPv6 from leaving by another interface; everywhere else the
@@ -99,10 +103,11 @@ func xrayTunOptions(goos string, p xrayTunParams, servers []netip.Addr) (tun.Opt
 	if !p.routing.DisableIPv6 {
 		options.Inet6Address = []netip.Prefix{xrayTunPrefix6}
 	}
-	// The adapter's DNS is the core's resolver, where xray's DNS rule meets
-	// the query, in place of the TUN's own next address.
+	// The adapter's DNS is the TUN's own next address, as on mihomo: sing-tun
+	// sets it before the routes, and Windows asks it at once. An address on
+	// the adapter's own network has no other way out; xray's DNS rule takes
+	// every query by its port.
 	options.DNSMode = tun.DNSModeHijack
-	options.DNSServers = parseDNSListToAddrs(p.dnsServer)
 	for _, prefix := range parkedRoutes(false, p.routing.LocalNetworks, servers) {
 		if prefix.Addr().Is4() {
 			options.Inet4RouteAddress = append(options.Inet4RouteAddress, prefix)

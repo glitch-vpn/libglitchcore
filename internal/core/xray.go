@@ -224,6 +224,12 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	// the /16 (IPv6 /32) a support reader needs to tell networks apart.
 	// mihomo has no such option, so its lines keep theirs.
 	cfg.LogConfig.MaskAddress = "half"
+	if o.proxyPort <= 0 && adapterAsksTheTunnel() {
+		o.dns.Servers = o.dns.NormalizedServers("")
+		if len(o.dns.Servers) == 0 {
+			o.dns.Servers = resolversOf(dnsServer)
+		}
+	}
 	xrayconfig.ApplyDNS(&cfg, o.dns, routing)
 	if err := xrayconfig.ApplyMux(&cfg, res.OutboundTags, res.VisionTags, o.muxConcurrency, o.xudpConcurrency); err != nil {
 		return fmt.Errorf("[Xray] mux settings: %w", err)
