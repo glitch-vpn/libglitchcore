@@ -18,7 +18,7 @@ import (
 )
 
 // The with_tun2socks variant puts mihomo behind the bridge on Windows, so one
-// Wintun binding carries both engines. Android uses native sing-tun: through
+// Wintun binding carries both engines. Android uses the core's tunnel: through
 // the bridge, mihomo's fake-ip stopped resolving addresses
 // (GLITCH_MIHOMO_ANDROID_BRIDGE=1 forces the bridge).
 func (x *CoreController) mihomoUsesBridge(proxyPort int) bool {
@@ -47,7 +47,7 @@ func (b *bridgeSetup) adoptDirectBlocks(cfg *mihomoCfg.Config, prof routing.Prof
 	}
 }
 
-// Bridge inbound + plan; defaults dns to fake-ip (like native path).
+// Bridge inbound + plan; defaults dns to fake-ip, as on the tunnel.
 func mihomoBridgeInbound(dns *dnsconfig.Config, prof routing.Profile) (mihomoconfig.Inbound, *bridgeSetup) {
 	if strings.TrimSpace(dns.Mode) == "" {
 		dns.Mode = dnsconfig.ModeFakeIP

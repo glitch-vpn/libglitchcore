@@ -46,32 +46,21 @@ const (
 	fakeIPRange6 = "fc00:4000::/18"
 )
 
-// TunInbound: Android adopts a VpnService fd; desktop creates the adapter.
+// TunInbound: the core's tunnel hands mihomo its flows in process, as mihomo's
+// own TUN listener would. mihomo's stays off.
 type TunInbound struct {
-	RouteAddress   []netip.Prefix
-	FileDescriptor int    // > 0 -> adopt this fd (Android VpnService)
-	Device         string // desktop adapter name (e.g. "GlitchVPN")
-	MTU            int
-	// UDPTimeoutSec is how long an idle UDP flow lives, in seconds; 0 keeps
-	// mihomo's own.
-	UDPTimeoutSec int
 	// ProcessFirst puts the process rules ahead of the tiers, so a process's
 	// flow meets every block first (processFirstRules). Set where mihomo reads
 	// the app behind a flow: the desktop adapter.
 	ProcessFirst bool
-	// StrictRoute has the platform refuse what would bypass the TUN's
-	// :53 hijack: on Windows, sing-tun's firewall rules block DNS on any
-	// interface but the TUN for every process but the core's own, and IPv6
-	// when the TUN has no IPv6 address.
-	StrictRoute bool
-	DNS         dnsconfig.Config
+	DNS          dnsconfig.Config
 }
 
-// Inbound: loopback mixed (proxy mode), the core's tun2socks bridge, or
-// native TUN.
+// Inbound: loopback mixed (proxy mode), the core's tun2socks bridge, or the
+// core's tunnel.
 type Inbound struct {
 	MixedPort int         // > 0 -> loopback socks/http on 127.0.0.1
-	Tun       *TunInbound // non-nil -> native TUN inbound
+	Tun       *TunInbound // non-nil -> the core's tunnel
 	// Bridge: the core's tun2socks bridge hands mihomo's tunnel the TUN's
 	// flows in process.
 	Bridge bool
@@ -84,7 +73,7 @@ type Inbound struct {
 	// bridge's process->direct dialer) direct once every tier's block has
 	// passed on them.
 	ForceDirect bool
-	// Proxy-mode and bridge DNS (native TUN uses TunInbound.DNS). With
+	// Proxy-mode and bridge DNS (the tunnel uses TunInbound.DNS). With
 	// fake-ip on the bridge, mihomo's resolver answers the :53 the bridge
 	// hands it.
 	DNS dnsconfig.Config
@@ -651,7 +640,7 @@ func balancerGroup(name string, members []string, strategy, probe string) (map[s
 }
 
 // applyAnsweredDNS is mihomo's resolver answering the apps' :53 an inbound
-// hands it: the native TUN's hijack, or the bridge's. Fake-ip answers A and
+// hands it: the tunnel's hijack, or the bridge's. Fake-ip answers A and
 // AAAA from the pool in fakeRange; the names kept off it by the filter, and
 // every other record type, go upstream as with fake-ip off.
 // mihomo parses tls://, https://, quic://, tcp:// and plain natively.
@@ -854,53 +843,7 @@ func applyHosts(raw *config.RawConfig, dns dnsconfig.Config) {
 	}
 }
 
-// gVisor is the only stack that works uniformly across Android/Windows/Linux here.
 func applyTun(raw *config.RawConfig, t *TunInbound, prof routing.Profile, target string) {
-	mtu := t.MTU
-	if mtu <= 0 {
-		mtu = 1420
-	}
-	raw.Tun.Enable = true
-	raw.Tun.Stack = C.TunGvisor
-	raw.Tun.DNSHijack = []string{"any:53"}
-	raw.Tun.MTU = uint32(mtu)
-	// mihomo defaults to 1, one goroutine for all inbound packets; 0 lets gVisor
-	// run one per processor on Linux and Android, as the tunnel is tested with.
-	raw.Tun.ProcessorsPerChannel = 0
-	// mihomo forwards an echo request by opening its own ICMP socket, which the
-	// platform keeps outside the tunnel, so the echo would leave from the device's
-	// own address under no rule. The stack drops it instead, as the tun2socks
-	// bridge does.
-	raw.Tun.DisableICMPForwarding = true
-	if t.UDPTimeoutSec > 0 {
-		raw.Tun.UDPTimeout = int64(t.UDPTimeoutSec)
-	}
-
-	if t.FileDescriptor > 0 {
-		// Android. AutoRoute/AutoDetectInterface MUST stay off: either one makes
-		// sing-tun open a netlink socket, which SELinux bans for unprivileged
-		// apps and the TUN fails. VpnService already routes and excludes us.
-		raw.Tun.FileDescriptor = t.FileDescriptor
-		raw.Tun.AutoRoute = false
-		raw.Tun.AutoDetectInterface = false
-	} else {
-		raw.Tun.Device = t.Device
-		raw.Tun.AutoRoute = true
-		raw.Tun.AutoDetectInterface = true
-		raw.Tun.StrictRoute = t.StrictRoute
-		raw.Tun.RouteAddress = t.RouteAddress
-		if len(t.RouteAddress) == 0 && prof.LocalNetworks {
-			// Left off the TUN's routes, local networks take the physical
-			// adapter's default.
-			for _, cidr := range routing.LocalNetworkTunBypass {
-				raw.Tun.RouteExcludeAddress = append(raw.Tun.RouteExcludeAddress, netip.MustParsePrefix(cidr))
-			}
-		}
-		// sing-tun then gives the adapter its own DNS address, where the hijack
-		// answers, and the lowest interface metric, so Windows asks it first.
-		raw.Tun.DNSMode = "hijack"
-	}
-
 	// AAAA is answered unless the caller turned IPv6 off; without it a name
 	// resolves to IPv6 only for literals.
 	raw.DNS.IPv6 = !t.DNS.DisableIPv6

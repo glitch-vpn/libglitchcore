@@ -37,9 +37,9 @@ More numbers, and how they were taken: [Benchmarks](Benchmarks).
   `wireguard://`, `wg://`, a raw `[Interface]` config) run on mihomo, so a
   build without it carries none of them.
 * **Data path.** One TUN layer per binary, chosen at build time. The main
-  variant runs both engines on sing-tun: mihomo on its own TUN on every
-  platform, Windows included, and xray fed from sing-tun's gVisor stack into
-  its dispatcher, with no tun2socks in the binary. The build tag
+  variant runs both engines on one tunnel of the core's, sing-tun's device and
+  gVisor stack, which hands each flow to the engine in process, with no
+  tun2socks in the binary. The build tag
   `with_tun2socks` selects the tun2socks bridge for xray, and for mihomo on
   Windows (and, with the Android switch, on Android), instead; a build with
   xray then links tun2socks. A mihomo-only build never links the bridge and

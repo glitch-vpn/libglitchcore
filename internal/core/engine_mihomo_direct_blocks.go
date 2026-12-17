@@ -51,7 +51,7 @@ const directCheckedAdapter = "DIRECT-CHECKED"
 
 var errDirectFlowRefused = errors.New("direct flow refused: an address of its name is blocked or unchecked")
 
-// Process-direct flows on the native TUN meet address blocks at the addresses they dial.
+// Process-direct flows on the core's own adapter meet address blocks at the addresses they dial.
 func applyMihomoConfig(cfg *mihomoCfg.Config, inbound mihomoconfig.Inbound, bridged bool, prof routing.Profile, force bool) {
 	guard := !bridged && inbound.Tun != nil && inbound.Tun.ProcessFirst && prof.HasAddressBlock()
 	if guard {

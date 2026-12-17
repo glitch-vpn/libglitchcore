@@ -78,12 +78,3 @@ func (g *adapterGate) claim(wait time.Duration) (release func(), err error) {
 		}
 	}
 }
-
-// releaseDesktopAdapter frees the gate for the adapter the controller holds,
-// once that adapter is gone. The caller holds coreMutex.
-func (x *CoreController) releaseDesktopAdapter() {
-	if x.desktopAdapterRelease != nil {
-		x.desktopAdapterRelease()
-		x.desktopAdapterRelease = nil
-	}
-}

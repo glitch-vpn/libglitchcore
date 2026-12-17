@@ -95,11 +95,8 @@ type CoreController struct {
 	coreMutex     sync.Mutex
 	xraySession   engineSession
 	mihomoSession engineSession
-	// Releases desktopAdapterGate for the adapter mihomo's native TUN or the
-	// tun2socks bridge holds; guarded by coreMutex.
-	desktopAdapterRelease func()
-	// Closed once the TUN layer stopped last has closed its device; nil before
-	// any was. Guarded by coreMutex.
+	// Closed once the tunnel stopped last has closed its device; nil before any
+	// was. Guarded by coreMutex.
 	tunClosed         chan struct{}
 	statsMu           sync.Mutex
 	statsTicker       *time.Ticker

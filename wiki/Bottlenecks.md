@@ -151,7 +151,7 @@ of its own in front of mihomo's DIRECT, the tun2socks variant in the bridge
 before the engine sees the flow. Domain and IP matchers honour tier order
 normally.
 
-On mihomo's own TUN (the main variant, Windows included) mihomo reads the app
+On the core's tunnel (the main variant, Windows included) mihomo reads the app
 behind each flow, and the config writes the process rules ahead of the tiers in
 the same order: a blocked app is refused, an app sent direct meets every tier's
 block and then goes direct, an app sent to the VPN meets them and the local

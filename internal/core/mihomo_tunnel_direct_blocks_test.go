@@ -86,21 +86,20 @@ func listenCounting(t *testing.T, host string, port int) *atomic.Int32 {
 	return &count
 }
 
-// startNativeDirectApp starts mihomo through the production wiring on the
-// native TUN's config, with the listener off and its tunnel fed by hand, for a
+// startTunnelDirectApp starts mihomo through the production wiring on the
+// desktop adapter's config, with its tunnel fed by hand, for a
 // profile that sends direct.exe direct and blocks an address.
-func startNativeDirectApp(t *testing.T, prof routing.Profile, directResolverAddress string) {
+func startTunnelDirectApp(t *testing.T, prof routing.Profile, directResolverAddress string) {
 	t.Helper()
 	skipWhereMihomoRaces(t)
 	mihomoTestHome(t)
 	t.Cleanup(mihomoTeardown)
 	dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"127.0.0.1:1"}, DirectServers: []string{directResolverAddress}}
-	inbound := mihomoconfig.Inbound{Tun: mihomoTunInbound(dns, -1)}
+	inbound := mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: dns, ProcessFirst: true}}
 	cfg, err := mihomoconfig.BuildConfig([]string{vlessTestLink}, inbound, mihomoconfig.Options{}, prof)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.General.Tun.Enable = false
 	cfg.General.FindProcessMode = process.FindProcessOff
 	target := mihomoconfig.Target([]string{vlessTestLink})
 	recorder, err := adapter.ParseProxy(map[string]any{"name": target, "type": "socks5", "server": "127.0.0.1", "port": socksRecorder(t, make(chan string, 8))})
@@ -111,7 +110,7 @@ func startNativeDirectApp(t *testing.T, prof routing.Profile, directResolverAddr
 	applyMihomoConfig(cfg, inbound, false, prof, true)
 }
 
-var nativeDirectAppProfile = routing.Profile{
+var directAppProfile = routing.Profile{
 	Mode:  routing.ModeProxyAll,
 	Tiers: []routing.Tier{{Direct: []string{"process:direct.exe"}}, {Block: []string{"127.0.0.5/32"}}},
 }
@@ -119,7 +118,7 @@ var nativeDirectAppProfile = routing.Profile{
 // A name whose answer changes at every lookup is looked up once: the flow is
 // dialled at the address the blocks were checked against, not at one a second
 // lookup finds.
-func TestMihomoNativeTun_ProcessDirectTCPFlowDialsTheCheckedAddressWhenTheAnswerChanges(t *testing.T) {
+func TestMihomoTunnel_ProcessDirectTCPFlowDialsTheCheckedAddressWhenTheAnswerChanges(t *testing.T) {
 	var lookups atomic.Int32
 	answers := []net.IP{net.IPv4(127, 0, 0, 6), net.IPv4(127, 0, 0, 5)}
 	server := directResolver(t, net.IPv4(127, 0, 0, 2), func(name string, qtype uint16) ([]D.RR, time.Duration) {
@@ -135,13 +134,13 @@ func TestMihomoNativeTun_ProcessDirectTCPFlowDialsTheCheckedAddressWhenTheAnswer
 	}
 	open := listenCounting(t, "127.0.0.6", port)
 	blocked := listenCounting(t, "127.0.0.5", port)
-	startNativeDirectApp(t, nativeDirectAppProfile, server)
+	startTunnelDirectApp(t, directAppProfile, server)
 
 	for round := 0; round < 3; round++ {
 		fake := fakeIPFor(t, "rotating.test")
 		lookups.Store(0)
 		openBefore := open.Load()
-		nativeTunFlow(t, fake, port, "direct.exe")
+		tunnelFlow(t, fake, port, "direct.exe")
 		deadline := time.Now().Add(5 * time.Second)
 		for open.Load() == openBefore && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
@@ -161,7 +160,7 @@ func TestMihomoNativeTun_ProcessDirectTCPFlowDialsTheCheckedAddressWhenTheAnswer
 // An address the second record type answers late is not left out of the check
 // by the wait the first one allowed: nothing listens at the address that was
 // checked, and the flow does not fall through to one that was not.
-func TestMihomoNativeTun_ProcessDirectTCPFlowNeverDialsAnAddressItDidNotCheck(t *testing.T) {
+func TestMihomoTunnel_ProcessDirectTCPFlowNeverDialsAnAddressItDidNotCheck(t *testing.T) {
 	server := directResolver(t, net.IPv4(127, 0, 0, 2), func(name string, qtype uint16) ([]D.RR, time.Duration) {
 		header := D.RR_Header{Name: name + ".", Class: D.ClassINET, Ttl: 0}
 		switch {
@@ -185,9 +184,9 @@ func TestMihomoNativeTun_ProcessDirectTCPFlowNeverDialsAnAddressItDidNotCheck(t 
 		t.Fatal(err)
 	}
 	blocked := listenCounting(t, "::1", port)
-	startNativeDirectApp(t, prof, server)
+	startTunnelDirectApp(t, prof, server)
 
-	nativeTunFlow(t, fakeIPFor(t, "late-v6.test"), port, "direct.exe")
+	tunnelFlow(t, fakeIPFor(t, "late-v6.test"), port, "direct.exe")
 	time.Sleep(1500 * time.Millisecond)
 	if n := blocked.Load(); n != 0 {
 		t.Errorf("the blocked address took %d connections", n)
@@ -229,7 +228,7 @@ func listenCountingUDP(t *testing.T, host string, port int) *atomic.Int32 {
 // The datagrams of a process-direct app to a name whose answer changes at every
 // lookup all reach the address the blocks were checked against: the name is
 // looked up once for the flow.
-func TestMihomoNativeTun_ProcessDirectUDPFlowSendsToTheCheckedAddressWhenTheAnswerChanges(t *testing.T) {
+func TestMihomoTunnel_ProcessDirectUDPFlowSendsToTheCheckedAddressWhenTheAnswerChanges(t *testing.T) {
 	var lookups atomic.Int32
 	answers := []net.IP{net.IPv4(127, 0, 0, 6), net.IPv4(127, 0, 0, 5)}
 	server := directResolver(t, net.IPv4(127, 0, 0, 2), func(name string, qtype uint16) ([]D.RR, time.Duration) {
@@ -245,7 +244,7 @@ func TestMihomoNativeTun_ProcessDirectUDPFlowSendsToTheCheckedAddressWhenTheAnsw
 	}
 	open := listenCountingUDP(t, "127.0.0.6", port)
 	blocked := listenCountingUDP(t, "127.0.0.5", port)
-	startNativeDirectApp(t, nativeDirectAppProfile, server)
+	startTunnelDirectApp(t, directAppProfile, server)
 
 	const datagrams = 5
 	for round := 0; round < 3; round++ {

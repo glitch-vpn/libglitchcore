@@ -14,6 +14,9 @@ import (
 
 func TestTunnelOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T) {
 	options := tunnelOptions("windows", tunnelSpecOf(routing.Profile{LocalNetworks: true}), -1)
+	if options.Name != desktopAdapterName || options.Inet4Address[0].Addr() != desktopTunnelAddress {
+		t.Errorf("adapter %q at %v, want the kept %q at %s, by which a standing tunnel is known", options.Name, options.Inet4Address, desktopAdapterName, desktopTunnelAddress)
+	}
 	if !options.AutoRoute || !options.StrictRoute {
 		t.Errorf("auto route %v, strict route %v: both are on", options.AutoRoute, options.StrictRoute)
 	}
@@ -77,5 +80,24 @@ func TestTunnelOptions_AFdIsTheWholeSetupWhereThePlatformRoutes(t *testing.T) {
 	}
 	if options.AutoRoute || options.StrictRoute || len(options.Inet4RouteExcludeAddress) != 0 || len(options.DNSServers) != 0 {
 		t.Errorf("options %+v: sing-tun must not route, exclude or set DNS where VpnService does", options)
+	}
+}
+
+func TestTunnelOptions_AnotherDesktopLeavesLocalNetworksOffItsRoutes(t *testing.T) {
+	for _, localNetworks := range []bool{true, false} {
+		options := tunnelOptions("linux", tunnelSpecOf(routing.Profile{LocalNetworks: localNetworks}), -1)
+		if !options.AutoRoute || options.StrictRoute || options.DNSMode != tun.DNSModeHijack {
+			t.Errorf("auto route %v, strict route %v, DNS mode %q", options.AutoRoute, options.StrictRoute, options.DNSMode)
+		}
+		ranges, err := options.BuildAutoRouteRanges(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for address, want := range map[string]bool{"203.0.113.9": true, "192.168.1.20": !localNetworks} {
+			routed := slices.ContainsFunc(ranges, func(r netip.Prefix) bool { return r.Contains(netip.MustParseAddr(address)) })
+			if routed != want {
+				t.Errorf("local networks direct %v: %s routed into the TUN = %v", localNetworks, address, routed)
+			}
+		}
 	}
 }

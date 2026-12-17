@@ -227,7 +227,7 @@ provider is gone, and tells a running service to read the block again. If BFE
 does not start after a boot, the boot-time filters hold and neither the app
 nor `repair` can open a WFP session until it does. Off
 Windows it answers 3.
-With the native TUN build, the service keeps a separate **Glitch Kill Switch**
+In the main variant the service keeps a separate **Glitch Kill Switch**
 adapter up while the switch is on. It drops forwarded public traffic that
 reaches it. A connected VPN tunnel takes priority, and the sink leaves private
 ranges available to the LAN policy. Hotspot guests' public traffic follows
