@@ -424,7 +424,7 @@ func (r *mihomoRun) build() (*mihomoCfg.Config, error) {
 // parse makes the session's config again, with outbounds of its own. The
 // caller holds mihomoConfigMu.
 func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
-	// The parser can trim the raw IPv6 settings as interfaces change.
+	// The parser writes into the settings it is given.
 	settings := *r.raw
 	cfg, err := mihomoCfg.ParseRawConfig(&settings)
 	if err != nil {

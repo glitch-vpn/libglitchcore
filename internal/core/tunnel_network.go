@@ -13,12 +13,30 @@ import (
 
 // outsideNetwork follows the machine's network beside a tunnel the core routes
 // itself: the interface a socket of the core's own leaves by (interfaceTo), and
-// the change of the default one.
+// what an engine has to be told of (networkWatcher).
 type outsideNetwork struct {
 	interfaces *control.DefaultInterfaceFinder
 	updates    tun.NetworkUpdateMonitor
 	monitor    tun.DefaultInterfaceMonitor
-	changed    atomic.Pointer[func()]
+	watcher    atomic.Pointer[networkWatcher]
+}
+
+// networkWatcher is told that the machine's interfaces changed in some way, and
+// then, when that moved the default one, that it did.
+type networkWatcher struct{ interfacesChanged, defaultMoved func() }
+
+// announcingFinder is the monitor's list of the interfaces, which it reads anew
+// at every change of the network.
+type announcingFinder struct {
+	*control.DefaultInterfaceFinder
+	network *outsideNetwork
+}
+
+func (f announcingFinder) Update() error {
+	if watcher := f.network.watcher.Load(); watcher != nil {
+		watcher.interfacesChanged()
+	}
+	return f.DefaultInterfaceFinder.Update()
 }
 
 func followOutsideNetwork() (*outsideNetwork, error) {
@@ -27,7 +45,7 @@ func followOutsideNetwork() (*outsideNetwork, error) {
 		return nil, err
 	}
 	n := &outsideNetwork{interfaces: control.NewDefaultInterfaceFinder(), updates: updates}
-	n.monitor, err = tun.NewDefaultInterfaceMonitor(updates, logger.NOP(), tun.DefaultInterfaceMonitorOptions{InterfaceFinder: n.interfaces})
+	n.monitor, err = tun.NewDefaultInterfaceMonitor(updates, logger.NOP(), tun.DefaultInterfaceMonitorOptions{InterfaceFinder: announcingFinder{n.interfaces, n}})
 	if err != nil {
 		return nil, err
 	}
@@ -48,13 +66,14 @@ func (n *outsideNetwork) defaultChanged(current *control.Interface, _ int) {
 	} else {
 		log.Printf("[tun] default interface: %s", current.Name)
 	}
-	if changed := n.changed.Load(); changed != nil {
-		(*changed)()
+	if watcher := n.watcher.Load(); watcher != nil {
+		watcher.defaultMoved()
 	}
 }
 
-// onChange has the session told of the next changes of the default interface.
-func (n *outsideNetwork) onChange(changed func()) { n.changed.Store(&changed) }
+// tell has watcher told of the changes from here on, in place of the one before
+// it; nil has nobody told.
+func (n *outsideNetwork) tell(watcher *networkWatcher) { n.watcher.Store(watcher) }
 
 func (n *outsideNetwork) close() {
 	_ = n.monitor.Close()

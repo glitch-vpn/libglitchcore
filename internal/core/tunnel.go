@@ -113,7 +113,7 @@ func (x *CoreController) closeTunnel() {
 // caller still closes the tunnel.
 func (t *tunnel) open(session sessionFlows) error {
 	spec := t.spec
-	spec.ipv6 = spec.ipv6 && machineHasIPv6()
+	spec.ipv6 = spec.ipv6 && tunnelTakesIPv6()
 	options := tunnelOptions(runtime.GOOS, spec, t.platform.take())
 	if t.outside != nil {
 		options.InterfaceMonitor = t.outside.monitor
