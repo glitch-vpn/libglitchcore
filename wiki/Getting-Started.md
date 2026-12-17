@@ -272,8 +272,8 @@ The service runs the engines out of `%ProgramData%\GlitchVpnCore`, a folder
 it creates for LocalSystem and the Administrators alone and refuses when
 somebody else made it first. `geoAssetsDir` is only read there: the service
 copies `geoip.dat` and `geosite.dat` into a folder of each start's own, where
-mihomo also keeps its home, and refuses a folder that lacks either file, is
-off a local drive (`X:\...`), is reached through a junction or a symlink, or
-holds a file over 256 MiB. A start that names `proxyPort`
+mihomo also keeps its home. One of the two may be missing. It refuses a folder
+that lacks both, is off a local drive (`X:\...`), is reached through a junction
+or a symlink, or holds a file over 256 MiB. A start that names `proxyPort`
 without `proxyUser` and `proxyPass` is refused by the service too; the
 library never sends it one.

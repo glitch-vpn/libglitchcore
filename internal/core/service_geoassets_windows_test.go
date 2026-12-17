@@ -32,7 +32,7 @@ func TestServiceDispatch_EngineStart_GeoAssetsDir(t *testing.T) {
 			home := testServiceHome(t)
 			callerDir := t.TempDir()
 			writeServiceGeoFixtures(t, callerDir)
-			startOverDispatch(t, engine, callerDir)
+			startOverDispatch(t, engine, callerDir, `["geosite:glitch-test","geoip:glitch-test"]`)
 
 			// The caller's folder is read only: whatever the engine writes
 			// (mihomo's cache.db) lands in the service's own folder.
@@ -54,9 +54,30 @@ func TestServiceDispatch_EngineStart_GeoAssetsDir(t *testing.T) {
 	}
 }
 
-// startOverDispatch sends an engine_start through the service's dispatch and
-// waits for the engine to connect; the stop runs at cleanup.
-func startOverDispatch(t *testing.T, engine, callerDir string) {
+// A caller whose rules name only site lists, or only IP lists, has one file.
+func TestServiceDispatch_EngineStart_OneGeoFile(t *testing.T) {
+	for _, engine := range []string{"xray", "mihomo"} {
+		for missing, direct := range map[string]string{
+			"geoip.dat":   `["geosite:glitch-test"]`,
+			"geosite.dat": `["geoip:glitch-test"]`,
+		} {
+			t.Run(engine+" without "+missing, func(t *testing.T) {
+				testServiceHome(t)
+				callerDir := t.TempDir()
+				writeServiceGeoFixtures(t, callerDir)
+				if err := os.Remove(filepath.Join(callerDir, missing)); err != nil {
+					t.Fatal(err)
+				}
+				startOverDispatch(t, engine, callerDir, direct)
+			})
+		}
+	}
+}
+
+// startOverDispatch sends an engine_start through the service's dispatch, with
+// direct as its one direct tier, and waits for the engine to connect; the stop
+// runs at cleanup.
+func startOverDispatch(t *testing.T, engine, callerDir, direct string) {
 	t.Helper()
 	Initialize()
 
@@ -87,7 +108,7 @@ func startOverDispatch(t *testing.T, engine, callerDir string) {
 			"proxyUser":    "svc",
 			"proxyPass":    "secret",
 			"geoAssetsDir": callerDir,
-			"routingTiers": `[{"direct":["geosite:glitch-test","geoip:glitch-test"]}]`,
+			"routingTiers": `[{"direct":` + direct + `}]`,
 			"disableIPv6":  "1",
 		},
 	})

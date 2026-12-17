@@ -168,14 +168,32 @@ func TestServiceHome_StageRefusesAGeoFolderBehindAJunction(t *testing.T) {
 	}
 }
 
-func TestServiceHome_StageRefusesAFolderMissingAGeoFile(t *testing.T) {
-	home := testServiceHome(t)
-	caller := t.TempDir()
-	if err := os.WriteFile(filepath.Join(caller, "geoip.dat"), []byte("ip"), 0o644); err != nil {
-		t.Fatal(err)
+func TestServiceHome_StageTakesAFolderWithOneGeoFile(t *testing.T) {
+	for _, name := range geoAssetFileNames {
+		t.Run(name, func(t *testing.T) {
+			home := testServiceHome(t)
+			caller := t.TempDir()
+			if err := os.WriteFile(filepath.Join(caller, name), []byte("geo"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			session, err := home.stageSession(caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(session)
+			if err != nil || len(entries) != 1 || entries[0].Name() != name {
+				t.Fatalf("session folder holds %v (%v), want %s alone", entries, err, name)
+			}
+		})
 	}
-	if _, err := home.stageSession(caller); err == nil {
-		t.Fatal("a folder without geosite.dat must be refused")
+}
+
+func TestServiceHome_StageRefusesAFolderWithNoGeoFile(t *testing.T) {
+	home := testServiceHome(t)
+	for _, caller := range []string{t.TempDir(), filepath.Join(t.TempDir(), "gone")} {
+		if _, err := home.stageSession(caller); err == nil {
+			t.Fatalf("%s holds no geo file and must be refused", caller)
+		}
 	}
 	sessions, _ := os.ReadDir(filepath.Join(home.root, serviceSessionsFolder))
 	if len(sessions) != 0 {

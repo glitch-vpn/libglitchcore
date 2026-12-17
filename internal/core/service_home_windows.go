@@ -246,8 +246,9 @@ func refuseReparsePoint(handle windows.Handle, path, what string) error {
 }
 
 // stageSession makes the folder the next start runs in, under root, holding
-// copies of the caller's geo files when a folder was named. A named folder
-// must give both files; the engines read nothing else from it. Each start
+// copies of the caller's geo files when a folder was named. A caller keeps only
+// the file its rules name a list of, so one may be missing, not both; the
+// engines read nothing else from the folder. Each start
 // gets a fresh folder, since both engines drop their geo matchers only when
 // the folder changes; earlier starts' folders are removed first, as far as
 // nothing holds them open.
@@ -272,11 +273,21 @@ func (h serviceHome) stageSession(callerGeoDir string) (string, error) {
 	if callerGeoDir == "" {
 		return session, nil
 	}
+	copied := false
 	for _, fileName := range geoAssetFileNames {
-		if err := copyWithoutFollowing(filepath.Join(callerGeoDir, fileName), filepath.Join(session, fileName)); err != nil {
+		err := copyWithoutFollowing(filepath.Join(callerGeoDir, fileName), filepath.Join(session, fileName))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			os.RemoveAll(session)
 			return "", err
 		}
+		copied = true
+	}
+	if !copied {
+		os.RemoveAll(session)
+		return "", fmt.Errorf("no geo file in %s", callerGeoDir)
 	}
 	return session, nil
 }
