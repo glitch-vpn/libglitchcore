@@ -15,9 +15,11 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
 
-// adapterAsksTheTunnel: the tunnel sets the adapter's DNS to an address that
-// only the engine answers, so the engine needs resolvers of its own.
-func adapterAsksTheTunnel() bool { return runtime.GOOS == "windows" }
+// adapterAsksTheTunnel: the adapter's DNS is an address on the tunnel's own
+// network, which nothing but the engine can answer, so a session that names
+// no resolvers is still given some. The desktop tunnel sets that address;
+// on Android the platform does.
+func adapterAsksTheTunnel() bool { return true }
 
 // errNoTunFd: xray's sockets find their way round an adapter of the core's own
 // on Windows alone.
