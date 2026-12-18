@@ -225,6 +225,9 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 	if dials.Err() != nil {
 		return nil, net.ErrClosed
 	}
+	if conn, err, handled := xrayconfig.DialRecordQuery(ctx, opts.GetInterface()); handled {
+		return conn, err
+	}
 	dial, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(dials, cancel)
 	conn, err := marked.open(dial, &d.DefaultSystemDialer, src, dst, opts)

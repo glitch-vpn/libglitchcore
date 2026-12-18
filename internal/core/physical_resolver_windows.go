@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/metacubex/sing/common/control"
 	"github.com/miekg/dns"
 	"golang.org/x/sys/windows"
@@ -167,7 +168,7 @@ func queryPhysical(ctx context.Context, host string, record uint16, index uint32
 			}
 			answered = true
 			if answer.Response && answer.Rcode == dns.RcodeSuccess {
-				if ips := physicalAnswers(name, answer.Answer); len(ips) != 0 {
+				if ips := dnsconfig.AnswerIPs(name, answer.Answer); len(ips) != 0 {
 					return ips, nil
 				}
 			}
@@ -223,32 +224,4 @@ func askPhysicalDNS(ctx context.Context, wait time.Duration, target physicalDNST
 		return nil, errors.New("physical DNS answer is truncated")
 	}
 	return answer, err
-}
-
-func physicalAnswers(name string, records []dns.RR) []net.IP {
-	names := map[string]bool{dns.CanonicalName(name): true}
-	for changed := true; changed; {
-		changed = false
-		for _, record := range records {
-			if alias, ok := record.(*dns.CNAME); ok && names[dns.CanonicalName(alias.Hdr.Name)] {
-				target := dns.CanonicalName(alias.Target)
-				if !names[target] {
-					names[target], changed = true, true
-				}
-			}
-		}
-	}
-	var ips []net.IP
-	for _, record := range records {
-		if !names[dns.CanonicalName(record.Header().Name)] {
-			continue
-		}
-		switch address := record.(type) {
-		case *dns.A:
-			ips = append(ips, address.A)
-		case *dns.AAAA:
-			ips = append(ips, address.AAAA)
-		}
-	}
-	return ips
 }
