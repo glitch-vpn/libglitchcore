@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
@@ -264,16 +265,16 @@ func TestManagedReleaseClosesCarrierWithClearedWeakReference(t *testing.T) {
 }
 
 func TestManagedExplicitCloseStopsRuntimeCleanup(t *testing.T) {
-	register := addSocketCleanup
-	t.Cleanup(func() { addSocketCleanup = register })
-	stops := 0
-	addSocketCleanup = func(conn *socketConn, closeSocket func() error) func() {
-		stop := register(conn, closeSocket)
+	var stops atomic.Int32
+	register := socketCleanup(func(conn *socketConn, closeSocket func() error) func() {
+		stop := addSocketCleanup(conn, closeSocket)
 		return func() {
 			stop()
-			stops++
+			stops.Add(1)
 		}
-	}
+	})
+	previous := addSocketCleanupHook.Swap(&register)
+	t.Cleanup(func() { addSocketCleanupHook.Store(previous) })
 
 	client, peer := net.Pipe()
 	defer peer.Close()
@@ -292,7 +293,7 @@ func TestManagedExplicitCloseStopsRuntimeCleanup(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if stops != 1 {
+	if stops := stops.Load(); stops != 1 {
 		t.Fatalf("runtime cleanup stopped %d times, want once", stops)
 	}
 }
