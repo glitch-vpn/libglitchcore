@@ -741,6 +741,9 @@ func routeQueries(raw *config.RawConfig, dns dnsconfig.Config, prof routing.Prof
 				// A route's query takes the main target's tunnel, not the
 				// route's own.
 				policy.Set(key, through)
+			case routing.TargetBlock:
+				// Refused here, so the query is never sent on.
+				policy.Set(key, []string{"rcode://refused"})
 			}
 		}
 	}

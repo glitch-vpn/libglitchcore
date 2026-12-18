@@ -108,7 +108,7 @@ type fakeSession struct {
 func xrayFakeSession(t *testing.T, socksPort int, dns dnsconfig.Config) fakeSession {
 	t.Helper()
 	x := &CoreController{}
-	inst, err := x.newXrayInstance(socksProxiedConfig(t, routing.Profile{}, socksPort, dns), []string{xrayconfig.OutboundTag})
+	inst, err := x.newXrayInstance(t.Context(), socksProxiedConfig(t, routing.Profile{}, socksPort, dns), []string{xrayconfig.OutboundTag})
 	if err != nil {
 		t.Fatal(err)
 	}

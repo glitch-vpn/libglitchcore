@@ -95,7 +95,7 @@ func applyPlainDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfi
 	if len(nsList) == 0 {
 		return
 	}
-	interceptAppQueries(cfg)
+	interceptAppQueries(cfg, dns, prof)
 	routeModuleQueries(cfg)
 }
 
@@ -148,16 +148,19 @@ func routerResolves(prof RoutingProfile) bool {
 	return strategy == strategyIPIfNonMatch || strategy == strategyIPOnDemand
 }
 
-// interceptAppQueries answers the apps' queries from the module through a
-// "dns" outbound. Empty settings intercept A and AAAA and answer every other
-// record type empty. The rule is scoped to the app traffic tags so it does
-// not also take the module's own queries.
-func interceptAppQueries(cfg *xrayConf.Config) {
-	dnsSettings := json.RawMessage(`{}`)
+// The DNS outbound writes forwarded queries to an in-process stream.
+func interceptAppQueries(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfile) {
+	marker := recordDialMarker(dns, prof, cfg.DNSConfig.Hosts)
+	addressTypes := "1"
+	if dns.FakeIP() || dns.DisableIPv6 {
+		addressTypes = "1,28"
+	}
+	dnsSettings := json.RawMessage(`{"network":"tcp","address":"127.0.0.1","port":53,"rules":[{"action":"hijack","qType":"` + addressTypes + `"},{"action":"direct"}]}`)
 	ensureOutbound(cfg, dnsOutboundTag, xrayConf.OutboundDetourConfig{
-		Protocol: "dns",
-		Tag:      dnsOutboundTag,
-		Settings: &dnsSettings,
+		Protocol:      "dns",
+		Tag:           dnsOutboundTag,
+		Settings:      &dnsSettings,
+		StreamSetting: &xrayConf.StreamConfig{SocketSettings: &xrayConf.SocketConfig{Interface: marker}},
 	})
 	dnsRule := fieldRule{Port: "53", InboundTag: []string{AppTrafficTag, ProxyInboundTag, ForceProxyTag}, OutboundTag: dnsOutboundTag}
 	if cfg.RouterConfig == nil {
@@ -221,7 +224,7 @@ func applyFakeDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfil
 		QueryStrategy: queryStrategy(dns),
 		Tag:           dnsInternalTag,
 	}
-	interceptAppQueries(cfg)
+	interceptAppQueries(cfg, dns, prof)
 	routeModuleQueries(cfg)
 }
 

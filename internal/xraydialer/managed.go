@@ -59,10 +59,16 @@ func EnableManagedSockets() {
 type managedSystemDialer struct{ internet.DefaultSystemDialer }
 
 func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	if conn, err, handled := xrayconfig.DialRecordQuery(ctx, opts.GetInterface()); handled {
+		return conn, err
+	}
 	if strings.HasPrefix(opts.GetInterface(), instanceSocketPrefix) {
 		return d.dialInstance(ctx, src, dst, opts)
 	}
 	if opts == nil || !strings.HasPrefix(opts.Interface, managedSocketPrefix) {
+		if runtime.GOOS == "windows" {
+			src = windowsDirectSource(src, dst, opts.GetInterface())
+		}
 		return d.DefaultSystemDialer.Dial(ctx, src, dst, opts)
 	}
 	socket, ok := managedSockets.Load(opts.Interface)
@@ -85,6 +91,14 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 		return nil, err
 	}
 	return conn, nil
+}
+
+func windowsDirectSource(src xrayNet.Address, dst xrayNet.Destination, interfaceName string) xrayNet.Address {
+	// Keep the interface pin when the IPv4 source cannot bind an IPv6 socket.
+	if interfaceName != "" && src != nil && src.Family().IsIPv4() && dst.Address != nil && dst.Address.Family().IsIPv6() {
+		return nil
+	}
+	return src
 }
 
 // The marker survives transport-owned redials that discard the caller's context.

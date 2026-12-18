@@ -511,6 +511,8 @@ func (x *CoreController) mihomoStart(links []string, tun *tunCopy, o engineOpts,
 		skipV6:              o.dns.DisableIPv6,
 		dial:                x.mihomoTunnelDial(mihomoconfig.Target(links), mark),
 		localNetworksDirect: o.routing.LocalNetworks,
+		routing:             o.routing,
+		hasRouting:          true,
 	})
 	x.startLiveness(livenessParams{
 		engine:  "mihomo",
