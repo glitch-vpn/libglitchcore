@@ -232,32 +232,23 @@ running one, of the same engine or the other, and the tunnel stands through it
 - Every other answer begins a change: 510 `switching`, then one end, before
   the next change begins. `switched` comes after 304 and the new session's 302,
   and 303 follows once its link is up; stats (300) are the old session's before
-  it and the new one's, from nothing, after it. `failed` leaves the old session
-  as it was: `start` with the reason, where the new engine did not start, or
-  `superseded`, since the last change asked for wins. A stop ends the session
-  and the change with it; after its 503 no 510 comes.
-- No question is asked of the new server first. Flows move as soon as its engine
-  runs, and the link's state comes from liveness, as after any start.
-- The new engine starts beside the old one (`prepare`), under `coreMutex`.
-  `handOver` is the one moment: `sessionGen` moves by compare-and-swap against
-  a stop, and the `flowSwitch` points at the new session. What a client hears
-  is ordered by `turn`, held across the events; the sink must not call back
-  into a start, a stop or a replay from one.
-- The old session is *retired*: for `sessionDrain` it goes on carrying its
-  flows, then its server connections and its engine are closed. Its direct
-  flows go on until the app closes them, through any number of later changes,
-  as long as the rules are the same (`flowRules`: routing, DNS, sniffing, the geo
-  folder); with others they go with the drain. A stop ends every retired
-  session.
-- mihomo holds one config for the process. A mihomo session is prepared as a
-  parsed config and begins with `ApplyConfig`, which suspends mihomo's tunnel:
-  `mihomoGate` holds the flows that arrive meanwhile, and `mihomoDoor` takes in
-  again one that was already past it. Whatever applies a config while flows can
-  arrive shuts that gate. `mihomoRuns` says whose config is in; only that
-  session empties mihomo as it leaves.
-- Two WireGuard devices with one key take the server's answers from each other,
-  so a retired session that shares a key with the new one gets no drain
-  (`sharesPeer`).
+  it and the new one's, from nothing, after it. If the new engine cannot start,
+  the core restarts the old configuration before sending `failed` with reason
+  `start`. Its counters, duration and last exit address carry on. A superseded
+  change ends with `failed` and reason `superseded`. After a stop's 503 no 510
+  comes.
+- Under `coreMutex`, the flow switch holds new TCP connections and queues
+  datagrams while the old engine closes and the new one starts. The tunnel and
+  its routes stand throughout. All old connections close, including direct
+  ones. A later change takes over the waiting flows. If neither engine can be
+  started, the tunnel keeps holding traffic until another change succeeds or
+  the caller stops.
+- The new engine takes flows as soon as it runs. Its link state comes from
+  liveness after the change. Delivery of the lifecycle events is serialized
+  by `turn`; the sink must avoid calling start, stop or replay from them.
+- Mihomo holds one config for the process. A liveness reset suspends its
+  tunnel while applying the config. The reset's `mihomoGate` holds traffic
+  through that interval.
 - The service stages a change's geo files in the running session's own folder
   when they are the same, and never removes the folder of a session that runs
   or is about to.
@@ -293,9 +284,8 @@ adapter (`interfaceOutside`). With no default route any other dial is refused. A
 loopback server stays unbound. Mihomo's sockets ask the same function.
 
 The direct outbounds' sockets ask `xrayDirectRoute` in the same place, so they
-too leave by the interface that is the default as they open. They are not the
-session's server sockets: a reset and the end of the session's sockets leave
-them open. A direct name is dialed at its IPv4 address where it has one
+too leave by the interface that is the default as they open. A server-connection
+reset leaves direct sockets open. Ending the session closes them. A direct name is dialed at its IPv4 address where it has one
 (`DirectIPv4First`).
 
 While a tunnel stands, as with the switch on or a hold, a server's name is asked
@@ -466,16 +456,15 @@ through it.
   watchers **before** closing the engine instance they read.
 - An `engineSession` (`session.go`) is one run of an engine and all that belongs
   to it: what it was started from, the engine as it runs (`engineRun`), its
-  counters, its loops and the state it shows. Two can live at once, so nothing
-  of a session goes into the controller or a package variable. mihomo holds one
-  config for the process; a `mihomoRun` therefore counts and keeps its
-  session's flows at its own outbounds (`followOutbounds`).
+  counters, its loops and the state it shows. During a change the old session
+  stays current for replay and stats while its engine is stopped. Mihomo
+  counts and tracks its session's flows at its outbounds (`followOutbounds`).
 - The controller's `current` session is the one a client is told about and
   whose numbers it reads; another one's events go nowhere (`emit`). Its state
   is replayed by `replaySession` — on already-running starts, on status-port
   registration, and via the `replay_session` IPC command. It reports Connected
-  only for a session whose engine is up, as a start still in flight reports for
-  itself.
+  for the logical session during a change, including its cached state and the
+  pending `switching` event. A fresh start in flight reports for itself.
 - A session ends in two halves: `end` at once, after which it dials nothing
   (`over`) and none of its loops run, then `closeCurrentLocked`, which closes
   the tunnel and the engine. `sessionGen` moves with the first half, which is
