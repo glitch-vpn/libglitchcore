@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -34,6 +35,12 @@ import (
 )
 
 const recordDialPrefix = "glitch-dns-record:"
+
+type appAAAAObserverKey struct{}
+
+func WithAppAAAAObserver(ctx context.Context, observe func(netip.Addr, uint32, bool)) context.Context {
+	return context.WithValue(ctx, appAAAAObserverKey{}, observe)
+}
 
 type recordPolicy struct {
 	General, Direct []string
@@ -133,6 +140,9 @@ func (p recordPolicy) answer(ctx context.Context, inst *xrayCore.Instance, query
 	q := query.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(q.Name), ".")
 	route := nameRoute(ctx, inst, name, nil)
+	if q.Qtype == mdns.TypeAAAA {
+		return p.answerAAAA(ctx, inst, query, name, route)
+	}
 	if route == blockTag {
 		return new(mdns.Msg).SetRcode(query, mdns.RcodeRefused)
 	}
@@ -187,6 +197,10 @@ func nameRoute(ctx context.Context, inst *xrayCore.Instance, name string, ips []
 	// Route the name without resolving it or matching the app's DNS port rule.
 	ctx = session.ContextWithContent(ctx, &session.Content{SkipDNSResolve: true})
 	address := xnet.DomainAddress(name)
+	if name == "" && len(ips) > 0 {
+		address = xnet.IPAddress(ips[0])
+		ctx = session.ContextWithInbound(ctx, &session.Inbound{})
+	}
 	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: xnet.TCPDestination(address, 443)}})
 	route, err := router.PickRoute(recordRoutingContext{routingSession.AsRoutingContext(ctx), ips})
 	if err == nil {
@@ -229,6 +243,38 @@ func (p recordPolicy) routingAddresses(ctx context.Context, inst *xrayCore.Insta
 		}
 	}
 	return ips
+}
+
+func (p recordPolicy) answerAAAA(ctx context.Context, inst *xrayCore.Instance, req *mdns.Msg, name, route string) *mdns.Msg {
+	reply := new(mdns.Msg).SetReply(req)
+	reply.Authoritative = true
+	reply.RecursionAvailable = true
+	client := inst.GetFeature(xdns.ClientType()).(xdns.Client)
+	ips, ttl, err := client.LookupIP(name, xdns.IPOption{IPv6Enable: true, FakeEnable: true})
+	reply.Rcode = int(xdns.RCodeFromError(err))
+	if err != nil && reply.Rcode == mdns.RcodeSuccess && !errors.Is(err, xdns.ErrEmptyResponse) {
+		reply.Rcode = mdns.RcodeServerFailure
+	}
+	for _, ip := range ips {
+		if ip.To4() != nil || ip.To16() == nil {
+			continue
+		}
+		if observe, _ := ctx.Value(appAAAAObserverKey{}).(func(netip.Addr, uint32, bool)); observe != nil {
+			if addr, ok := netip.AddrFromSlice(ip); ok {
+				outbound := route
+				if p.AddressStrategy == strategyIPOnDemand || outbound == "" && p.AddressStrategy == strategyIPIfNonMatch {
+					outbound = nameRoute(ctx, inst, name, []xnet.IP{ip})
+				}
+				literal := nameRoute(ctx, inst, "", []xnet.IP{ip})
+				observe(addr, ttl, isDirectRecordRoute(outbound) && (literal == "" || isDirectRecordRoute(literal)))
+			}
+		}
+		reply.Answer = append(reply.Answer, &mdns.AAAA{
+			Hdr:  mdns.RR_Header{Name: req.Question[0].Name, Rrtype: mdns.TypeAAAA, Class: mdns.ClassINET, Ttl: ttl},
+			AAAA: ip,
+		})
+	}
+	return reply
 }
 
 func exchangeRecords(ctx context.Context, inst *xrayCore.Instance, query *mdns.Msg, servers []string, direct bool) *mdns.Msg {

@@ -20,6 +20,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
+	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
 
 const recordResolverHost = "127.0.0.3"
@@ -122,6 +123,52 @@ func TestDNSRecordWithIPOnDemandFollowsAddressRules(t *testing.T) {
 		if reply.Rcode != D.RcodeRefused || travel != "" {
 			t.Fatalf("want local REFUSED, got %s via %q", reply, travel)
 		}
+	})
+}
+
+func TestDirectNameIPv6(t *testing.T) {
+	prof := routing.Profile{Mode: routing.ModeProxyAll, Tiers: []routing.Tier{{
+		Direct: []string{"domain:direct.test"},
+	}}}
+	var answers directIPv6Answers
+	ctx := xrayconfig.WithAppAAAAObserver(t.Context(), answers.record)
+	entry, proxy, direct := xrayRecordSession(t, ctx, prof, dnsconfig.Config{})
+	reply, travel := askXray(t, entry, proxy, direct, "direct.test", D.TypeAAAA)
+	addr := netip.MustParseAddr("2001:db8::50")
+	if travel != "direct:127.0.0.2" || len(reply.Answer) != 1 ||
+		reply.Answer[0].String() != recordReply(reply).Answer[0].String() {
+		t.Fatalf("AAAA traveled by %q and returned %s", travel, dnsSummary(reply))
+	}
+
+	previous := localCarriesIPv6
+	t.Cleanup(func() { localCarriesIPv6 = previous })
+	x := &CoreController{}
+	x.ipResolve.Store(ipResolveConfig{hasRouting: true, routing: prof, answerIsDirect: answers.lookup})
+	dst := netip.AddrPortFrom(addr, 443)
+	localCarriesIPv6 = func(string) bool { return false }
+	if got := x.admitTCPFlow(dst); got != tcpReset {
+		t.Fatalf("direct name on an IPv4-only network: %v, want reset", got)
+	}
+	localCarriesIPv6 = func(string) bool { return true }
+	x.exitIPv6.Store(exitIPv6Absent)
+	if got := x.admitTCPFlow(dst); got != tcpAdmit {
+		t.Fatalf("direct name after local IPv6 returns: %v, want admit", got)
+	}
+	localCarriesIPv6 = func(string) bool { return false }
+	answers.record(addr, 60, false)
+	x.exitIPv6.Store(exitIPv6Unknown)
+	if got := x.admitTCPFlow(dst); got != tcpAdmit {
+		t.Fatalf("address shared by direct and proxied names: %v, want admit", got)
+	}
+
+	t.Run("mihomo", func(t *testing.T) {
+		skipWhereMihomoRaces(t)
+		mProxy, mDirect := mihomoRecordSession(t, prof, dnsconfig.Config{})
+		mReply, mTravel := askMihomo(t, mProxy, mDirect, "direct.test", D.TypeAAAA)
+		if mTravel != "direct:127.0.0.2" || !answersEqual(reply, mReply) {
+			t.Fatalf("mihomo AAAA traveled by %q and returned %s", mTravel, dnsSummary(mReply))
+		}
+		t.Log("Mihomo normal DNS answers the same AAAA without mapping it back to the name.")
 	})
 }
 

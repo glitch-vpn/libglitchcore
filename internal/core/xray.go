@@ -256,7 +256,7 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 			return fmt.Errorf("[Xray] Config build failed: %w", berr)
 		}
 		var err error
-		if x.xrayCoreInstance, err = x.newXraySession(builtCfg, res); err != nil {
+		if x.xrayCoreInstance, err = x.newXraySession(context.Background(), builtCfg, res); err != nil {
 			return fmt.Errorf("[Xray] Core init failed: %w", err)
 		}
 		if err := x.attachXrayManagedSession(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
@@ -303,7 +303,9 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 	if err != nil {
 		return fmt.Errorf("[Xray] Config build failed: %w", err)
 	}
-	x.xrayCoreInstance, err = x.newXraySession(builtCfg, res)
+	var ipv6Answers directIPv6Answers
+	life := xrayconfig.WithAppAAAAObserver(context.Background(), ipv6Answers.record)
+	x.xrayCoreInstance, err = x.newXraySession(life, builtCfg, res)
 	if err != nil {
 		return fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
@@ -363,6 +365,9 @@ func (x *CoreController) startXrayConfig(res *xrayconfig.BuildResult, links []st
 		skipV6:              o.dns.DisableIPv6,
 		dial:                x.xrayTunnelDial(x.xrayCoreInstance, xrayconfig.ExitEchoTag, mark),
 		localNetworksDirect: o.routing.LocalNetworks,
+		routing:             routing,
+		hasRouting:          true,
+		answerIsDirect:      ipv6Answers.lookup,
 	})
 	// Probe inside xray, pinned to the proxy like the exit echo: a tier that
 	// rejects the probe host must not read as link-down. Dialing in-process
@@ -394,12 +399,12 @@ func waitSocksReady(endpoint string) bool {
 	return false
 }
 
-func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*xrayCore.Instance, error) {
+func (x *CoreController) newXraySession(ctx context.Context, cfg *xrayCore.Config, res *xrayconfig.BuildResult) (*xrayCore.Instance, error) {
 	sockets, err := xraydialer.BindSessionSockets(cfg, res, xrayServerRoute)
 	if err != nil {
 		return nil, err
 	}
-	inst, err := x.newXrayInstance(cfg, res.OutboundTags)
+	inst, err := x.newXrayInstance(ctx, cfg, res.OutboundTags)
 	if err != nil {
 		sockets.Close()
 		return nil, err
@@ -411,13 +416,13 @@ func (x *CoreController) newXraySession(cfg *xrayCore.Config, res *xrayconfig.Bu
 // newXrayInstance builds the session's instance. The user's flows are counted at
 // its dispatcher against exitTags, the main exit's outbounds, for the liveness
 // loop.
-func (x *CoreController) newXrayInstance(cfg *xrayCore.Config, exitTags []string) (*xrayCore.Instance, error) {
+func (x *CoreController) newXrayInstance(ctx context.Context, cfg *xrayCore.Config, exitTags []string) (*xrayCore.Instance, error) {
 	counter := newXrayUserTraffic(exitTags)
 	if !countUserTraffic(cfg) {
 		return nil, errors.New("config has no dispatcher to count the user's traffic at")
 	}
 	keepFakeAddresses(cfg)
-	life, cancel := context.WithCancel(context.WithValue(context.Background(), xrayUserTrafficKey{}, counter))
+	life, cancel := context.WithCancel(context.WithValue(ctx, xrayUserTrafficKey{}, counter))
 	inst, err := xraydialer.NewSession(life, cfg)
 	if err != nil {
 		cancel()

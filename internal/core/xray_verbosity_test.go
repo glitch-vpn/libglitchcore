@@ -26,7 +26,7 @@ func TestXrayInstance_SeverityFollowsVerbosityAcrossSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inst, err := x.newXrayInstance(built, res.OutboundTags)
+		inst, err := x.newXrayInstance(t.Context(), built, res.OutboundTags)
 		if err != nil {
 			t.Fatal(err)
 		}
