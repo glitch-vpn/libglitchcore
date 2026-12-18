@@ -84,11 +84,6 @@ used. Whoever stops it second waits on `stopped` instead of returning early, so
 a stop always returns with the link released. An accept error that is not a stop
 ends the relay through the same path.
 
-The fourth is a retired session (`session_handover.go`): one goroutine that
-ends it step by step, `gone` closed as it returns. What ends a step early is a
-timeout or a cancel, so each is a context; a stop cancels both and waits on
-`gone`, with a bound, since an engine's close may hang.
-
 A start that races a stop is caught by `sessionGen`: the start captures the
 generation, the stop bumps it in `endCurrentSession`, and the start's tail
 (`finishStart`) ends the loops its session armed after that. Without it a stop
@@ -172,8 +167,9 @@ feature lands in all three:
   teardown goroutine.
 
 A change of session under a standing tunnel is the same for both engines too
-(`session_change.go`): an engine gives its `prepare`, and its run the parts of
-`tunnelRun`.
+(`session_change.go`): the core pauses the flow switch and closes the running
+engine. `startOnTunnel` brings up the engine that takes over the waiting flows.
+A failed start uses the same path to restart the previous configuration.
 
 A fourth, narrow leg sits between the guards and `EngineConnecting`: rejecting
 a malformed request (`optsFromRequest`). It emits `EngineError` and ends

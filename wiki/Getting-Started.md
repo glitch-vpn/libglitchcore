@@ -245,10 +245,9 @@ servers while the switch is on or a tunnel is up. Trial IDs fit in a JSON safe i
 
 Where `CoreCapabilities` lists `sessionSwap`, `EngineStart` with the opt
 `"swap":"1"` over a running session puts the new one in its place and leaves
-the tunnel standing. The new engine starts beside the old one; from then on new
-connections go through it, and those to the old server are closed two seconds
-later. Connections that go direct are kept while the routing, DNS and sniffing
-settings and the geo files are the same. The engine may be the other one.
+the tunnel standing. The core stops the old engine and closes its connections,
+including direct ones. New connections wait in the tunnel for the next engine
+to start. The engine may be the other one.
 
 | Answer | Meaning |
 |---|---|
@@ -258,9 +257,10 @@ settings and the geo files are the same. The engine may be the other one.
 | 3 | The tunnel cannot stand through this change: no session is up, one of the two is a proxy session, or IPv6, the MTU, `localNetworksDirect` or the `tunFd` differ. Nothing was touched; stop the session and start the new one |
 
 Events: 510 `switching`; 302 with the new server; 510 `switched`; 303 once the
-link is up. Instead of `switched` a change can end in `failed`, with the old
-session running as before: `reason` `start`, and why in `text`, or
-`superseded` when another change was asked for meanwhile, which wins. None of
+link is up. If the new engine fails to start, the core restarts the old
+configuration and sends `failed` with reason `start` and the cause in `text`.
+The old counters, duration and exit address carry on. When another change
+takes over, the earlier one ends with reason `superseded`. None of
 500–504 is sent, unless the session is stopped: `EngineStop` at any moment ends
 the session and the change, with 503 and 504 and no more 510. Traffic and
 duration start from nothing at `switched`.
