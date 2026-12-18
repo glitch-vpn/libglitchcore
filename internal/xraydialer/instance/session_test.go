@@ -12,10 +12,7 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
-// Two sessions live at once while one takes the place of the other. The
-// system dialer is the newer one's, the older one's again when the newer is
-// dropped, and an end of the older moves nothing.
-func TestSystemDialerFollowsTheNewestLiveSession(t *testing.T) {
+func TestSystemDialerAllowsOneSessionAtATime(t *testing.T) {
 	start := func(config *xrayCore.Config) (*xrayCore.Instance, error) {
 		return NewSession(context.Background(), config)
 	}
@@ -32,7 +29,7 @@ func TestSystemDialerFollowsTheNewestLiveSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { EndSession(inst); _ = inst.Close() })
+		t.Cleanup(func() { _ = inst.Close(); EndSession(inst) })
 		return inst
 	}
 	want := func(when string, inst *xrayCore.Instance) {
@@ -44,18 +41,15 @@ func TestSystemDialerFollowsTheNewestLiveSession(t *testing.T) {
 
 	first := session()
 	want("one session", first)
+	if _, err := start(valid()); err == nil {
+		t.Fatal("a second session was built before the first closed")
+	}
+	want("a second request while the first runs", first)
+	_ = first.Close()
+	EndSession(first)
 	if _, err := start(&xrayCore.Config{App: []*serial.TypedMessage{{Type: "no.such.app"}}}); err == nil {
 		t.Fatal("a config with no such app was built")
 	}
-	want("a second one that could not be built", first)
-	dropped := session()
-	want("two sessions", dropped)
-	EndSession(dropped)
-	want("the second one dropped", first)
 	second := session()
-	EndSession(first)
 	want("the first one ended", second)
-	if len(sessions) != 1 {
-		t.Errorf("%d sessions are kept, want 1", len(sessions))
-	}
 }

@@ -232,9 +232,14 @@ func (s *engineSession) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 	if !addr.Is6() || addr.Is4In6() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
 		return tcpAdmit
 	}
-	if cfg, _ := s.ipResolve.Load().(ipResolveConfig); cfg.localNetworksDirect &&
+	cfg, _ := s.ipResolve.Load().(ipResolveConfig)
+	parked := s.parkedTraffic.Load() != nil
+	if (cfg.localNetworksDirect || parked && s.opts.routing.LocalNetworks) &&
 		uniqueLocalPrefix.Contains(addr) && !fakeIPv6Pools.Contains(addr) {
 		return tcpAdmit
+	}
+	if parked {
+		return tcpDrop
 	}
 	switch s.exitIPv6.Load() {
 	case exitIPv6Absent:

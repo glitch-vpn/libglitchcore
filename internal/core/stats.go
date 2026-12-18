@@ -73,7 +73,7 @@ func (x *CoreController) startStats(interval time.Duration) {
 					x.statsMu.Unlock()
 					continue
 				}
-				rx, tx := session.run.traffic()
+				rx, tx := session.traffic()
 				durationMs := int64(0)
 				connectedAt := session.connectedAtUnixMs.Load()
 				if connectedAt > 0 {

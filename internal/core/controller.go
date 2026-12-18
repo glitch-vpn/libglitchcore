@@ -141,7 +141,6 @@ type CoreController struct {
 
 	bridgeState
 	tunnelState
-	handoverState
 }
 
 func normalizedVersion(v string) string {

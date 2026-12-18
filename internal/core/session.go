@@ -9,8 +9,8 @@ import (
 
 // engineSession is one run of an engine: what it was started from, the engine as it
 // runs, and all that the core watches and counts for it. Nothing in it is
-// shared with another session, so two can live at once. The controller's
-// current one is the one a client is told about and whose numbers it reads.
+// shared with another session. The controller's current one is the one a
+// client is told about and whose numbers it reads.
 type engineSession struct {
 	x      *CoreController
 	engine string
@@ -19,15 +19,16 @@ type engineSession struct {
 	links []string
 	opts  engineOpts
 	run   engineRun
-	// rules are the session's as they were asked for, before its engine filled
-	// in opts.
-	rules flowRules
 	// tookOver: the session took the place of a running one. A stop that names
 	// the other engine was asked by a caller not told yet, and means this one.
 	tookOver bool
 	// over is set as the session's end begins: it dials nothing from then on,
 	// though its engine is closed later.
 	over atomic.Bool
+	// A change freezes the old counters before closing its engine. A rollback
+	// adds them to the counters of the restarted engine.
+	parkedTraffic atomic.Pointer[sessionTraffic]
+	priorTraffic  sessionTraffic
 
 	connectedAtUnixMs atomic.Int64
 	// linkState holds a liveness.State.
@@ -68,14 +69,24 @@ type engineSession struct {
 	ipFetchWG       sync.WaitGroup
 }
 
+type sessionTraffic struct{ rx, tx uint64 }
+
+func (s *engineSession) traffic() (rx, tx uint64) {
+	if parked := s.parkedTraffic.Load(); parked != nil {
+		return parked.rx, parked.tx
+	}
+	rx, tx = s.run.traffic()
+	return rx + s.priorTraffic.rx, tx + s.priorTraffic.tx
+}
+
 // engineRun is the engine of one session: its instance, its sockets and the
 // flows it carries.
 type engineRun interface {
 	// traffic is what the session's servers carried since it started, read by
 	// other goroutines while the engine runs.
 	traffic() (rx, tx uint64)
-	// close ends the engine and every flow it carries. The tunnel that fed it
-	// is closed first.
+	// close ends the engine and every flow it carries. Its tunnel stops
+	// feeding it first.
 	close()
 }
 
@@ -91,12 +102,6 @@ func (s *engineSession) emit(code int32, message string) {
 // outlives it. Its engine runs on until the second half closes it.
 func (s *engineSession) end() {
 	s.over.Store(true)
-	s.stopLoops()
-}
-
-// stopLoops ends what the core keeps beside the engine, and forgets what it
-// found out.
-func (s *engineSession) stopLoops() {
 	s.stopLiveness()
 	s.stopSelectionWatch()
 	s.stopIPResolve()

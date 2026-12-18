@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -97,6 +96,10 @@ func answeringServer(t *testing.T, name string) (link string) {
 		_ = client.(*net.TCPConn).SetLinger(0)
 		host, _, _ := net.SplitHostPort(to.String())
 		for lines := bufio.NewScanner(client); lines.Scan(); {
+			if lines.Text() == "GET /probe HTTP/1.1" {
+				_, _ = io.WriteString(client, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+				return
+			}
 			if _, err := client.Write([]byte(name + "|" + host + "|" + lines.Text() + "\n")); err != nil {
 				return
 			}
@@ -166,7 +169,7 @@ type redirectedXray struct {
 	to net.Addr
 }
 
-func (e redirectedXray) prepare(_ *CoreController, s *engineSession) (engineRun, error) {
+func (e redirectedXray) startOnTunnel(_ *CoreController, s *engineSession) (engineRun, error) {
 	res, err := s.buildXray()
 	if err != nil {
 		return nil, err
@@ -181,11 +184,15 @@ func (e redirectedXray) prepare(_ *CoreController, s *engineSession) (engineRun,
 			*ob.Settings = raw
 		}
 	}
-	run, err := s.startXray(res)
+	run, err := s.startXray(res, true)
 	if err != nil {
 		return nil, err
 	}
-	return run, run.buildFlows()
+	if err := run.buildFlows(); err != nil {
+		run.closeAndWait()
+		return nil, err
+	}
+	return run, nil
 }
 
 type redirectedMihomo struct {
@@ -193,11 +200,12 @@ type redirectedMihomo struct {
 	to net.Addr
 }
 
-func (e redirectedMihomo) prepare(x *CoreController, s *engineSession) (engineRun, error) {
-	run, err := e.mihomoEngine.prepare(x, s)
+func (e redirectedMihomo) startOnTunnel(x *CoreController, s *engineSession) (engineRun, error) {
+	run, err := s.buildMihomoForTunnel(x.tunnel)
 	if err == nil {
-		followed := run.(*mihomoRun).config.Proxies["DIRECT"].(*adapter.Proxy).ProxyAdapter.(*followedOutbound)
+		followed := run.config.Proxies["DIRECT"].(*adapter.Proxy).ProxyAdapter.(*followedOutbound)
 		followed.ProxyAdapter = redirectedOutbound{followed.ProxyAdapter, addrPortOf(e.to)}
+		run.begin(x.tunnel)
 	}
 	return run, err
 }
@@ -318,13 +326,6 @@ func (e *sessionEvents) waitFor(t *testing.T, event string, times int) {
 	}
 }
 
-func shortDrain(t *testing.T, drain time.Duration) {
-	t.Helper()
-	previous := sessionDrain
-	sessionDrain = drain
-	t.Cleanup(func() { sessionDrain = previous })
-}
-
 // newChangeRig starts the first of engines, which are the ones the test uses.
 func newChangeRig(t *testing.T, engines ...string) *changeRig {
 	t.Helper()
@@ -364,6 +365,7 @@ func newChangeRig(t *testing.T, engines ...string) *changeRig {
 		t.Fatalf("start = %d", result)
 	}
 	r.events.waitFor(t, "501", 1)
+	r.waitForLink(t)
 	r.apps = tunApps(t, appSide)
 	return r
 }
@@ -376,7 +378,7 @@ func (r *changeRig) request(server string) EngineStartRequest {
 			sessionSwapOption:   "1",
 			"geoAssetsDir":      r.home,
 			"resolveExternalIp": "0",
-			"probeUrl":          "http://127.0.0.1:1/",
+			"probeUrl":          "http://127.0.0.1:1/probe",
 			"routingMode":       "proxy-all",
 			"sniffing":          strconv.FormatBool(r.sniffing),
 			"routingTiers":      `[{"direct":["` + changeTestDirect.String() + `/32"]}]`,
@@ -391,6 +393,20 @@ func (r *changeRig) change(t *testing.T, engine, server string) {
 	if result := r.x.engineStart(engine, r.request(server)); result != glitchCoreResultSuccess {
 		t.Fatalf("change to %s = %d", engine, result)
 	}
+	r.waitForChange(t, before, engine)
+	r.waitForLink(t)
+}
+
+func (r *changeRig) waitForLink(t *testing.T) {
+	t.Helper()
+	waitFor(t, "the loopback probe to answer", func() bool {
+		up, _, known := r.x.current.Load().livenessSnapshot()
+		return known && up
+	})
+}
+
+func (r *changeRig) waitForChange(t *testing.T, before int, engine string) {
+	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
 		for _, event := range r.events.all()[before:] {
 			if strings.HasPrefix(event, swapSwitched) {
@@ -463,177 +479,177 @@ func (r *changeRig) resolve(name string) (netip.Addr, error) {
 	return address, nil
 }
 
-// load keeps apps busy until it is stopped: each new connection, each new
-// socket's datagram and each single query has to be answered, by a server.
-type load struct {
-	stop   chan struct{}
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	done   map[string]int
-	failed []string
-}
-
-func (r *changeRig) startLoad() *load {
-	l := &load{stop: make(chan struct{}), done: map[string]int{}}
-	byServer := func(open func(netip.AddrPort) (net.Conn, error)) func(int) error {
-		return func(int) error {
-			conn, err := open(netip.AddrPortFrom(changeTestProxied, r.nextPort()))
-			if err != nil {
-				return fmt.Errorf("dial: %w", err)
-			}
-			defer conn.Close()
-			server, host, err := askAnswering(conn, "hello")
-			if err == nil && (server != "A" && server != "B" || host != changeTestProxied.String()) {
-				err = fmt.Errorf("%q answered for %q", server, host)
-			}
-			return err
-		}
-	}
-	for what, flow := range map[string]struct {
-		workers int
-		open    func(i int) error
-	}{
-		"TCP": {5, byServer(r.dial)},
-		"UDP": {3, byServer(r.dialUDP)},
-		"DNS": {3, func(i int) error { _, err := r.resolve(fmt.Sprintf("load-%d.example", i)); return err }},
-	} {
-		for worker := range flow.workers {
-			l.wg.Add(1)
-			go func() {
-				defer l.wg.Done()
-				for i := worker; ; i += flow.workers {
-					select {
-					case <-l.stop:
-						return
-					default:
-					}
-					err := flow.open(i)
-					l.mu.Lock()
-					if err != nil {
-						l.failed = append(l.failed, what+": "+err.Error())
-					} else {
-						l.done[what]++
-					}
-					l.mu.Unlock()
-					time.Sleep(5 * time.Millisecond)
-				}
-			}()
-		}
-	}
-	return l
-}
-
-func (l *load) requireNoneLost(t *testing.T) {
+// TCP created before a change must reach EOF or reset, even for a direct route.
+func requireChangeClosedTCP(t *testing.T, conn net.Conn) {
 	t.Helper()
-	close(l.stop)
-	l.wg.Wait()
-	t.Logf("answered: %v", l.done)
-	if len(l.failed) > 0 {
-		t.Errorf("%d flows were lost, the first: %s", len(l.failed), l.failed[0])
-	}
-	for _, what := range []string{"TCP", "UDP", "DNS"} {
-		if l.done[what] == 0 {
-			t.Errorf("no %s flow ran at all", what)
-		}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	_, err := conn.Read(make([]byte, 1))
+	if late, ok := err.(net.Error); err == nil || ok && late.Timeout() {
+		t.Errorf("old TCP connection stayed open: %v", err)
 	}
 }
 
-// hold keeps one open direct connection or socket talking until the test ends,
-// and says whether it was ever not answered, or carried by another socket.
-func hold(t *testing.T, conn net.Conn) (broken func() error) {
-	t.Helper()
-	stop, ended := make(chan struct{}), make(chan struct{})
-	var failure atomic.Value
-	go func() {
-		defer close(ended)
-		socket := ""
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			case <-time.After(3 * time.Millisecond):
-			}
-			by, from, err := askAnswering(conn, strconv.Itoa(i))
-			if i == 0 {
-				socket = from
-			}
-			if err != nil || by != "direct" || from != socket {
-				failure.Store(fmt.Errorf("after %d answers: %q to port %s, at first %s (%v)", i, by, from, socket, err))
-				return
-			}
-		}
-	}()
-	t.Cleanup(func() { _ = conn.Close() })
-	return func() error {
-		close(stop)
-		<-ended
-		err, _ := failure.Load().(error)
-		return err
-	}
-}
-
-// A hundred changes of each kind, under new connections, new sockets and single
-// queries: not one is lost and none leaves outside the servers. A direct
-// connection and a direct socket that were open before the first one go on to
-// the end, an address an app kept still names its site, and a connection to a
-// server is closed once the session that opened it has drained.
 func TestSessionChange_LosesNoFlow(t *testing.T) {
-	for _, pair := range [][2]string{{"xray", "xray"}, {"xray", "mihomo"}, {"mihomo", "xray"}, {"mihomo", "mihomo"}} {
+	for _, pair := range changePairs {
 		t.Run(pair[0]+" to "+pair[1], func(t *testing.T) {
-			shortDrain(t, 300*time.Millisecond)
 			r := newChangeRig(t, pair[0], pair[1])
 			r.sniffing = pair[0] != pair[1]
-			r.change(t, pair[0], "A") // the direct outbounds reach the test's host from here on
-			direct, err := r.dial(netip.AddrPortFrom(changeTestDirect, 9000))
-			if err != nil {
-				t.Fatal(err)
+			r.change(t, pair[0], "A")
+			device := r.x.tunnel.device
+			type answer struct {
+				by, from, want string
+				err            error
 			}
-			directSocket, err := r.dialUDP(netip.AddrPortFrom(changeTestDirect, 9000))
-			if err != nil {
-				t.Fatal(err)
-			}
-			directBroken, socketBroken := hold(t, direct), hold(t, directSocket)
-			l := r.startLoad()
-			for i := range 100 {
+			for i := range sessionChangeRounds {
+				previous := []string{"A", "B"}[i%2]
+				next, server := pair[(i+1)%2], []string{"B", "A"}[i%2]
 				name := fmt.Sprintf("kept-%d.example", i)
 				kept, err := r.resolve(name)
 				if err != nil {
 					t.Fatal(err)
 				}
-				toServer, err := r.dial(netip.AddrPortFrom(changeTestProxied, r.nextPort()))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := askAnswering(toServer, "open"); err != nil {
-					t.Fatal(err)
-				}
 
-				next, server := pair[(i+1)%2], []string{"B", "A"}[i%2]
-				r.change(t, next, server)
+				open := func(dial func(netip.AddrPort) (net.Conn, error), addr netip.Addr, by string) (net.Conn, string) {
+					t.Helper()
+					conn, err := dial(netip.AddrPortFrom(addr, r.nextPort()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, from, err := askAnswering(conn, "old")
+					if err != nil || got != by {
+						_ = conn.Close()
+						t.Fatalf("change %d: old flow answered by %q (%v), want %q", i, got, err, by)
+					}
+					return conn, from
+				}
+				direct, _ := open(r.dial, changeTestDirect, "direct")
+				proxied, _ := open(r.dial, changeTestProxied, previous)
+				directUDP, oldPort := open(r.dialUDP, changeTestDirect, "direct")
+				proxiedUDP, _ := open(r.dialUDP, changeTestProxied, previous)
 
-				conn, err := r.dial(netip.AddrPortFrom(kept, r.nextPort()))
-				if err != nil {
-					t.Fatal(err)
+				// Send new traffic while the tunnel is still up and both engines
+				// are stopped. DNS sends one query, with no retry.
+				stopped, release := make(chan struct{}), make(chan struct{})
+				changeSteps.set(func(step string, _ int64) {
+					if step == "stopped" {
+						close(stopped)
+						<-release
+					}
+				})
+				before := len(r.events.all())
+				if got := r.x.engineStart(next, r.request(server)); got != glitchCoreResultSuccess {
+					changeSteps.set(nil)
+					t.Fatalf("change %d returned %d", i, got)
 				}
-				if by, host, err := askAnswering(conn, "x"); err != nil || by != server || host != name {
-					t.Fatalf("change %d: the kept address reached %q at %q (%v), want %q at %q", i, host, by, err, name, server)
+				select {
+				case <-stopped:
+				case <-time.After(10 * time.Second):
+					close(release)
+					changeSteps.set(nil)
+					t.Fatal("engine did not stop")
 				}
-				_ = conn.Close()
-				if i%10 == 0 {
-					_ = toServer.SetReadDeadline(time.Now().Add(5 * time.Second))
-					if _, err := toServer.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-						t.Errorf("change %d: a connection to the server before stands after the drain (%v)", i, err)
+				queued := make(chan answer, 3)
+				tcpSent := make(chan struct{})
+				for _, dial := range []struct {
+					open func(netip.AddrPort) (net.Conn, error)
+					dest netip.Addr
+					want string
+				}{{r.dial, kept, name}, {r.dialUDP, changeTestProxied, changeTestProxied.String()}} {
+					go func() {
+						conn, err := dial.open(netip.AddrPortFrom(dial.dest, r.nextPort()))
+						if dial.dest == kept {
+							close(tcpSent)
+						}
+						if err != nil {
+							queued <- answer{err: err}
+							return
+						}
+						defer conn.Close()
+						by, from, err := askAnswering(conn, "new")
+						queued <- answer{by, from, dial.want, err}
+					}()
+				}
+				newName := fmt.Sprintf("queued-%d.example", i)
+				go func() {
+					_, err := r.resolve(newName)
+					queued <- answer{"dns", newName, newName, err}
+				}()
+				// The stopped engine cannot answer either queued datagram.
+				flowSwitch := &r.x.tunnel.flows
+				deadline := time.Now().Add(time.Second)
+				buffered := 0
+				for buffered < 2 && time.Now().Before(deadline) {
+					flowSwitch.mu.Lock()
+					buffered = len(flowSwitch.packets)
+					flowSwitch.mu.Unlock()
+					time.Sleep(time.Millisecond)
+				}
+				select {
+				case <-tcpSent:
+				case <-time.After(time.Second):
+					t.Errorf("change %d: the TCP dial did not reach the tunnel", i)
+				}
+				close(release)
+				changeSteps.set(nil)
+				if buffered != 2 {
+					t.Errorf("change %d: held %d datagrams, want 2", i, buffered)
+				}
+				r.waitForChange(t, before, next)
+				r.waitForLink(t)
+				for range cap(queued) {
+					got := <-queued
+					if got.err != nil || got.from != got.want || got.by != "dns" && got.by != server {
+						t.Errorf("change %d: queued flow answered by %q for %q (%v)", i, got.by, got.from, got.err)
 					}
 				}
-				_ = toServer.Close()
+				if r.x.tunnel.device != device {
+					t.Fatal("the tunnel device changed")
+				}
+				requireChangeClosedTCP(t, direct)
+				requireChangeClosedTCP(t, proxied)
+				if by, port, err := askAnswering(directUDP, "new"); err != nil || by != "direct" || port == oldPort {
+					t.Errorf("change %d: direct UDP got %q from port %s (old %s): %v", i, by, port, oldPort, err)
+				}
+				if by, _, err := askAnswering(proxiedUDP, "new"); err != nil || by != server {
+					t.Errorf("change %d: proxied UDP got %q: %v", i, by, err)
+				}
+				_ = directUDP.Close()
+				_ = proxiedUDP.Close()
 			}
-			l.requireNoneLost(t)
-			if err := directBroken(); err != nil {
-				t.Errorf("the direct connection: %v", err)
+		})
+	}
+}
+
+func TestSessionChange_StopToReady(t *testing.T) {
+	const samples = 10
+	for _, pair := range changePairs {
+		t.Run(pair[0]+" to "+pair[1], func(t *testing.T) {
+			r := newChangeRig(t, pair[0], pair[1])
+			timings := make(chan time.Duration, samples)
+			var started time.Time
+			t.Cleanup(func() { changeSteps.set(nil) })
+			var waits []time.Duration
+			for i := range samples {
+				if i > 0 {
+					changeSteps.set(nil)
+					r.change(t, pair[0], "A")
+				}
+				// The hook is installed for A to B only.
+				changeSteps.set(func(step string, _ int64) {
+					if step == "stopping" {
+						started = time.Now()
+					}
+					if step == "switched" {
+						timings <- time.Since(started)
+					}
+				})
+				r.change(t, pair[1], "B")
+				waits = append(waits, <-timings)
 			}
-			if err := socketBroken(); err != nil {
-				t.Errorf("the direct socket: %v", err)
-			}
+			slices.Sort(waits)
+			n := len(waits)
+			t.Logf("stop to ready, n=%d: min=%v median=%v max=%v", n, waits[0], (waits[n/2-1]+waits[n/2])/2, waits[n-1])
 		})
 	}
 }

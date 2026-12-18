@@ -6,9 +6,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	tun "github.com/metacubex/sing-tun"
@@ -23,60 +21,99 @@ import (
 type sessionFlows interface {
 	network.TCPConnectionHandler
 	tun.PacketHandler
-	// takeDatagram is asked of a session that takes no new flows: it takes the
-	// datagram only for a flow it still carries, and says whether it did.
-	takeDatagram(key netip.AddrPort, datagram *buf.Buffer, flow metadata.Metadata, replies func(network.PacketConn) network.PacketWriter) bool
 }
 
-// flowSwitch hands the stack's flows to the session it points at. A flow stays
-// with the session that took it for as long as that session carries it.
+// flowSwitch holds new flows while the tunnel stands between engines.
 type flowSwitch struct {
-	mu    sync.Mutex // a change of taker
-	taker atomic.Pointer[flowTaker]
+	mu      sync.Mutex
+	current sessionFlows
+	ready   chan struct{}
+	packets []waitingPacket
 }
 
-type flowTaker struct {
-	current sessionFlows
-	// retired sessions carry flows from before the change to the current one.
-	retired []sessionFlows
+type waitingPacket struct {
+	ctx      context.Context
+	key      netip.AddrPort
+	datagram *buf.Buffer
+	flow     metadata.Metadata
+	replies  func(network.PacketConn) network.PacketWriter
 }
 
 var _ tun.Handler = (*flowSwitch)(nil)
 
-// use points the switch at session. The one before it keeps its flows until
-// forget.
 func (s *flowSwitch) use(session sessionFlows) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := &flowTaker{current: session}
-	if before := s.taker.Load(); before != nil {
-		next.retired = append(slices.Clone(before.retired), before.current)
+	for _, p := range s.packets {
+		session.NewPacket(p.ctx, p.key, p.datagram, p.flow, p.replies)
 	}
-	s.taker.Store(next)
+	s.packets = nil
+	s.current = session
+	if s.ready != nil {
+		close(s.ready)
+		s.ready = nil
+	}
 }
 
-func (s *flowSwitch) forget(retired sessionFlows) {
+func (s *flowSwitch) pause() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	before := s.taker.Load()
-	s.taker.Store(&flowTaker{
-		current: before.current,
-		retired: slices.DeleteFunc(slices.Clone(before.retired), func(session sessionFlows) bool { return session == retired }),
-	})
+	s.current = nil
+	s.ready = make(chan struct{})
+}
+
+func (s *flowSwitch) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.current = nil
+	if s.ready != nil {
+		close(s.ready)
+		s.ready = nil
+	}
+	for _, p := range s.packets {
+		p.datagram.Release()
+	}
+	s.packets = nil
 }
 
 func (s *flowSwitch) NewConnection(ctx context.Context, conn net.Conn, flow metadata.Metadata) error {
-	return s.taker.Load().current.NewConnection(ctx, conn, flow)
-}
-
-func (s *flowSwitch) NewPacket(ctx context.Context, key netip.AddrPort, datagram *buf.Buffer, flow metadata.Metadata, replies func(network.PacketConn) network.PacketWriter) {
-	taker := s.taker.Load()
-	for _, session := range taker.retired {
-		if session.takeDatagram(key, datagram, flow, replies) {
-			return
+	for {
+		s.mu.Lock()
+		current, ready := s.current, s.ready
+		s.mu.Unlock()
+		if current != nil {
+			return current.NewConnection(ctx, conn, flow)
+		}
+		if ready == nil {
+			_ = conn.Close()
+			return errSessionEnded
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			_ = conn.Close()
+			return ctx.Err()
 		}
 	}
-	taker.current.NewPacket(ctx, key, datagram, flow, replies)
+}
+
+const waitingDatagrams = 1024
+
+func (s *flowSwitch) NewPacket(ctx context.Context, key netip.AddrPort, datagram *buf.Buffer, flow metadata.Metadata, replies func(network.PacketConn) network.PacketWriter) {
+	s.mu.Lock()
+	current := s.current
+	if current != nil {
+		s.mu.Unlock()
+		current.NewPacket(ctx, key, datagram, flow, replies)
+		return
+	}
+	if s.ready != nil && len(s.packets) < waitingDatagrams {
+		s.packets = append(s.packets, waitingPacket{ctx, key, datagram, flow, replies})
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	datagram.Release()
 }
 
 // PrepareConnection is asked for ICMP alone on the gVisor stack. No route

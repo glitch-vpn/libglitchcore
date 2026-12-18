@@ -64,7 +64,8 @@ func everyLeaf() *mihomoCfg.Config {
 // whose next config is made of raw.
 func runningMihomo(t *testing.T, raw string) *mihomoRun {
 	t.Helper()
-	run := &mihomoRun{session: &engineSession{}, home: mihomoHomeDir, config: everyLeaf()}
+	run := newMihomoRun(&engineSession{})
+	run.home, run.config = mihomoHomeDir, everyLeaf()
 	run.raw, _ = mihomoCfg.UnmarshalRawConfig([]byte(raw))
 	run.followOutbounds(run.config)
 	mihomoRuns = run

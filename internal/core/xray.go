@@ -105,7 +105,8 @@ type xrayRun struct {
 	// The user's flows as the dispatcher counts them, for the liveness loop.
 	users *xrayUserTraffic
 	xrayFeed
-	leave sync.Once
+	closeOnce sync.Once
+	closed    chan struct{}
 }
 
 // launchXray is xray's start: the instance first, then the tunnel that feeds
@@ -115,7 +116,7 @@ func (x *CoreController) launchXray(s *engineSession, tun *tunCopy) error {
 	if err != nil {
 		return err
 	}
-	run, err := s.startXray(res)
+	run, err := s.startXray(res, false)
 	if err != nil {
 		return err
 	}
@@ -178,7 +179,7 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 // startXray brings up an instance of the built profile, with its proxy
 // listener when the session is one of proxy mode. After an error nothing of it
 // is left.
-func (s *engineSession) startXray(res *xrayconfig.BuildResult) (_ *xrayRun, err error) {
+func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_ *xrayRun, err error) {
 	o := s.opts
 	var managed *xrayManagedSession
 	if o.managedServerDNS {
@@ -259,7 +260,11 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult) (_ *xrayRun, err 
 	run.profile = res
 	defer func() {
 		if err != nil {
-			run.close()
+			if changing {
+				run.closeAndWait()
+			} else {
+				run.close()
+			}
 		}
 	}()
 	if err := run.attachManaged(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
@@ -345,6 +350,7 @@ func newXrayRun(s *engineSession, cfg *xrayCore.Config, sockets *xraydialer.Inst
 		return nil, err
 	}
 	run.inst = inst
+	sockets.SetSession(inst)
 	run.users.inst.Store(inst)
 	run.stats, _ = inst.GetFeature(xrayStats.ManagerType()).(xrayStats.Manager)
 	// The instance registered its own log app as xray's handler, which holds
@@ -383,37 +389,44 @@ var xrayCloseWait = 5 * time.Second
 var closeXrayInstance = xraydialer.Close
 
 func (r *xrayRun) close() {
-	r.endFlows(everyFlow)
-	r.endLife()
-	r.leaveServers()
+	started := time.Now()
+	select {
+	case <-r.stop():
+		logTunStep("xray instance closed", started)
+	case <-time.After(xrayCloseWait):
+		logfmt.Warnf("[Xray] Xray core close timed out after %s", xrayCloseWait)
+	}
+	registerCoreLogHandler()
 }
 
-// leaveServers closes the instance and every connection to a server. The flows
-// that go direct end with the instance's life, not with the instance.
-func (r *xrayRun) leaveServers() {
-	r.leave.Do(func() {
-		r.endFlows(serverFlow)
+func (r *xrayRun) closeAndWait() {
+	started := time.Now()
+	<-r.stop()
+	logTunStep("xray instance closed", started)
+	registerCoreLogHandler()
+}
+
+func (r *xrayRun) stop() <-chan struct{} {
+	r.closeOnce.Do(func() {
+		r.users.stopDispatching()
+		r.endFlows(everyFlow)
+		r.endLife()
 		r.sockets.Close()
 		if r.managed != nil {
 			r.managed.release()
 		}
-		xraydialer.EndSession(r.inst)
-		done := make(chan struct{})
-		started := time.Now()
+		r.closed = make(chan struct{})
 		go func() {
 			if err := closeXrayInstance(r.inst); err != nil {
 				logfmt.Errorf("[Xray] Core shutdown error: %v", err)
 			}
-			close(done)
+			r.users.dispatches.Wait()
+			r.sockets.WaitForHops()
+			xraydialer.EndSession(r.inst)
+			close(r.closed)
 		}()
-		select {
-		case <-done:
-			logTunStep("xray instance closed", started)
-		case <-time.After(xrayCloseWait):
-			logfmt.Warnf("[Xray] Xray core close timed out after %s", xrayCloseWait)
-		}
-		registerCoreLogHandler()
 	})
+	return r.closed
 }
 
 // dial dials inside the instance as the inbound tag names:

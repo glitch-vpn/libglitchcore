@@ -1,6 +1,6 @@
 //go:build !no_xray
 
-// Package xraydialer keeps xray's system dialer on the newest session's
+// Package xraydialer keeps xray's system dialer on the running session's
 // instance. The dialer, the DNS client it resolves through and the outbound
 // manager it hands a dialer proxy to are process globals, which every xray
 // instance overwrites with its own when it is built and leaves behind when it
@@ -17,15 +17,12 @@ import (
 
 var probeSockets sync.Map
 
-// NewSession builds a session's instance, which takes the system dialer and
-// keeps it until EndSession or the next session. An instance that could not be
-// built leaves the dialer to the session that has it.
+// NewSession builds a session's instance once the previous one has closed.
 func NewSession(ctx context.Context, cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	return instance.NewSession(ctx, cfg)
 }
 
-// EndSession is called before the session's instance closes. The system dialer
-// goes back to the session before it, when one still lives.
+// EndSession releases the slot after the session's instance closes.
 func EndSession(inst *xrayCore.Instance) {
 	instance.EndSession(inst)
 }

@@ -296,6 +296,10 @@ func counted(read func() (rx, tx uint64)) func() (rx, tx uint64, ok bool) {
 // a link that reads down at doubling distances from the quick interval to it.
 func (s *engineSession) startLiveness(p livenessParams) {
 	s.stopLiveness()
+	s.resumeLiveness(p)
+}
+
+func (s *engineSession) resumeLiveness(p livenessParams) {
 	if p.probe == nil {
 		return
 	}
@@ -305,8 +309,6 @@ func (s *engineSession) startLiveness(p livenessParams) {
 	if p.traffic == nil {
 		p.traffic = func() (uint64, uint64, bool) { return 0, 0, false }
 	}
-	s.linkState.Store(int32(liveness.StateUnknown))
-	s.linkProbeMs.Store(-1)
 
 	quit := make(chan struct{})
 	done := make(chan struct{})
@@ -598,7 +600,7 @@ func (x *CoreController) requestServerConnectionReset() {
 
 // Pointers swap out under the lock, close and wait happen outside it: a
 // second concurrent stop must find nil rather than double-close quit.
-func (s *engineSession) stopLiveness() {
+func (s *engineSession) pauseLiveness() {
 	s.loopsMu.Lock()
 	quit, done := s.livenessQuit, s.livenessDone
 	s.livenessQuit, s.livenessDone, s.livenessReset = nil, nil, nil
@@ -610,6 +612,10 @@ func (s *engineSession) stopLiveness() {
 	if done != nil {
 		<-done
 	}
+}
+
+func (s *engineSession) stopLiveness() {
+	s.pauseLiveness()
 	s.linkState.Store(int32(liveness.StateUnknown))
 	s.linkProbeMs.Store(-1)
 }

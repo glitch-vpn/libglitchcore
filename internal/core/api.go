@@ -179,7 +179,7 @@ func EngineTrafficLine() string {
 	if s == nil {
 		return ""
 	}
-	rx, tx := s.run.traffic()
+	rx, tx := s.traffic()
 	link := ""
 	if up, _, known := s.livenessSnapshot(); known {
 		link = "down"

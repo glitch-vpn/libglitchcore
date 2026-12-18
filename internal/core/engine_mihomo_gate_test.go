@@ -60,7 +60,7 @@ func TestMihomoDoor_TakesInAgainAConnectionASuspendedTunnelDropped(t *testing.T)
 	inside := &suspendedTunnel{opened: make(chan struct{})}
 	app, engine := net.Pipe()
 	defer app.Close()
-	go mihomoDoor{inside}.HandleTCPConn(engine, &C.Metadata{})
+	go mihomoDoor{Tunnel: inside}.HandleTCPConn(engine, &C.Metadata{})
 	answer := make([]byte, 5)
 	_ = app.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if n, err := app.Read(answer); err != nil || string(answer[:n]) != "taken" {
@@ -75,7 +75,7 @@ func TestMihomoDoor_LeavesAConnectionClosedThatNoConfigDropped(t *testing.T) {
 	app, engine := net.Pipe()
 	defer app.Close()
 	closing := &closingTunnel{}
-	go mihomoDoor{closing}.HandleTCPConn(engine, &C.Metadata{})
+	go mihomoDoor{Tunnel: closing}.HandleTCPConn(engine, &C.Metadata{})
 	_ = app.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := app.Read(make([]byte, 1)); err == nil {
 		t.Fatal("the closed connection carries data")
@@ -98,7 +98,7 @@ func (c *closingTunnel) HandleTCPConn(conn net.Conn, _ *C.Metadata) {
 func TestMihomoDoor_TakesInAgainADatagramASuspendedTunnelDropped(t *testing.T) {
 	inside := &suspendedTunnel{opened: make(chan struct{})}
 	packet := &recordedPacket{answered: make(chan string, 1), dropped: make(chan struct{}, 2)}
-	mihomoDoor{inside}.HandleUDPPacket(packet, &C.Metadata{})
+	mihomoDoor{Tunnel: inside}.HandleUDPPacket(packet, &C.Metadata{})
 	select {
 	case answer := <-packet.answered:
 		if answer != "datagram" {

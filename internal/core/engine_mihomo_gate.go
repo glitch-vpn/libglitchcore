@@ -17,8 +17,7 @@ import (
 	"github.com/metacubex/sing/common/network"
 )
 
-// mihomoGate holds the tunnel's flows while mihomo takes a config: it drops
-// every flow that arrives meanwhile, and its resolver is between two.
+// mihomoGate holds the tunnel's flows while mihomo takes a config.
 var mihomoGate flowGate
 
 // flowGate lets flows through, or holds them while it is shut. shuts counts how
@@ -100,30 +99,37 @@ var _ sessionFlows = (*mihomoTunFlows)(nil)
 
 func (f *mihomoTunFlows) NewConnection(ctx context.Context, conn net.Conn, flow metadata.Metadata) error {
 	mihomoGate.wait()
-	return f.handler.NewConnection(ctx, conn, flow)
+	if f.run.session.over.Load() || !f.run.ingress.add(conn) {
+		_ = conn.Close()
+		return errSessionEnded
+	}
+	defer f.run.ingress.forget(conn)
+	flowCtx, done := f.run.dialContext(ctx)
+	defer done()
+	return f.handler.NewConnection(flowCtx, conn, flow)
 }
 
-func (f *mihomoTunFlows) NewPacket(ctx context.Context, key netip.AddrPort, datagram *buf.Buffer, flow metadata.Metadata, replies func(network.PacketConn) network.PacketWriter) {
-	if !mihomoGate.pass(func() { f.handler.NewPacket(ctx, key, datagram, flow, replies) }) {
+func (f *mihomoTunFlows) NewPacket(_ context.Context, key netip.AddrPort, datagram *buf.Buffer, flow metadata.Metadata, replies func(network.PacketConn) network.PacketWriter) {
+	if !mihomoGate.pass(func() {
+		if f.run.session.over.Load() {
+			datagram.Release()
+			return
+		}
+		f.handler.NewPacket(f.run.life, key, datagram, flow, replies)
+	}) {
 		datagram.Release()
 	}
-}
-
-// takeDatagram: mihomo keeps a socket's datagrams on one outbound, so a pair is
-// told by where the socket's first one went.
-func (f *mihomoTunFlows) takeDatagram(key netip.AddrPort, datagram *buf.Buffer, flow metadata.Metadata, replies func(network.PacketConn) network.PacketWriter) bool {
-	open, ok := f.run.sockets.Load(netip.AddrPortFrom(key.Addr().Unmap(), key.Port()))
-	if !ok || !open.(*mihomoUDPFlow).goesTo(flow.Destination.AddrPort()) {
-		return false
-	}
-	f.NewPacket(context.Background(), key, datagram, flow, replies)
-	return true
 }
 
 // mihomoDoor is mihomo's tunnel as the gate's flows enter it. One that was let
 // through as the gate shut finds the tunnel suspended, and mihomo drops it
 // untouched; the door takes it in again.
-type mihomoDoor struct{ C.Tunnel }
+type mihomoDoor struct {
+	C.Tunnel
+	session *engineSession
+}
+
+func (d mihomoDoor) ended() bool { return d.session != nil && d.session.over.Load() }
 
 // reentryWait is how long a refused datagram waits before it is tried again: the
 // end of the flow that refused it takes a moment.
@@ -132,6 +138,10 @@ const reentryWait = 10 * time.Millisecond
 func (d mihomoDoor) HandleTCPConn(conn net.Conn, flow *C.Metadata) {
 	for {
 		shuts := mihomoGate.wait()
+		if d.ended() {
+			_ = conn.Close()
+			return
+		}
 		entering := &enteringConn{Conn: conn}
 		d.Tunnel.HandleTCPConn(entering, flow)
 		if !entering.refused.Load() {
@@ -184,6 +194,10 @@ func (*enteringConn) ReaderReplaceable() bool { return true }
 func (*enteringConn) WriterReplaceable() bool { return true }
 
 func (d mihomoDoor) HandleUDPPacket(packet C.UDPPacket, flow *C.Metadata) {
+	if d.ended() {
+		packet.Drop()
+		return
+	}
 	d.Tunnel.HandleUDPPacket(&enteringPacket{UDPPacket: packet, flow: flow, door: d}, flow)
 }
 
@@ -207,7 +221,13 @@ func (p *enteringPacket) Drop() {
 		return
 	}
 	time.AfterFunc(reentryWait, func() {
-		if !mihomoGate.pass(func() { p.door.Tunnel.HandleUDPPacket(p, p.flow) }) {
+		if !mihomoGate.pass(func() {
+			if p.door.ended() {
+				p.UDPPacket.Drop()
+				return
+			}
+			p.door.Tunnel.HandleUDPPacket(p, p.flow)
+		}) {
 			p.UDPPacket.Drop()
 		}
 	})

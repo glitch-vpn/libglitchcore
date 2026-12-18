@@ -149,6 +149,7 @@ func (t *tunnel) startStack(options tun.Options) error {
 }
 
 func (t *tunnel) close() {
+	t.flows.close()
 	if t.stack != nil {
 		started := time.Now()
 		_ = t.stack.Close()

@@ -4,9 +4,7 @@ package core
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"runtime"
 	"slices"
@@ -54,9 +52,6 @@ func (r *changeRig) requireNothingLeft(t *testing.T) {
 	defer x.coreMutex.Unlock()
 	if x.current.Load() != nil || x.tunnel != nil || x.change != nil {
 		t.Errorf("left: session %v, tunnel %v, change %v", x.current.Load(), x.tunnel, x.change)
-	}
-	if retired := x.retired.snapshot(); len(retired) != 0 {
-		t.Errorf("%d earlier sessions are left", len(retired))
 	}
 	mihomoConfigMu.Lock()
 	if mihomoRuns != nil || mihomoLogSub != nil || mihomoConnQuit != nil {
@@ -112,8 +107,7 @@ func TestSessionChange_TellsItsStepsInOrder(t *testing.T) {
 	}
 }
 
-// Everything the request can get wrong leaves the session as it was, its flows
-// and its numbers with it, and says why once.
+// A runtime refusal restores the old configuration and its client-visible state.
 func TestSessionChange_ThatCannotStartLeavesTheSession(t *testing.T) {
 	for _, pair := range changePairs {
 		for name, spoil := range map[string]func(*EngineStartRequest){
@@ -131,6 +125,18 @@ func TestSessionChange_ThatCannotStartLeavesTheSession(t *testing.T) {
 				r.change(t, pair[0], "A")
 				r.events.forget()
 				session := r.x.current.Load()
+				open, err := r.dial(netip.AddrPortFrom(changeTestProxied, r.nextPort()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer open.Close()
+				if _, _, err := askAnswering(open, strings.Repeat("a", 100)); err != nil {
+					t.Fatal(err)
+				}
+				rx, tx := session.traffic()
+				started := session.connectedAtUnixMs.Load()
+				const ip = `{"ipv4":"192.0.2.10","ipv6Verdict":"unknown"}`
+				session.ipStateJSON.Store(ip)
 				request := r.request("B")
 				spoil(&request)
 				result := r.x.engineStart(pair[1], request)
@@ -141,8 +147,17 @@ func TestSessionChange_ThatCannotStartLeavesTheSession(t *testing.T) {
 					t.Errorf("the answer is %d", result)
 				}
 				waitFor(t, "the change to return", func() bool { return !r.x.starts.any(func(engineStart) bool { return true }) })
-				if r.x.current.Load() != session || session.over.Load() || session.connectedAtUnixMs.Load() == 0 {
-					t.Error("the session is another, over, or has lost its start")
+				current := r.x.current.Load()
+				if (current == session) != (name == "options") || current.over.Load() || current.connectedAtUnixMs.Load() != started {
+					t.Error("the old session lost its start or was restarted at the wrong time")
+				}
+				currentIP, _ := current.ipStateJSON.Load().(string)
+				newRX, newTX := current.traffic()
+				if currentIP != ip || newRX < rx || newTX < tx {
+					t.Errorf("rollback lost state: IP %q, bytes %d/%d from %d/%d", currentIP, newRX, newTX, rx, tx)
+				}
+				if current != session {
+					requireChangeClosedTCP(t, open)
 				}
 				r.requireCarries(t, "A")
 				// A reset makes mihomo's config again, from the folder it was made of.
@@ -160,7 +175,7 @@ func TestSessionChange_ThatCannotStartLeavesTheSession(t *testing.T) {
 // everything: the client hears of the stop and of no change after it.
 func TestSessionChange_StoppedAtEachStep(t *testing.T) {
 	for _, pair := range changePairs {
-		for _, step := range []string{"asked", "preparing", "prepared", "switched"} {
+		for _, step := range []string{"asked", "stopping", "stopped", "preparing", "prepared", "switched"} {
 			for _, named := range []int{0, 1} {
 				t.Run(fmt.Sprintf("%s to %s, %s, naming the %s", pair[0], pair[1], step, []string{"old", "new"}[named]), func(t *testing.T) {
 					r := newChangeRig(t, pair[0], pair[1])
@@ -203,7 +218,7 @@ func TestSessionChange_StoppedAtEachStep(t *testing.T) {
 // asked for before it and whatever each of them had come to: the ones it
 // overtook are ended before it begins.
 func TestSessionChange_TheLastOneWins(t *testing.T) {
-	for _, step := range []string{"asked", "preparing", "prepared"} {
+	for _, step := range []string{"asked", "stopping", "stopped", "preparing", "prepared"} {
 		t.Run("at "+step, func(t *testing.T) {
 			r := newChangeRig(t, "xray", "mihomo")
 			r.events.forget()
@@ -220,8 +235,25 @@ func TestSessionChange_TheLastOneWins(t *testing.T) {
 			r.requireCarries(t, "B")
 		})
 	}
+	t.Run("invalid request while stopped", func(t *testing.T) {
+		r := newChangeRig(t, "xray")
+		r.events.forget()
+		atStep(t, "stopped", func() {
+			request := r.request("A")
+			request.Opts["routingTiers"] = "null"
+			if got := r.x.engineStart("xray", request); got != glitchCoreResultError {
+				t.Errorf("invalid change returned %d", got)
+			}
+		})
+		if got := r.x.engineStart("xray", r.request("B")); got != glitchCoreResultSuccess {
+			t.Fatalf("change returned %d", got)
+		}
+		r.events.waitFor(t, swapFailed, 2)
+		r.requireEvents(t, "switching xray>xray", "failed xray>xray superseded",
+			"switching xray>xray", "failed xray>xray start")
+		r.requireCarries(t, "A")
+	})
 	t.Run("ten at once", func(t *testing.T) {
-		shortDrain(t, 100*time.Millisecond)
 		r := newChangeRig(t, "xray", "mihomo")
 		r.events.forget()
 		for i := range 10 {
@@ -250,7 +282,6 @@ func TestSessionChange_TheLastOneWins(t *testing.T) {
 			t.Errorf("%d changes began, %q is open, the last event is %q", began, open, all[len(all)-1])
 		}
 		r.requireCarries(t, "B")
-		waitFor(t, "the earlier sessions to end", func() bool { return len(r.x.retired.snapshot()) == 0 })
 	})
 }
 
@@ -285,46 +316,8 @@ func TestSessionChange_ThatNeedsAnotherTunnelAsksForAReplace(t *testing.T) {
 	}
 }
 
-// A direct connection goes with the drain when the rules are others: its own
-// may have another way now. That holds for one of a session before the last.
-func TestSessionChange_OfTheRulesEndsTheDirectConnections(t *testing.T) {
-	for _, pair := range changePairs {
-		t.Run(pair[0]+" to "+pair[1], func(t *testing.T) {
-			shortDrain(t, 200*time.Millisecond)
-			r := newChangeRig(t, pair[0], pair[1])
-			r.change(t, pair[0], "A")
-			direct, err := r.dial(netip.AddrPortFrom(changeTestDirect, 9000))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer direct.Close()
-			if _, _, err := askAnswering(direct, "open"); err != nil {
-				t.Fatal(err)
-			}
-			r.change(t, pair[1], "B")
-			time.Sleep(500 * time.Millisecond)
-			if by, _, err := askAnswering(direct, "still"); err != nil || by != "direct" {
-				t.Fatalf("with equal rules the direct connection was answered by %q, %v", by, err)
-			}
-
-			request := r.request("B")
-			request.Opts["routingTiers"] = `[{"direct":["` + changeTestDirect.String() + `/32","192.0.2.1/32"]}]`
-			if result := r.x.engineStart(pair[1], request); result != glitchCoreResultSuccess {
-				t.Fatalf("change = %d", result)
-			}
-			waitFor(t, "the direct connection to end", func() bool {
-				_ = direct.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
-				_, err := direct.Read(make([]byte, 1))
-				var late net.Error
-				return err != nil && !(errors.As(err, &late) && late.Timeout())
-			})
-			waitFor(t, "the earlier sessions to end", func() bool { return len(r.x.retired.snapshot()) == 0 })
-		})
-	}
-}
-
 // The numbers a client reads are one session's: its bytes, from nothing, and
-// its time. What the one before it still carries moves them by nothing.
+// its time.
 func TestSessionChange_NumbersAreOneSessions(t *testing.T) {
 	for _, pair := range changePairs {
 		t.Run(pair[0]+" to "+pair[1], func(t *testing.T) {
@@ -342,9 +335,7 @@ func TestSessionChange_NumbersAreOneSessions(t *testing.T) {
 			before.connectedAtUnixMs.Add(-int64(time.Hour / time.Millisecond))
 
 			r.change(t, pair[1], "B")
-			if _, _, err := askAnswering(old, strings.Repeat("o", 400)); err != nil {
-				t.Fatalf("the connection of the session before, within the drain: %v", err)
-			}
+			requireChangeClosedTCP(t, old)
 			time.Sleep(50 * time.Millisecond)
 			// xray counts the probe of the link, some hundred bytes, as proxied too.
 			if rx, tx, _ := r.x.readEngineTraffic(); rx >= 400 || tx >= 400 {
@@ -437,51 +428,70 @@ func TestSessionChange_EndsAHoldAskedForBeforeIt(t *testing.T) {
 			waitFor(t, "the hold to end", func() bool { return !f.holds() })
 		})
 	}
+	t.Run("stopped", func(t *testing.T) {
+		r := newChangeRig(t, "xray")
+		filters := useFakeReplaceFilters(t)
+		askReplaceHold(t, 30)
+		atStep(t, "stopped", func() {
+			if result := r.x.engineStop("xray"); result != glitchCoreResultSuccess {
+				t.Errorf("stop returned %d", result)
+			}
+		})
+		if result := r.x.engineStart("xray", r.request("B")); result != glitchCoreResultSuccess {
+			t.Fatalf("change returned %d", result)
+		}
+		r.events.waitFor(t, "504", 1)
+		if filters.holds() {
+			t.Error("the hold survived the stop")
+		}
+	})
 }
 
-// An instance that does not close holds up nobody: the change is done, and a
-// stop waits for it no longer than its limit.
-func TestSessionChange_OverAnEngineThatDoesNotClose(t *testing.T) {
-	shortDrain(t, 50*time.Millisecond)
+func TestSessionChange_WaitsForTheOldEngineToClose(t *testing.T) {
 	release := make(chan struct{})
-	closed := make(chan struct{}, 4)
-	closeReal, waitReal := closeXrayInstance, xrayCloseWait
+	closing := make(chan struct{})
+	closeReal := closeXrayInstance
 	closeXrayInstance = func(inst *xrayCore.Instance) error {
-		defer func() { closed <- struct{}{} }()
+		close(closing)
 		<-release
 		return closeReal(inst)
 	}
-	xrayCloseWait = 300 * time.Millisecond
-	t.Cleanup(func() { closeXrayInstance, xrayCloseWait = closeReal, waitReal })
+	t.Cleanup(func() { closeXrayInstance = closeReal })
 	r := newChangeRig(t, "xray")
+	released := false
 	t.Cleanup(func() {
-		close(release)
-		<-closed // the first session's instance
-		<-closed // the second one's
+		if !released {
+			close(release)
+		}
 	})
-	r.change(t, "xray", "B")
-	r.requireCarries(t, "B")
-	time.Sleep(100 * time.Millisecond)
-	started := time.Now()
+	r.events.forget()
+	if result := r.x.engineStart("xray", r.request("B")); result != glitchCoreResultSuccess {
+		t.Fatalf("change = %d", result)
+	}
+	select {
+	case <-closing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the old engine was not closed")
+	}
+	r.requireEvents(t, "switching xray>xray")
 	if result := r.x.engineStop("xray"); result != glitchCoreResultSuccess {
 		t.Fatalf("stop = %d", result)
 	}
+	r.events.waitFor(t, "503", 1)
+	r.requireEvents(t, "switching xray>xray", "503")
+	close(release)
+	released = true
 	r.events.waitFor(t, "504", 1)
-	if took := time.Since(started); took > 2*time.Second {
-		t.Errorf("the stop took %v", took)
-	}
+	r.requireEvents(t, "switching xray>xray", "503", "504")
 	r.requireNothingLeft(t)
 }
 
-// A hundred changes leave what one leaves: the goroutines and the memory of the
-// sessions before go once they have drained.
+// Repeated changes should leave the same number of engines and goroutines.
 func TestSessionChange_LeavesNothingBehind(t *testing.T) {
 	for _, pair := range changePairs {
 		t.Run(pair[0]+" to "+pair[1], func(t *testing.T) {
-			shortDrain(t, 20*time.Millisecond)
 			r := newChangeRig(t, pair[0], pair[1])
 			settled := func() (goroutines int, heap uint64) {
-				waitFor(t, "the earlier sessions to end", func() bool { return len(r.x.retired.snapshot()) == 0 })
 				time.Sleep(1500 * time.Millisecond)
 				runtime.GC()
 				runtime.GC()
@@ -497,7 +507,7 @@ func TestSessionChange_LeavesNothingBehind(t *testing.T) {
 			}
 			changes(4)
 			goroutinesBefore, heapBefore := settled()
-			changes(100)
+			changes(sessionChangeRounds)
 			goroutines, heap := settled()
 			t.Logf("goroutines %d to %d, heap %d to %d KB", goroutinesBefore, goroutines, heapBefore>>10, heap>>10)
 			if goroutines > goroutinesBefore+10 {

@@ -29,9 +29,10 @@ var instanceSocketDials sync.Map
 type instanceSocketDial struct {
 	sockets       *InstanceSockets
 	route         SocketRoute
-	direct        bool
 	interfaceName string
 	hasOptions    bool
+	session       bool
+	via           string
 }
 
 // SocketRoute is asked before each socket of an instance is opened, whichever
@@ -49,21 +50,25 @@ type InstanceSockets struct {
 	conns       map[uint64]func()
 	markers     []string
 	managed     []*managedSocket
+	direct      *InstanceSockets // kept across server-connection resets
+	instance    atomic.Pointer[xrayCore.Instance]
+	hops        sync.WaitGroup
 }
 
 // BindSessionSockets marks the sockets of the session's server dials, and of
 // the outbounds that carry the app's own traffic, as the session's: each is
 // dialed the way servers says. The direct outbounds' sockets are dialed the way
-// direct says and stay open through Reset and Close, as they reach no server. A
-// nil route leaves its sockets to their stream's own options.
+// direct says and stay open through Reset. A nil route leaves the socket's
+// routing to its stream options.
 func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, servers, direct SocketRoute) (*InstanceSockets, error) {
 	s := newInstanceSockets()
-	err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: servers}, func(tag string) bool {
+	err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: servers, session: true}, func(tag string) bool {
 		_, managed := res.ServerDials[tag]
 		return managed || slices.Contains(res.TrafficTags, tag)
 	})
-	if err == nil && direct != nil {
-		err = s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: direct, direct: true}, xrayconfig.IsDirectTag)
+	if err == nil {
+		s.direct = newInstanceSockets()
+		err = s.direct.markOutbounds(cfg, instanceSocketDial{sockets: s.direct, route: direct}, xrayconfig.IsDirectTag)
 	}
 	if err != nil {
 		s.Close()
@@ -95,7 +100,8 @@ func newInstanceSockets() *InstanceSockets {
 // network.
 func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocketDial, include func(tag string) bool) error {
 	for _, ob := range cfg.Outbound {
-		if !include(ob.Tag) {
+		selected := include(ob.Tag)
+		if !selected && !dial.session {
 			continue
 		}
 		sender := &proxyman.SenderConfig{}
@@ -105,6 +111,9 @@ func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocke
 				return err
 			}
 			sender = msg.(*proxyman.SenderConfig)
+		}
+		if !selected && sender.StreamSettings.GetSocketSettings().GetDialerProxy() == "" {
+			continue
 		}
 		if sender.StreamSettings == nil {
 			sender.StreamSettings = &internet.StreamConfig{}
@@ -122,6 +131,9 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 	if entry, ok := managedSockets.Load(opts.GetInterface()); ok {
 		s.managed = append(s.managed, entry.(*managedSocket))
 	} else {
+		if dial.session && opts != nil {
+			dial.via, opts.DialerProxy = opts.DialerProxy, ""
+		}
 		// A stream's options also reach transport redials with detached contexts.
 		marker := instanceSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
 		dial.interfaceName, dial.hasOptions = opts.GetInterface(), opts != nil
@@ -162,6 +174,9 @@ func (s *InstanceSockets) Reset() {
 // Close retires the tags and closes every socket still open under them, one
 // after another.
 func (s *InstanceSockets) Close() {
+	if s.direct != nil {
+		s.direct.Close()
+	}
 	for _, marker := range s.markers {
 		instanceSocketDials.Delete(marker)
 	}
@@ -194,14 +209,14 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 		return nil, net.ErrClosed
 	}
 	marked := entry.(instanceSocketDial)
+	if marked.via != "" {
+		return marked.sockets.dialSessionHop(ctx, dst, marked.via)
+	}
 	if marked.hasOptions {
 		opts = proto.CloneOf(opts)
 		opts.Interface = marked.interfaceName
 	} else {
 		opts = nil
-	}
-	if marked.direct {
-		return marked.open(ctx, &d.DefaultSystemDialer, src, dst, opts)
 	}
 	s := marked.sockets
 	s.mu.Lock()
