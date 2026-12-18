@@ -14,7 +14,7 @@ import (
 
 func TestLiveness_ServerResetSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{}
 		link.cut.Store(true)
 		timings := defaultLivenessTimings()
@@ -27,15 +27,15 @@ func TestLiveness_ServerResetSchedule(t *testing.T) {
 			defer resetsMu.Unlock()
 			return slices.Clone(resetTimes)
 		}
-		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
-			if !linkIs(&x, liveness.StateDown) {
+		s.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+			if !linkIs(s, liveness.StateDown) {
 				t.Error("automatic reset ran before the link read down")
 			}
 			resetsMu.Lock()
 			resetTimes = append(resetTimes, time.Now())
 			resetsMu.Unlock()
 		}})
-		defer x.stopLiveness()
+		defer s.stopLiveness()
 
 		time.Sleep(timings.stall + timings.probeTimeout - time.Millisecond)
 		resets := waitForResets()
@@ -69,7 +69,7 @@ func TestLiveness_ServerResetSchedule(t *testing.T) {
 
 		link.cut.Store(false)
 		link.rx.Add(1)
-		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		waitState(t, s, liveness.StateUp, 2*time.Second)
 		time.Sleep(downResetHold)
 		resets = waitForResets()
 		if len(resets) != 6 {
@@ -78,7 +78,7 @@ func TestLiveness_ServerResetSchedule(t *testing.T) {
 
 		link.cut.Store(true)
 		link.tx.Add(1)
-		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		waitState(t, s, liveness.StateDown, 30*time.Second)
 		resets = waitForResets()
 		if len(resets) != 7 {
 			t.Fatalf("second outage did not reset immediately: %v", resets)
@@ -93,7 +93,7 @@ func TestLiveness_ServerResetSchedule(t *testing.T) {
 
 func TestLiveness_BriefRecoveryKeepsResetSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{}
 		link.cut.Store(true)
 		timings := defaultLivenessTimings()
@@ -110,12 +110,12 @@ func TestLiveness_BriefRecoveryKeepsResetSchedule(t *testing.T) {
 			defer resetsMu.Unlock()
 			return slices.Clone(resetTimes)
 		}
-		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+		s.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
 			resetsMu.Lock()
 			resetTimes = append(resetTimes, time.Now())
 			resetsMu.Unlock()
 		}})
-		defer x.stopLiveness()
+		defer s.stopLiveness()
 
 		time.Sleep(timings.stall + timings.probeTimeout)
 		resets := waitForResets()
@@ -126,7 +126,7 @@ func TestLiveness_BriefRecoveryKeepsResetSchedule(t *testing.T) {
 
 		link.cut.Store(false)
 		link.rx.Add(1)
-		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		waitState(t, s, liveness.StateUp, 2*time.Second)
 		time.Sleep(time.Second)
 		if resets = waitForResets(); len(resets) != 1 {
 			t.Fatalf("resets while up: %v", resets)
@@ -134,7 +134,7 @@ func TestLiveness_BriefRecoveryKeepsResetSchedule(t *testing.T) {
 
 		link.cut.Store(true)
 		link.tx.Add(1)
-		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		waitState(t, s, liveness.StateDown, 30*time.Second)
 		if resets = waitForResets(); len(resets) != 1 {
 			t.Fatalf("fall back to down reset early: %v", resets)
 		}
@@ -161,7 +161,7 @@ func TestLiveness_BriefRecoveryKeepsResetSchedule(t *testing.T) {
 
 func TestLiveness_SustainedRecoveryClearsResetSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{}
 		link.cut.Store(true)
 		timings := defaultLivenessTimings()
@@ -178,12 +178,12 @@ func TestLiveness_SustainedRecoveryClearsResetSchedule(t *testing.T) {
 			defer resetsMu.Unlock()
 			return slices.Clone(resetTimes)
 		}
-		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+		s.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
 			resetsMu.Lock()
 			resetTimes = append(resetTimes, time.Now())
 			resetsMu.Unlock()
 		}})
-		defer x.stopLiveness()
+		defer s.stopLiveness()
 
 		time.Sleep(timings.stall + timings.probeTimeout)
 		resets := waitForResets()
@@ -193,7 +193,7 @@ func TestLiveness_SustainedRecoveryClearsResetSchedule(t *testing.T) {
 
 		link.cut.Store(false)
 		link.rx.Add(1)
-		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		waitState(t, s, liveness.StateUp, 2*time.Second)
 		time.Sleep(downResetHold)
 		if resets = waitForResets(); len(resets) != 1 {
 			t.Fatalf("resets during a sustained recovery: %v", resets)
@@ -201,7 +201,7 @@ func TestLiveness_SustainedRecoveryClearsResetSchedule(t *testing.T) {
 
 		link.cut.Store(true)
 		link.tx.Add(1)
-		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		waitState(t, s, liveness.StateDown, 30*time.Second)
 		resets = waitForResets()
 		if len(resets) != 2 {
 			t.Fatalf("sustained recovery did not start a new schedule: %v", resets)
@@ -220,15 +220,15 @@ func TestLiveness_SustainedRecoveryClearsResetSchedule(t *testing.T) {
 
 func TestLiveness_RequestedResetReplacesInFlightProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{latency: time.Second}
 		started := time.Now()
 		var resets atomic.Int32
-		x.startLiveness(livenessParams{probe: link.probe, reset: func() { resets.Add(1) }})
-		defer x.stopLiveness()
+		s.startLiveness(livenessParams{probe: link.probe, reset: func() { resets.Add(1) }})
+		defer s.stopLiveness()
 
 		time.Sleep(500 * time.Millisecond)
-		x.requestServerConnectionReset()
+		s.x.requestServerConnectionReset()
 		synctest.Wait()
 		if starts, count := link.startOffsets(started), resets.Load(); count != 1 || !slices.Equal(starts, []time.Duration{0, 500 * time.Millisecond}) {
 			t.Fatalf("in-flight probe: resets = %d, probe starts = %v", count, starts)
@@ -239,15 +239,15 @@ func TestLiveness_RequestedResetReplacesInFlightProbe(t *testing.T) {
 
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if !linkIs(&x, liveness.StateUp) {
+		if !linkIs(s, liveness.StateUp) {
 			t.Fatal("link did not read up after the replacement probe answered")
 		}
-		x.requestServerConnectionReset()
+		s.x.requestServerConnectionReset()
 		synctest.Wait()
 		if starts, count := link.startOffsets(started), resets.Load(); count != 2 || !slices.Equal(starts, []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond}) {
 			t.Fatalf("idle link: resets = %d, probe starts = %v", count, starts)
 		}
-		x.stopLiveness()
+		s.stopLiveness()
 		if got := link.inFlight.Load(); got != 0 {
 			t.Fatalf("%d probes in flight after stop", got)
 		}
@@ -258,7 +258,7 @@ func TestLiveness_RequestedResetReplacesInFlightProbe(t *testing.T) {
 // that probe. When the probe then fails, the reset already scheduled stays.
 func TestLiveness_DataOnTheForcedProbeKeepsTheResetSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{}
 		link.cut.Store(true)
 		timings := defaultLivenessTimings()
@@ -276,13 +276,13 @@ func TestLiveness_DataOnTheForcedProbeKeepsTheResetSchedule(t *testing.T) {
 			return slices.Clone(resetTimes)
 		}
 		var late sync.Once
-		x.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
+		s.startLiveness(livenessParams{timings: timings, probe: link.probe, traffic: link.traffic, reset: func() {
 			late.Do(func() { link.rx.Add(1) })
 			resetsMu.Lock()
 			resetTimes = append(resetTimes, time.Now())
 			resetsMu.Unlock()
 		}})
-		defer x.stopLiveness()
+		defer s.stopLiveness()
 
 		time.Sleep(timings.stall + timings.probeTimeout)
 		resets := waitForResets()
@@ -306,7 +306,7 @@ func TestLiveness_DataOnTheForcedProbeKeepsTheResetSchedule(t *testing.T) {
 // Staying up for the hold still clears the schedule.
 func TestLiveness_ResetDuringRecoveryStillClearsTheSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var x CoreController
+		s := newTestSession()
 		link := &fakeTunnel{}
 		link.cut.Store(true)
 		timings := defaultLivenessTimings()
@@ -326,7 +326,7 @@ func TestLiveness_ResetDuringRecoveryStillClearsTheSchedule(t *testing.T) {
 		var armed atomic.Bool
 		forceStarted := make(chan struct{})
 		var signal sync.Once
-		x.startLiveness(livenessParams{
+		s.startLiveness(livenessParams{
 			timings: timings,
 			probe: func(ctx context.Context) (time.Duration, error) {
 				if armed.Load() {
@@ -344,12 +344,12 @@ func TestLiveness_ResetDuringRecoveryStillClearsTheSchedule(t *testing.T) {
 				}
 			},
 		})
-		defer x.stopLiveness()
+		defer s.stopLiveness()
 
 		<-forceStarted
 		link.cut.Store(false)
-		x.requestServerConnectionReset()
-		waitState(t, &x, liveness.StateUp, 2*time.Second)
+		s.x.requestServerConnectionReset()
+		waitState(t, s, liveness.StateUp, 2*time.Second)
 		resets := waitForResets()
 		if len(resets) != 2 {
 			t.Fatalf("resets after the requested reset: %v", resets)
@@ -361,7 +361,7 @@ func TestLiveness_ResetDuringRecoveryStillClearsTheSchedule(t *testing.T) {
 
 		link.cut.Store(true)
 		link.tx.Add(1)
-		waitState(t, &x, liveness.StateDown, 30*time.Second)
+		waitState(t, s, liveness.StateDown, 30*time.Second)
 		resets = waitForResets()
 		if len(resets) != 3 {
 			t.Fatalf("staying up did not clear the schedule: %v", resets)
@@ -383,12 +383,12 @@ func TestLiveness_ResetDuringRecoveryStillClearsTheSchedule(t *testing.T) {
 func TestLiveness_StopWithABufferedResetDoesNotReset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for range 100 {
-			var x CoreController
+			s := newTestSession()
 			held := make(chan struct{})
 			release := make(chan struct{})
 			var n atomic.Int32
 			var resets atomic.Int32
-			x.startLiveness(livenessParams{
+			s.startLiveness(livenessParams{
 				timings: livenessTimingsQuickAt(time.Hour),
 				probe: func(context.Context) (time.Duration, error) {
 					return time.Millisecond, nil
@@ -403,10 +403,10 @@ func TestLiveness_StopWithABufferedResetDoesNotReset(t *testing.T) {
 				reset: func() { resets.Add(1) },
 			})
 			<-held
-			x.requestServerConnectionReset()
+			s.x.requestServerConnectionReset()
 			stopped := make(chan struct{})
 			go func() {
-				x.stopLiveness()
+				s.stopLiveness()
 				close(stopped)
 			}()
 			synctest.Wait()

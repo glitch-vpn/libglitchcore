@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"weak"
 
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
@@ -27,19 +28,21 @@ var instanceSocketDials sync.Map
 
 type instanceSocketDial struct {
 	sockets       *InstanceSockets
+	route         SocketRoute
 	interfaceName string
 	hasOptions    bool
+	session       bool
+	via           string
 }
 
-// ServerRoute is asked before each socket toward a server is opened, whichever
+// SocketRoute is asked before each socket of an instance is opened, whichever
 // transport opens it: where to dial, for a name the system must not be asked,
 // and the interface to bind the socket to, "" for none. An error refuses the
 // dial.
-type ServerRoute func(ctx context.Context, server xrayNet.Destination) (dialed xrayNet.Destination, interfaceName string, err error)
+type SocketRoute func(ctx context.Context, destination xrayNet.Destination) (dialed xrayNet.Destination, interfaceName string, err error)
 
 // InstanceSockets holds the sockets one xray instance dials under its own tags.
 type InstanceSockets struct {
-	route       ServerRoute // nil leaves a socket to its stream's own options
 	mu          sync.Mutex
 	dials       context.Context
 	cancelDials context.CancelFunc
@@ -47,64 +50,94 @@ type InstanceSockets struct {
 	conns       map[uint64]func()
 	markers     []string
 	managed     []*managedSocket
+	direct      *InstanceSockets // kept across server-connection resets
+	instance    atomic.Pointer[xrayCore.Instance]
+	hops        sync.WaitGroup
 }
 
 // BindSessionSockets marks the sockets of the session's server dials, and of
-// the outbounds that carry the app's own traffic, as the session's. Each is
-// dialed the way route says.
-func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, route ServerRoute) (*InstanceSockets, error) {
-	return bindSockets(cfg, route, func(tag string) bool {
+// the outbounds that carry the app's own traffic, as the session's: each is
+// dialed the way servers says. The direct outbounds' sockets are dialed the way
+// direct says and stay open through Reset. A nil route leaves the socket's
+// routing to its stream options.
+func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, servers, direct SocketRoute) (*InstanceSockets, error) {
+	s := newInstanceSockets()
+	err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: servers, session: true}, func(tag string) bool {
 		_, managed := res.ServerDials[tag]
 		return managed || slices.Contains(res.TrafficTags, tag)
 	})
+	if err == nil {
+		s.direct = newInstanceSockets()
+		err = s.direct.markOutbounds(cfg, instanceSocketDial{sockets: s.direct, route: direct}, xrayconfig.IsDirectTag)
+	}
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // bindProbeSockets marks every outbound's sockets as the instance's own.
 func bindProbeSockets(cfg *xrayCore.Config) (*InstanceSockets, error) {
-	return bindSockets(cfg, nil, func(string) bool { return true })
+	s := newInstanceSockets()
+	if err := s.markOutbounds(cfg, instanceSocketDial{sockets: s}, func(string) bool { return true }); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
-// bindSockets gives the sockets of the outbounds that include accepts a tag
-// of the instance built from cfg. Closing the returned value retires the tag:
-// a dial under it, from a retry loop that outlives the instance, is refused
-// before it reaches the network.
-func bindSockets(cfg *xrayCore.Config, route ServerRoute, include func(tag string) bool) (*InstanceSockets, error) {
+func newInstanceSockets() *InstanceSockets {
 	InstallManagedDialer()
-	s := &InstanceSockets{route: route, conns: make(map[uint64]func())}
+	s := &InstanceSockets{conns: make(map[uint64]func())}
 	s.dials, s.cancelDials = context.WithCancel(context.Background())
+	return s
+}
+
+// markOutbounds gives the sockets of the outbounds that include accepts a tag
+// of the instance built from cfg. Close retires the tag: a dial under it, from
+// a retry loop that outlives the instance, is refused before it reaches the
+// network.
+func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocketDial, include func(tag string) bool) error {
 	for _, ob := range cfg.Outbound {
-		if !include(ob.Tag) {
+		selected := include(ob.Tag)
+		if !selected && !dial.session {
 			continue
 		}
 		sender := &proxyman.SenderConfig{}
 		if ob.SenderSettings != nil {
 			msg, err := ob.SenderSettings.GetInstance()
 			if err != nil {
-				s.Close()
-				return nil, err
+				return err
 			}
 			sender = msg.(*proxyman.SenderConfig)
+		}
+		if !selected && sender.StreamSettings.GetSocketSettings().GetDialerProxy() == "" {
+			continue
 		}
 		if sender.StreamSettings == nil {
 			sender.StreamSettings = &internet.StreamConfig{}
 		}
-		if err := s.markStream(sender.StreamSettings); err != nil {
-			s.Close()
-			return nil, err
+		if err := s.markStream(sender.StreamSettings, dial); err != nil {
+			return err
 		}
 		ob.SenderSettings = serial.ToTypedMessage(sender)
 	}
-	return s, nil
+	return nil
 }
 
-func (s *InstanceSockets) markStream(stream *internet.StreamConfig) error {
+func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanceSocketDial) error {
 	opts := stream.SocketSettings
 	if entry, ok := managedSockets.Load(opts.GetInterface()); ok {
 		s.managed = append(s.managed, entry.(*managedSocket))
 	} else {
+		if dial.session && opts != nil {
+			dial.via, opts.DialerProxy = opts.DialerProxy, ""
+		}
 		// A stream's options also reach transport redials with detached contexts.
 		marker := instanceSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
-		instanceSocketDials.Store(marker, instanceSocketDial{s, opts.GetInterface(), opts != nil})
+		dial.interfaceName, dial.hasOptions = opts.GetInterface(), opts != nil
+		instanceSocketDials.Store(marker, dial)
 		s.markers = append(s.markers, marker)
 		if opts == nil {
 			opts = &internet.SocketConfig{}
@@ -122,7 +155,7 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig) error {
 		}
 		settings := msg.(*splithttp.Config)
 		if settings.DownloadSettings != nil {
-			if err := s.markStream(settings.DownloadSettings); err != nil {
+			if err := s.markStream(settings.DownloadSettings, dial); err != nil {
 				return err
 			}
 			transport.Settings = serial.ToTypedMessage(settings)
@@ -141,6 +174,9 @@ func (s *InstanceSockets) Reset() {
 // Close retires the tags and closes every socket still open under them, one
 // after another.
 func (s *InstanceSockets) Close() {
+	if s.direct != nil {
+		s.direct.Close()
+	}
 	for _, marker := range s.markers {
 		instanceSocketDials.Delete(marker)
 	}
@@ -173,6 +209,9 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 		return nil, net.ErrClosed
 	}
 	marked := entry.(instanceSocketDial)
+	if marked.via != "" {
+		return marked.sockets.dialSessionHop(ctx, dst, marked.via)
+	}
 	if marked.hasOptions {
 		opts = proto.CloneOf(opts)
 		opts.Interface = marked.interfaceName
@@ -188,7 +227,7 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 	}
 	dial, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(dials, cancel)
-	conn, err := s.dialServer(dial, &d.DefaultSystemDialer, src, dst, opts)
+	conn, err := marked.open(dial, &d.DefaultSystemDialer, src, dst, opts)
 	stop()
 	cancel()
 	if err != nil {
@@ -212,14 +251,15 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 	return conn, nil
 }
 
-// openServerSocket is a variable for the tests, which look at what it is given.
-var openServerSocket = (*internet.DefaultSystemDialer).Dial
+type socketOpener func(*internet.DefaultSystemDialer, context.Context, xrayNet.Address, xrayNet.Destination, *internet.SocketConfig) (net.Conn, error)
 
-// dialServer opens a socket along the instance's route. An interface the
-// stream's own options name stands.
-func (s *InstanceSockets) dialServer(ctx context.Context, system *internet.DefaultSystemDialer, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
-	if s.route != nil {
-		dialed, interfaceName, err := s.route(ctx, dst)
+var openSocketHook atomic.Pointer[socketOpener]
+
+// open opens a socket along the dial's route. An interface the stream's own
+// options name stands.
+func (dial instanceSocketDial) open(ctx context.Context, system *internet.DefaultSystemDialer, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	if dial.route != nil {
+		dialed, interfaceName, err := dial.route(ctx, dst)
 		if err != nil {
 			return nil, err
 		}
@@ -231,7 +271,10 @@ func (s *InstanceSockets) dialServer(ctx context.Context, system *internet.Defau
 			opts.Interface = interfaceName
 		}
 	}
-	return openServerSocket(system, ctx, src, dst, opts)
+	if open := openSocketHook.Load(); open != nil {
+		return (*open)(system, ctx, src, dst, opts)
+	}
+	return system.Dial(ctx, src, dst, opts)
 }
 
 // Track the socket itself so QUIC and Vision retain its native interfaces.

@@ -71,11 +71,8 @@ func udpDatagramPacket(src, dst netip.AddrPort, payload []byte) []byte {
 func requireSYNAnsweredBehind(t *testing.T, h *xrayTunHandler, burst int) {
 	t.Helper()
 	link := channel.New(512, 1500, "")
-	session, err := startXrayTunStack(channelTun{ep: link}, tunTestOptions(1500), h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(session.close)
+	startTestTunnel(t, channelTun{ep: link}, 1500, h)
+	t.Cleanup(func() { h.flows.end(everyFlow) })
 	src := netip.AddrPortFrom(tunTestApp, 50000)
 	dst := netip.AddrPortFrom(tunTestDest, 5000)
 	payload := make([]byte, 1400)
@@ -109,12 +106,11 @@ func requireSYNAnsweredBehind(t *testing.T, h *xrayTunHandler, burst int) {
 func newHOLHandler(t *testing.T, prof routing.Profile, socksPort int) *xrayTunHandler {
 	t.Helper()
 	inst := startTunInstance(t, prof, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, socksPort, nil)
-	x := &CoreController{}
 	sniffing, err := xrayconfig.AppSniffing(true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, sniffing: sniffing, routing: prof, mark: x.sessionGen.Load()})
+	h, err := newXrayTunHandler(&engineSession{opts: engineOpts{routing: prof}}, inst.Instance, sniffing)
 	if err != nil {
 		t.Fatal(err)
 	}

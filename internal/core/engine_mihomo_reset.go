@@ -6,18 +6,25 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/metacubex/mihomo/component/resolver"
-	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/listener"
+	P "github.com/metacubex/mihomo/constant/provider"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
-	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
-// Liveness can reload mihomo while a start or stop holding coreMutex waits for it.
-var mihomoConfigMu sync.RWMutex
+var (
+	// Liveness can reload mihomo while a start or stop holding coreMutex waits for
+	// it, so what mihomo runs has a lock of its own.
+	mihomoConfigMu sync.RWMutex
+	// mihomoParseMu puts the making of configs in turn: the folder they read
+	// their lists from is mihomo's, not a config's. Seconds with large lists, so
+	// nobody who needs what mihomo runs waits for it. Taken before
+	// mihomoConfigMu.
+	mihomoParseMu sync.Mutex
+)
 
 func mihomoProxy(name string) (C.Proxy, bool) {
 	mihomoConfigMu.RLock()
@@ -26,66 +33,57 @@ func mihomoProxy(name string) (C.Proxy, bool) {
 	return proxy, ok
 }
 
-func (x *CoreController) resetMihomoConnections(mark int64, parse func() (*mihomoCfg.Config, error), apply func(*mihomoCfg.Config, bool)) {
-	mihomoConfigMu.Lock()
-	defer mihomoConfigMu.Unlock()
-	if x.sessionGen.Load() != mark || !x.mihomoSession.runsSession(mark) {
-		return
+const parseLockPoll = 5 * time.Millisecond
+
+// resetConnections has every flow to a server dialed anew, through outbounds
+// made anew. The flows that go direct stay.
+func (r *mihomoRun) resetConnections() {
+	// A stop waits for this loop, on the caller's UI thread.
+	for !mihomoParseMu.TryLock() {
+		if r.session.over.Load() {
+			return
+		}
+		time.Sleep(parseLockPoll)
 	}
-	cfg, err := parse()
+	defer mihomoParseMu.Unlock()
+	cfg, err := r.parse()
 	if err != nil {
 		logfmt.Warnf("[mihomo] cannot rebuild server connections: %v", err)
 		return
 	}
-	mihomoTunnel.OnSuspend()
-	// ApplyConfig always examines the TUN. Its equality check uses the last
-	// applied settings, including the fd already owned by the listener.
-	cfg.General.Tun = listener.LastTunConf
-	closeMihomoProxies()
-	closeMihomoConnections(false)
-	resolvers := []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
-	for i, old := range resolvers {
-		if old != nil && !slices.Contains(resolvers[:i], old) {
-			old.ResetConnection()
-		}
+	detachProxyInbound(cfg)
+
+	mihomoConfigMu.Lock()
+	defer mihomoConfigMu.Unlock()
+	if r.session.over.Load() || mihomoRuns != r {
+		return
 	}
-	apply(cfg, false)
+	mihomoGate.shut()
+	defer mihomoGate.open()
+	mihomoTunnel.OnSuspend()
+	closeMihomoOutbounds(r.config.Proxies, r.config.Providers)
+	r.flows.end(toServerBefore(r.parsed))
+	resetResolvers(r.resolvers)
+	r.config = cfg
+	r.apply(false)
 }
 
-func closeMihomoProxies() {
-	for _, provider := range mihomoTunnel.Providers() {
+func closeMihomoOutbounds(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) {
+	for _, provider := range providers {
 		if closer, ok := provider.(io.Closer); ok {
 			_ = closer.Close()
 		}
 	}
-	for _, proxy := range mihomoTunnel.Proxies() {
+	for _, proxy := range proxies {
 		_ = proxy.Close()
 	}
 }
 
-// all closes every tracked flow. A reset closes a flow whose leaf, chain[0],
-// dials a server and leaves mihomo's own adapters open.
-func closeMihomoConnections(all bool) {
-	var proxies map[string]C.Proxy
-	if !all {
-		proxies = mihomoTunnel.Proxies()
-	}
-	statistic.DefaultManager.Range(func(t statistic.Tracker) bool {
-		if !all && !mihomoServerFlow(proxies, t.Info().Chain) {
-			return true
+// resetResolvers closes the connections of each, named more than once or not.
+func resetResolvers(resolvers []resolver.Resolver) {
+	for i, r := range resolvers {
+		if r != nil && !slices.Contains(resolvers[:i], r) {
+			r.ResetConnection()
 		}
-		_ = t.Close()
-		return true
-	})
-}
-
-func mihomoServerFlow(proxies map[string]C.Proxy, chain C.Chain) bool {
-	if len(chain) == 0 {
-		return false
 	}
-	proxy, ok := proxies[chain[0]]
-	if !ok {
-		return true
-	}
-	return mihomoLeafClass(proxy.Type()) == mihomoLeafServer
 }

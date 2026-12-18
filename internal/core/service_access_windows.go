@@ -91,7 +91,7 @@ func (a *pipeAccess) noteSession(cmd pipeCommand, caller pipeCaller) {
 			a.armAppPipeGraceIfStarterUnsubscribed()
 		}
 	case "engine_stop":
-		if start := a.sessionStart.Load(); start != nil && start.engineID == payload.EngineID && a.sessionStart.CompareAndSwap(start, nil) {
+		if a.sessionStart.Swap(nil) != nil {
 			a.disarmAppPipeGrace()
 		}
 	}

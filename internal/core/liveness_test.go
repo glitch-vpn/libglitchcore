@@ -37,8 +37,8 @@ func TestProbeOnce(t *testing.T) {
 
 func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
 	probing := make(chan struct{})
-	x := &CoreController{}
-	x.startLiveness(livenessParams{
+	s := newTestSession()
+	s.startLiveness(livenessParams{
 		engine:  "test",
 		timings: livenessTimingsQuickAt(10 * time.Millisecond),
 		probe: func(ctx context.Context) (time.Duration, error) {
@@ -51,7 +51,7 @@ func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
 
 	stopped := make(chan struct{})
 	go func() {
-		x.stopLiveness()
+		s.stopLiveness()
 		close(stopped)
 	}()
 	select {
@@ -65,8 +65,8 @@ func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
 // to come up, so the first probe does not sit out the polling interval.
 func TestStartLiveness_ProbesAtOnce(t *testing.T) {
 	probed := make(chan struct{}, 1)
-	x := &CoreController{}
-	x.startLiveness(livenessParams{
+	s := newTestSession()
+	s.startLiveness(livenessParams{
 		engine:  "test",
 		timings: livenessTimingsQuickAt(time.Hour),
 		probe: func(context.Context) (time.Duration, error) {
@@ -77,7 +77,7 @@ func TestStartLiveness_ProbesAtOnce(t *testing.T) {
 			return time.Millisecond, nil
 		},
 	})
-	t.Cleanup(x.stopLiveness)
+	t.Cleanup(s.stopLiveness)
 	select {
 	case <-probed:
 	case <-time.After(2 * time.Second):
@@ -109,10 +109,10 @@ func TestIPv4UntilExitCarriesIPv6_DialsANameAtIPv4UntilTheVerdictCarries(t *test
 		{"IPv4 literal", exitIPv6Pending, "192.0.2.9:443", "tcp 192.0.2.9:443"},
 	}
 	for _, c := range cases {
-		x := &CoreController{}
-		x.exitIPv6.Store(c.state)
+		s := newTestSession()
+		s.exitIPv6.Store(c.state)
 		var dialed string
-		dial := x.ipv4UntilExitCarriesIPv6(func(_ context.Context, network, addr string) (net.Conn, error) {
+		dial := s.ipv4UntilExitCarriesIPv6(func(_ context.Context, network, addr string) (net.Conn, error) {
 			dialed = network + " " + addr
 			return nil, errors.New("stop")
 		}, resolve)
@@ -124,10 +124,10 @@ func TestIPv4UntilExitCarriesIPv6_DialsANameAtIPv4UntilTheVerdictCarries(t *test
 }
 
 func TestIPv4UntilExitCarriesIPv6_AFailedLookupFailsTheProbeWithoutDialling(t *testing.T) {
-	x := &CoreController{}
-	x.exitIPv6.Store(exitIPv6Pending)
+	s := newTestSession()
+	s.exitIPv6.Store(exitIPv6Pending)
 	failed := errors.New("no ip address")
-	dial := x.ipv4UntilExitCarriesIPv6(func(context.Context, string, string) (net.Conn, error) {
+	dial := s.ipv4UntilExitCarriesIPv6(func(context.Context, string, string) (net.Conn, error) {
 		t.Fatal("dialled a name that gave no IPv4 address")
 		return nil, nil
 	}, func(context.Context, string) (netip.Addr, error) { return netip.Addr{}, failed })

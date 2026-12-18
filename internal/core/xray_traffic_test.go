@@ -9,6 +9,8 @@ import (
 	"time"
 
 	xrayStatsApp "github.com/xtls/xray-core/app/stats"
+
+	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
 
 func TestSumOutboundTraffic_DownlinkIsRxUplinkIsTx(t *testing.T) {
@@ -46,8 +48,7 @@ func newXrayStatsManager(t *testing.T, tags []string, bytesPerCounter int64) *xr
 func TestXrayTraffic_ReadsWhileAStartOrStopHoldsTheCore(t *testing.T) {
 	tags := []string{"proxy-0", "proxy-1"}
 	x := &CoreController{}
-	x.xrayTraffic.Store(&xrayTrafficSource{stats: newXrayStatsManager(t, tags, 10), tags: tags})
-	x.xraySession.running.Store(true)
+	x.standIn("xray", 0).run = &xrayRun{stats: newXrayStatsManager(t, tags, 10), profile: &xrayconfig.BuildResult{TrafficTags: tags}}
 
 	rx, tx, running := readTrafficWhileTheCoreIsHeld(t, x)
 	if !running || rx != 20 || tx != 20 {
@@ -55,7 +56,7 @@ func TestXrayTraffic_ReadsWhileAStartOrStopHoldsTheCore(t *testing.T) {
 	}
 }
 
-// Run with -race: the reader and the session's end share only the snapshot.
+// Run with -race: the reader and the session's end share only the session.
 func TestXrayTraffic_ReadsRaceASessionEnding(t *testing.T) {
 	tags := []string{"proxy-0"}
 	x := &CoreController{}
@@ -76,12 +77,8 @@ func TestXrayTraffic_ReadsRaceASessionEnding(t *testing.T) {
 		}()
 	}
 	for range 200 {
-		x.xrayTraffic.Store(&xrayTrafficSource{stats: newXrayStatsManager(t, tags, 1), tags: tags})
-		x.xraySession.running.Store(true)
-		x.coreMutex.Lock()
-		x.xraySession.running.Store(false)
-		x.xrayTraffic.Store(nil)
-		x.coreMutex.Unlock()
+		x.current.Store(&engineSession{x: x, engine: "xray", run: &xrayRun{stats: newXrayStatsManager(t, tags, 1), profile: &xrayconfig.BuildResult{TrafficTags: tags}}})
+		x.current.Store(nil)
 	}
 	close(stop)
 	readers.Wait()
@@ -90,7 +87,7 @@ func TestXrayTraffic_ReadsRaceASessionEnding(t *testing.T) {
 // The plugin asks which engine runs from the UI thread, during a connect too.
 func TestXrayRunning_AnswersWhileAStartHoldsTheCore(t *testing.T) {
 	x := &CoreController{}
-	x.xraySession.startRequested(0)
+	x.starts.begin(engineStart{"xray", 0})
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
 

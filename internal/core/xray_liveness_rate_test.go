@@ -89,7 +89,7 @@ func TestXrayLiveness_FlowsBesideTheExitDoNotKeepItProbed(t *testing.T) {
 	defer exitFlow.Close()
 	go func() { _, _ = io.Copy(io.Discard, exitFlow) }()
 
-	_, txBefore, _ := x.xrayLivenessTraffic()
+	_, txBefore := xrayRunOf(x).users.read()
 	for end := time.Now().Add(window); time.Now().Before(end); time.Sleep(time.Second) {
 		for _, host := range []struct {
 			address string
@@ -102,7 +102,7 @@ func TestXrayLiveness_FlowsBesideTheExitDoNotKeepItProbed(t *testing.T) {
 			}
 		}
 	}
-	_, txAfter, _ := x.xrayLivenessTraffic()
+	_, txAfter := xrayRunOf(x).users.read()
 
 	if txAfter != txBefore {
 		t.Errorf("flows that go direct or are blocked moved the exit's sent bytes by %d", txAfter-txBefore)

@@ -151,7 +151,7 @@ of its own in front of mihomo's DIRECT, the tun2socks variant in the bridge
 before the engine sees the flow. Domain and IP matchers honour tier order
 normally.
 
-On mihomo's own TUN (the main variant, Windows included) mihomo reads the app
+On the core's tunnel (the main variant, Windows included) mihomo reads the app
 behind each flow, and the config writes the process rules ahead of the tiers in
 the same order: a blocked app is refused, an app sent direct meets every tier's
 block and then goes direct, an app sent to the VPN meets them and the local
@@ -171,9 +171,10 @@ answer, and dials only the addresses it checked.
   process is exempt. The private ranges are left out of the TUN's routes when
   the profile keeps local networks direct; the proxy servers are not, so what
   another program sends to a server's address goes through the tunnel. The
-  engine's own sockets are bound to the interface that holds the default route,
-  looked up anew for each connection. With no default route at all a server
-  cannot be reached, one on the local network included. A TUN that has
+  engine's own sockets, to a server or direct, are bound to the interface that
+  holds the default route, or to the one on the address's own network, looked up
+  anew for each connection. With no default route at all only the networks the
+  machine is on can be reached. A TUN that has
   no IPv6 address blocks IPv6 for that reason: with IPv6 off the TUN takes none.
   An echo request to an address beyond the TUN is dropped, so a ping shows no
   latency that crossed no tunnel. A ping of the TUN's own address is answered

@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,95 +22,20 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip"
 	"github.com/metacubex/gvisor/pkg/tcpip/adapters/gonet"
 	"github.com/metacubex/gvisor/pkg/tcpip/header"
-	"github.com/metacubex/gvisor/pkg/tcpip/link/channel"
 	"github.com/metacubex/gvisor/pkg/tcpip/link/pipe"
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
-	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv6"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
-	"github.com/metacubex/gvisor/pkg/tcpip/transport/icmp"
-	"github.com/metacubex/gvisor/pkg/tcpip/transport/tcp"
-	"github.com/metacubex/gvisor/pkg/tcpip/transport/udp"
-	tun "github.com/metacubex/sing-tun"
 	xrayCommonLog "github.com/xtls/xray-core/common/log"
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayStats "github.com/xtls/xray-core/features/stats"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
+	xraySession "github.com/xtls/xray-core/common/session"
+
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
-
-// The app's address on the TUN, and a public address it dials: the TUN stack
-// bounces anything that is not global unicast back to the app, so a flow that
-// is to reach a loopback server goes to this address and the direct outbound
-// redirects it.
-var (
-	tunTestApp  = netip.MustParseAddr("10.10.0.2")
-	tunTestDest = netip.MustParseAddr("203.0.113.10")
-)
-
-const tunTestMTU = 1420
-
-// pipeTun is a TUN device whose far end is a link endpoint the test drives.
-type pipeTun struct{ ep *pipe.Endpoint }
-
-func (t *pipeTun) Read([]byte) (int, error)    { return 0, io.EOF }
-func (t *pipeTun) Write(b []byte) (int, error) { return len(b), nil }
-func (t *pipeTun) Close() error                { return nil }
-
-func (t *pipeTun) WritePacket(pkt *stack.PacketBuffer) (int, error) {
-	var pkts stack.PacketBufferList
-	pkts.PushBack(pkt.Clone())
-	n, err := t.ep.WritePackets(pkts)
-	pkts.DecRef()
-	if err != nil {
-		return 0, errors.New(err.String())
-	}
-	return n, nil
-}
-
-func (t *pipeTun) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, error) {
-	return t.ep, stack.NICOptions{}, nil
-}
-
-// channelTun is a TUN device on a channel endpoint, for a test that reads the
-// stack's replies packet by packet.
-type channelTun struct{ ep *channel.Endpoint }
-
-func (t channelTun) Read([]byte) (int, error)                     { return 0, io.EOF }
-func (t channelTun) Write(b []byte) (int, error)                  { return len(b), nil }
-func (t channelTun) Close() error                                 { return nil }
-func (t channelTun) WritePacket(*stack.PacketBuffer) (int, error) { return 0, nil }
-func (t channelTun) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, error) {
-	return t.ep, stack.NICOptions{}, nil
-}
-
-func tunTestOptions(mtu uint32) tun.Options {
-	return tun.Options{Name: desktopAdapterName, MTU: mtu, Inet4Address: []netip.Prefix{xrayTunPrefix4}}
-}
-
-// tunApps is the app side of the TUN: a gVisor stack whose every packet
-// crosses the pipe into the core's stack.
-func tunApps(t *testing.T, appSide *pipe.Endpoint) *stack.Stack {
-	t.Helper()
-	s := stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4},
-	})
-	if err := s.CreateNIC(1, appSide); err != nil {
-		t.Fatalf("app NIC: %v", err)
-	}
-	if err := s.AddProtocolAddress(1, tcpip.ProtocolAddress{
-		Protocol:          ipv4.ProtocolNumber,
-		AddressWithPrefix: tcpip.AddrFrom4(tunTestApp.As4()).WithPrefix(),
-	}, stack.AddressProperties{}); err != nil {
-		t.Fatalf("app address: %v", err)
-	}
-	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
-	t.Cleanup(s.Close)
-	return s
-}
 
 // redirectFreedom sends every direct outbound to target.
 func redirectFreedom(t *testing.T, cfg *xrayConf.Config, target net.Addr) {
@@ -185,7 +109,7 @@ func startTunInstance(t *testing.T, prof routing.Profile, dns dnsconfig.Config, 
 }
 
 type tunRig struct {
-	x       *CoreController
+	session *engineSession
 	handler *xrayTunHandler
 	apps    *stack.Stack
 	appSide *pipe.Endpoint
@@ -202,12 +126,12 @@ func startTunRig(t *testing.T, inst tunInstance, prof routing.Profile, mtu uint3
 // is set, before the stack starts, so nothing reads it while it is written.
 func startTunRigWithUDPTimeout(t *testing.T, inst tunInstance, prof routing.Profile, mtu uint32, processName func(string, netip.AddrPort) (string, error), udpTimeout time.Duration) *tunRig {
 	t.Helper()
-	x := &CoreController{}
 	sniffing, err := xrayconfig.AppSniffing(true, prof.LocalNetworks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, sniffing: sniffing, routing: prof, mark: x.sessionGen.Load()})
+	owner := &engineSession{opts: engineOpts{routing: prof}}
+	h, err := newXrayTunHandler(owner, inst.Instance, sniffing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,29 +140,19 @@ func startTunRigWithUDPTimeout(t *testing.T, inst tunInstance, prof routing.Prof
 		h.udpTimeout = udpTimeout
 	}
 	coreSide, appSide := pipe.New("", "", mtu)
-	session, err := startXrayTunStack(&pipeTun{ep: coreSide}, tunTestOptions(mtu), h)
-	if err != nil {
-		t.Fatalf("start the TUN stack: %v", err)
-	}
-	t.Cleanup(session.close)
-	return &tunRig{x: x, handler: h, apps: tunApps(t, appSide), appSide: appSide}
+	startTestTunnel(t, &pipeTun{ep: coreSide}, mtu, h)
+	t.Cleanup(func() { h.flows.end(everyFlow) })
+	return &tunRig{session: owner, handler: h, apps: tunApps(t, appSide), appSide: appSide}
 }
 
 func (r *tunRig) dialTCP(t *testing.T, port uint16) (net.Conn, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	return gonet.DialContextTCP(ctx, r.apps, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(tunTestDest.As4()), Port: port}, ipv4.ProtocolNumber)
+	return dialTunTCP(t, r.apps, netip.AddrPortFrom(tunTestDest, port))
 }
 
 func (r *tunRig) dialUDP(t *testing.T, dst netip.AddrPort) *gonet.UDPConn {
 	t.Helper()
-	conn, err := gonet.DialUDP(r.apps, nil, &tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(dst.Addr().As4()), Port: dst.Port()}, ipv4.ProtocolNumber)
-	if err != nil {
-		t.Fatalf("dial udp %s: %v", dst, err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return conn
+	return dialTunUDP(t, r.apps, dst)
 }
 
 func (r *tunRig) udpFlowCount() int {
@@ -305,10 +219,11 @@ func TestXrayTun_CarriesTCPAndUDPAcrossTheStack(t *testing.T) {
 // several segments crosses a TUN narrower than the default.
 func TestXrayTun_CarriesTCPAtTheConfiguredMTU(t *testing.T) {
 	t.Setenv("GLITCH_TUN2SOCKS_MTU", "1280")
-	options, err := xrayTunOptions("android", xrayTunParams{tunFd: 7})
+	asked, err := optsFromRequest(EngineStartRequest{}, "xray")
 	if err != nil {
 		t.Fatal(err)
 	}
+	options := tunnelOptions("android", tunnelSpecOf(asked), 7)
 	if options.MTU != 1280 {
 		t.Fatalf("the TUN's MTU is %d, want the configured 1280", options.MTU)
 	}
@@ -444,7 +359,7 @@ func TestXrayTun_RefusesAfterItsSessionEnds(t *testing.T) {
 	server := tcpEcho(t)
 	prof := routing.Profile{Mode: routing.ModeDirectAll}
 	rig := startTunRig(t, startTunInstance(t, prof, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, server), prof, tunTestMTU, nil)
-	rig.x.clearSessionState()
+	rig.session.end()
 	conn, err := rig.dialTCP(t, 80)
 	if err == nil {
 		_, _ = conn.Write([]byte("late"))
@@ -495,19 +410,14 @@ func echoRequest(src, dst netip.Addr, ident uint16) *stack.PacketBuffer {
 func TestXrayTun_DropsEchoRequestsBeyondTheTUN(t *testing.T) {
 	prof := routing.Profile{Mode: routing.ModeDirectAll}
 	inst := startTunInstance(t, prof, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, nil)
-	x := &CoreController{}
-	h, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, routing: prof, mark: x.sessionGen.Load()})
+	h, err := newXrayTunHandler(&engineSession{opts: engineOpts{routing: prof}}, inst.Instance, xraySession.SniffingRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	coreSide, appSide := pipe.New("", "", tunTestMTU)
 	replies := &packetRecorder{packets: make(chan []byte, 4)}
 	appSide.Attach(replies)
-	session, err := startXrayTunStack(&pipeTun{ep: coreSide}, tunTestOptions(tunTestMTU), h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(session.close)
+	startTestTunnel(t, &pipeTun{ep: coreSide}, tunTestMTU, h)
 	send := func(dst netip.Addr, ident uint16) {
 		var pkts stack.PacketBufferList
 		pkts.PushBack(echoRequest(tunTestApp, dst, ident))
@@ -515,7 +425,7 @@ func TestXrayTun_DropsEchoRequestsBeyondTheTUN(t *testing.T) {
 		pkts.DecRef()
 	}
 
-	send(xrayTunPrefix4.Addr(), 3)
+	send(tunnelPrefix4.Addr(), 3)
 	select {
 	case p := <-replies.packets:
 		if reply := header.ICMPv4(header.IPv4(p).Payload()); reply.Type() != header.ICMPv4EchoReply || reply.Ident() != 3 {
@@ -530,71 +440,6 @@ func TestXrayTun_DropsEchoRequestsBeyondTheTUN(t *testing.T) {
 	case p := <-replies.packets:
 		t.Fatalf("an echo request beyond the TUN drew a reply: % x", p)
 	case <-time.After(time.Second):
-	}
-}
-
-// synSessionOnXrayStack is the session's stack on a test link, with the
-// admission its production wiring arms.
-func synSessionOnXrayStack(t *testing.T, x *CoreController) synSession {
-	t.Helper()
-	inst := startTunInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, 0, nil)
-	h, err := x.newXrayTunHandler(xrayTunParams{instance: inst.Instance, routing: routing.Profile{}, mark: x.sessionGen.Load()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := channel.New(8, 1500, "")
-	session, err := startXrayTunStack(channelTun{ep: link}, tunTestOptions(1500), h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(session.close)
-	return synSession{
-		send: func() {
-			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(synPacket(testDestination))})
-			defer pkt.DecRef()
-			link.InjectInbound(ipv6.ProtocolNumber, pkt)
-		},
-		answer: func(wait time.Duration) (byte, bool) {
-			deadline := time.Now().Add(wait)
-			for time.Now().Before(deadline) {
-				if reply := link.Read(); reply != nil {
-					defer reply.DecRef()
-					return replyFlags(t, reply.ToView().AsSlice()), true
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			return 0, false
-		},
-	}
-}
-
-// The xray stack judges an IPv6 SYN by what the exit is known to carry,
-// before any handshake (B-0481).
-func TestXrayTunStackJudgesIPv6FlowsByTheExit(t *testing.T) {
-	checkStackJudgesByExit(t, func(t *testing.T, x *CoreController) synSession {
-		setSingTunAdmission(x.admitTCPFlow)
-		t.Cleanup(func() { setSingTunAdmission(nil) })
-		return synSessionOnXrayStack(t, x)
-	})
-}
-
-// A session's arming and stop reach the stack with no test installing the
-// admission by hand.
-func TestConfigureIPResolve_ArmsTheXrayTunStackAndStopDisarmsIt(t *testing.T) {
-	x := &CoreController{}
-	x.configureIPResolve(ipResolveConfig{enabled: true})
-	armed := synSessionOnXrayStack(t, x)
-	x.exitIPv6.Store(exitIPv6Absent)
-	armed.send()
-	if flags, answered := armed.answer(time.Second); !answered || flags&tcpFlagRST == 0 {
-		t.Fatalf("an exit without IPv6: flags %#x (answered %v), want a reset", flags, answered)
-	}
-	x.stopIPResolve()
-	x.exitIPv6.Store(exitIPv6Absent) // were the hook left in place, this would reset the SYN
-	stopped := synSessionOnXrayStack(t, x)
-	stopped.send()
-	if flags, answered := stopped.answer(time.Second); !answered || flags&tcpFlagSYN == 0 {
-		t.Fatalf("after the session stopped: flags %#x (answered %v), want SYN+ACK", flags, answered)
 	}
 }
 
@@ -656,10 +501,8 @@ func TestXrayTunnelDial_ExitEchoTakesTheProxyAheadOfTheTiers(t *testing.T) {
 	seen := make(chan string, 8)
 	socksPort := socksRecorder(t, seen)
 	inst := startTunInstance(t, routing.Profile{Mode: routing.ModeDirectAll}, dnsconfig.Config{Servers: []string{"1.1.1.1"}}, socksPort, nil)
-	x := &CoreController{}
-	x.xrayLife, x.xrayLifeCancel = context.WithCancel(context.Background())
-	t.Cleanup(x.endXrayLife)
-	dial := x.xrayTunnelDial(inst.Instance, xrayconfig.ExitEchoTag, x.sessionGen.Load())
+	run := &xrayRun{session: &engineSession{}, inst: inst.Instance, life: context.Background()}
+	dial := run.dial(xrayconfig.ExitEchoTag)
 	conn, err := dial(t.Context(), "tcp", "203.0.113.5:80")
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -688,94 +531,6 @@ func TestResolversOf(t *testing.T) {
 			t.Errorf("resolversOf(%q) = %q, want %q", list, got, want)
 		}
 	}
-}
-
-func TestXrayTunOptions_WindowsLetSingTunOwnTheAdapterRoutesAndDNS(t *testing.T) {
-	p := xrayTunParams{dnsServer: "9.9.9.9", routing: routing.Profile{LocalNetworks: true}, tunFd: -1}
-	options, err := xrayTunOptions("windows", p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !options.AutoRoute || !options.StrictRoute {
-		t.Errorf("auto route %v, strict route %v: both are on, as on mihomo's TUN", options.AutoRoute, options.StrictRoute)
-	}
-	asked, err := options.Inet4DNSAddress()
-	if err != nil || options.DNSMode != tun.DNSModeHijack || len(asked) != 1 || !options.Inet4Address[0].Contains(asked[0]) {
-		t.Errorf("DNS mode %q asks %v (%v), want an address on the adapter's own network %v", options.DNSMode, asked, err, options.Inet4Address)
-	}
-	if len(options.Inet6Address) != 1 {
-		t.Errorf("IPv6 on: addresses %v, want the TUN's IPv6 one", options.Inet6Address)
-	}
-	if !options.StrictRouteLocalNetworksDirect {
-		t.Error("local networks direct, and the strict route does not let local IPv6 pass")
-	}
-	if options.FileDescriptor != 0 {
-		t.Errorf("a Windows TUN carries fd %d", options.FileDescriptor)
-	}
-
-	ranges, err := options.BuildAutoRouteRanges(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(options.Inet4RouteExcludeAddress)+len(options.Inet6RouteExcludeAddress) != 0 ||
-		!slices.Equal(ranges, slices.Concat(options.Inet4RouteAddress, options.Inet6RouteAddress)) {
-		t.Fatal("explicit Windows routes were changed by sing-tun")
-	}
-	routed := func(addr string) bool {
-		for _, r := range ranges {
-			if r.Contains(netip.MustParseAddr(addr)) {
-				return true
-			}
-		}
-		return false
-	}
-	for addr, want := range map[string]bool{
-		"8.8.8.8": true, "203.0.113.9": true, "11.0.0.1": true,
-		"10.1.2.3": false, "172.16.9.9": false, "192.168.1.20": false, // local networks
-	} {
-		if routed(addr) != want {
-			t.Errorf("%s routed into the TUN = %v, want %v", addr, !want, want)
-		}
-	}
-}
-
-func TestXrayTunOptions_WindowsKeepsLocalNetworksOnTheTUNUnlessTheProfileSaysOtherwise(t *testing.T) {
-	options, err := xrayTunOptions("windows", xrayTunParams{routing: routing.Profile{DisableIPv6: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(options.Inet4RouteExcludeAddress) != 0 {
-		t.Errorf("excluded %v with local networks off", options.Inet4RouteExcludeAddress)
-	}
-	if len(options.Inet6Address) != 0 {
-		t.Errorf("IPv6 off: addresses %v; strict route blocks IPv6 only while the TUN has none", options.Inet6Address)
-	}
-	if options.StrictRouteLocalNetworksDirect {
-		t.Error("local networks proxied, and the strict route lets local IPv6 pass")
-	}
-}
-
-func TestXrayTunOptions_AFdIsTheWholeSetupWhereThePlatformRoutes(t *testing.T) {
-	options, err := xrayTunOptions("android", xrayTunParams{tunFd: 42, routing: routing.Profile{LocalNetworks: true}, dnsServer: "9.9.9.9"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if options.FileDescriptor != 42 {
-		t.Errorf("fd %d, want the platform's 42", options.FileDescriptor)
-	}
-	if options.AutoRoute || options.StrictRoute || len(options.Inet4RouteExcludeAddress) != 0 || len(options.DNSServers) != 0 {
-		t.Errorf("options %+v: sing-tun must not route, exclude or set DNS where VpnService does", options)
-	}
-	if _, err := xrayTunOptions("android", xrayTunParams{tunFd: -1}); err == nil {
-		t.Error("a start with no fd opened a TUN")
-	}
-}
-
-// The layer's own stop leaves nothing behind and a second one is harmless.
-func TestStopXrayTunLayer_WithoutASessionIsANoOp(t *testing.T) {
-	x := &CoreController{}
-	x.stopXrayTunLayer()
-	x.stopXrayTunLayer()
 }
 
 // An app a rule sends to the proxy by process tunnels even where the mode

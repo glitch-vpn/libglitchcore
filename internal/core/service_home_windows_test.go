@@ -91,6 +91,64 @@ func testServiceHome(t *testing.T) serviceHome {
 	return home
 }
 
+// The session that runs keeps its folder through a start or a change asked for
+// beside it: mihomo reads the lists again at every reset. A change whose caller
+// has the same files runs in that folder too.
+func TestServiceHome_KeepsTheFolderOfTheSessionThatRuns(t *testing.T) {
+	home := testServiceHome(t)
+	caller := t.TempDir()
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(caller, name), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage := func(dir, same string, inUse ...string) string {
+		t.Helper()
+		folder, err := home.stageSession(dir, same, inUse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return folder
+	}
+	stands := func(folder string) bool {
+		_, err := os.Stat(folder)
+		return err == nil
+	}
+	write("geoip.dat", "lists")
+	running := stage(caller, "")
+	if next := stage(caller, running, running); next != running {
+		t.Error("the same files were staged once more")
+	}
+	if _, err := home.stageSession(t.TempDir(), running, []string{running}); err == nil || !stands(running) {
+		t.Errorf("a folder with no geo file: %v, the running session's folder stands %v", err, stands(running))
+	}
+	for name, change := range map[string]func(){
+		"another file beside": func() { write("geosite.dat", "sites") },
+		"another length":      func() { write("geoip.dat", "longer lists") },
+		"another content":     func() { write("geoip.dat", "ListS") },
+	} {
+		_ = os.Remove(filepath.Join(caller, "geosite.dat"))
+		write("geoip.dat", "lists")
+		change()
+		next := stage(caller, running, running)
+		if next == running {
+			t.Errorf("%s: the change runs on the files from before", name)
+		}
+		if !stands(running) {
+			t.Errorf("%s: the running session has lost its folder", name)
+		}
+	}
+	if next := stage("", running, running); next == running {
+		t.Error("a change with no geo folder runs on the files from before")
+	}
+	write("geoip.dat", "lists")
+	stage(caller, "", "")
+	if stands(running) {
+		t.Error("the folder of an ended session is kept")
+	}
+}
+
 func TestServiceHome_PrepareCreatesOrAdoptsOwnRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "root")
 	me := createdObjectOwner(t)
@@ -127,7 +185,7 @@ func TestServiceHome_StageCopiesTheCallersGeoFiles(t *testing.T) {
 	caller := t.TempDir()
 	writePlaceholderGeoFiles(t, caller)
 
-	session, err := home.stageSession(caller)
+	session, err := home.stageSession(caller, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,10 +218,10 @@ func TestServiceHome_StageRefusesAGeoFolderBehindAJunction(t *testing.T) {
 	link := filepath.Join(base, "link")
 	makeJunction(t, link, real)
 
-	if _, err := home.stageSession(link); err == nil || !strings.Contains(err.Error(), "reparse point") {
+	if _, err := home.stageSession(link, "", nil); err == nil || !strings.Contains(err.Error(), "reparse point") {
 		t.Fatalf("a folder reached through a junction must be refused, got %v", err)
 	}
-	if _, err := home.stageSession(filepath.Join(link, "..", "real")); err != nil {
+	if _, err := home.stageSession(filepath.Join(link, "..", "real"), "", nil); err != nil {
 		t.Fatalf("the same folder by its own path: %v", err)
 	}
 }
@@ -176,7 +234,7 @@ func TestServiceHome_StageTakesAFolderWithOneGeoFile(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(caller, name), []byte("geo"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			session, err := home.stageSession(caller)
+			session, err := home.stageSession(caller, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -191,7 +249,7 @@ func TestServiceHome_StageTakesAFolderWithOneGeoFile(t *testing.T) {
 func TestServiceHome_StageRefusesAFolderWithNoGeoFile(t *testing.T) {
 	home := testServiceHome(t)
 	for _, caller := range []string{t.TempDir(), filepath.Join(t.TempDir(), "gone")} {
-		if _, err := home.stageSession(caller); err == nil {
+		if _, err := home.stageSession(caller, "", nil); err == nil {
 			t.Fatalf("%s holds no geo file and must be refused", caller)
 		}
 	}
@@ -203,7 +261,7 @@ func TestServiceHome_StageRefusesAFolderWithNoGeoFile(t *testing.T) {
 
 func TestServiceHome_StageWithoutAFolderGivesAnEmptySession(t *testing.T) {
 	home := testServiceHome(t)
-	session, err := home.stageSession("")
+	session, err := home.stageSession("", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,11 +273,11 @@ func TestServiceHome_StageWithoutAFolderGivesAnEmptySession(t *testing.T) {
 
 func TestServiceHome_StageRemovesEarlierSessions(t *testing.T) {
 	home := testServiceHome(t)
-	first, err := home.stageSession("")
+	first, err := home.stageSession("", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := home.stageSession("")
+	second, err := home.stageSession("", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +303,7 @@ func TestServiceHome_UnpreparedRefusesEveryStart(t *testing.T) {
 	serviceDataHome = serviceHome{}
 	t.Cleanup(func() { serviceDataHome = previous })
 	req := EngineStartRequest{Opts: map[string]string{}}
-	if got := stageGeoAssets(&req); got != serviceHomeUnavailableReply {
+	if got := stageGeoAssets(&CoreController{}, &req); got != serviceHomeUnavailableReply {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -255,7 +313,7 @@ func TestServiceHome_StageRewritesTheRequestToTheSession(t *testing.T) {
 	caller := t.TempDir()
 	writePlaceholderGeoFiles(t, caller)
 	req := EngineStartRequest{Opts: map[string]string{"geoAssetsDir": caller}}
-	if got := stageGeoAssets(&req); got != "" {
+	if got := stageGeoAssets(&CoreController{}, &req); got != "" {
 		t.Fatalf("refused: %s", got)
 	}
 	if rel, err := filepath.Rel(home.root, req.Opts["geoAssetsDir"]); err != nil || !filepath.IsLocal(rel) {
@@ -291,7 +349,7 @@ func TestServiceHome_StageRefusesASessionsFolderPlantedAsAJunction(t *testing.T)
 	}
 	makeJunction(t, filepath.Join(home.root, serviceSessionsFolder), victim)
 
-	if _, err := home.stageSession(""); err == nil || !strings.Contains(err.Error(), "reparse point") {
+	if _, err := home.stageSession("", "", nil); err == nil || !strings.Contains(err.Error(), "reparse point") {
 		t.Fatalf("a planted sessions junction must be refused, got %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(victim, "keep.txt")); err != nil {
@@ -312,7 +370,7 @@ func TestServiceHome_StageUnlinksAJunctionInsideSessionsWithoutWalkingIt(t *test
 	link := filepath.Join(sessions, "planted")
 	makeJunction(t, link, victim)
 
-	if _, err := home.stageSession(""); err != nil {
+	if _, err := home.stageSession("", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(victim, "keep.txt")); err != nil {
@@ -333,7 +391,7 @@ func TestServiceHome_StageRefusesASessionsFolderOwnedByAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 	home.owners = []*windows.SID{system}
-	if _, err := home.stageSession(""); err == nil || !strings.Contains(err.Error(), "not owned") {
+	if _, err := home.stageSession("", "", nil); err == nil || !strings.Contains(err.Error(), "not owned") {
 		t.Fatalf("a sessions folder of another owner must be refused, got %v", err)
 	}
 }
@@ -349,7 +407,7 @@ func TestServiceHome_StageRefusesAnOversizedGeoFile(t *testing.T) {
 	if err := os.Truncate(oversized, geoAssetFileSizeLimit+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := home.stageSession(caller); err == nil || !strings.Contains(err.Error(), "over") {
+	if _, err := home.stageSession(caller, "", nil); err == nil || !strings.Contains(err.Error(), "over") {
 		t.Fatalf("an oversized file must be refused, got %v", err)
 	}
 }
@@ -364,7 +422,7 @@ func TestServiceHome_StageRefusesAPathOffALocalDrive(t *testing.T) {
 		`C:geo`,
 		`\geo`,
 	} {
-		if _, err := home.stageSession(dir); err == nil || !strings.Contains(err.Error(), "local drive") {
+		if _, err := home.stageSession(dir, "", nil); err == nil || !strings.Contains(err.Error(), "local drive") {
 			t.Fatalf("%s must be refused before any open, got %v", dir, err)
 		}
 	}
@@ -406,12 +464,12 @@ func TestServiceHome_TakesAPathSpelledWithShortNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	writePlaceholderGeoFiles(t, caller)
-	if _, err := home.stageSession(caller); err != nil {
+	if _, err := home.stageSession(caller, "", nil); err != nil {
 		t.Fatalf("stage: %v", err)
 	}
 	link := filepath.Join(base, "a junction with a long name")
 	makeJunction(t, link, caller)
-	if _, err := home.stageSession(shortPathOf(t, link)); err == nil || !strings.Contains(err.Error(), "reparse point") {
+	if _, err := home.stageSession(shortPathOf(t, link), "", nil); err == nil || !strings.Contains(err.Error(), "reparse point") {
 		t.Fatalf("a junction spelled by its short name must be refused, got %v", err)
 	}
 }

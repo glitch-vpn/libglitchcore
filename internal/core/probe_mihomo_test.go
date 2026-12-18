@@ -55,9 +55,9 @@ func TestMihomoProbeDial_ALookupNeverLeavesFromTheDevice(t *testing.T) {
 			}
 			executor.ApplyConfig(cfg, true)
 
-			x := &CoreController{}
-			x.exitIPv6.Store(exitIPv6Pending)
-			dial := x.mihomoProbeDial(links, inbound, x.sessionGen.Load())
+			s := &engineSession{links: links}
+			s.exitIPv6.Store(exitIPv6Pending)
+			dial := s.mihomoProbeDial(inbound)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if conn, err := dial(ctx, "tcp", "probe.test:80"); err == nil {

@@ -15,13 +15,13 @@ import (
 )
 
 func TestInstanceSocketResetClosesTCPAndUDP(t *testing.T) {
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil)
+	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(sockets.Close)
 	stream := &internet.StreamConfig{}
-	if err := sockets.markStream(stream); err != nil {
+	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets}); err != nil {
 		t.Fatal(err)
 	}
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
@@ -66,12 +66,12 @@ func TestInstanceSocketResetClosesTCPAndUDP(t *testing.T) {
 // A dial under a retired tag, as a transport's detached retry makes after the
 // instance closed, is refused before it reaches the network.
 func TestRetiredTagRefusesADial(t *testing.T) {
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil)
+	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stream := &internet.StreamConfig{}
-	if err := sockets.markStream(stream); err != nil {
+	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets}); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -109,13 +109,13 @@ func TestRetiredTagRefusesADial(t *testing.T) {
 // A probe that closes retires its own tags only: the sockets of a session
 // running beside it stay open.
 func TestProbeCloseLeavesASessionsSocketsOpen(t *testing.T) {
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil)
+	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(sockets.Close)
 	stream := &internet.StreamConfig{}
-	if err := sockets.markStream(stream); err != nil {
+	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets}); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

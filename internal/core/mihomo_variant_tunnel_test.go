@@ -4,7 +4,7 @@ package core
 
 import "testing"
 
-// Without the with_tun2socks tag mihomo runs on its own TUN on every platform:
+// Without the with_tun2socks tag mihomo runs on the core's tunnel on every platform:
 // no environment switch hands it to a bridge.
 func TestMihomoUsesNoBridgeWithoutTheTun2socksTag(t *testing.T) {
 	t.Setenv("GLITCH_MIHOMO_ANDROID_BRIDGE", "1")

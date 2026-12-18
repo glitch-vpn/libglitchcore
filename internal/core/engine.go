@@ -76,8 +76,11 @@ type engineOpts struct {
 	managedServerDNS bool
 	routing          routing.Profile
 	dns              dnsconfig.Config
+	dnsServer        string // the request's plain resolvers, beside the intent
+	logLevel         int
 	strategy         string // balancer strategy ("" = engine default)
 	proxyPort        int    // >0 = loopback proxy mode, no TUN
+	tunMTU           int    // what SetTun2SocksConfig said when the session was asked for
 	// fake-IP->domain mapping is never disabled (fake-ip can't route without it).
 	sniffing bool
 	probeURL string
@@ -127,12 +130,16 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		}
 	}
 	managedServerDNS := managedCapable && policy != nil
+	tunMTU, _ := currentTun2SocksConfig()
 	return engineOpts{
 		managedServerDNS: managedServerDNS,
 		routing:          prof,
 		dns:              dns,
+		dnsServer:        req.DNS,
+		logLevel:         req.LogLevel,
 		strategy:         o["balancerStrategy"],
 		proxyPort:        proxyPortFromOpts(o),
+		tunMTU:           tunMTU,
 		sniffing:         sniffing,
 		probeURL:         probeURLOpt(o["probeUrl"]),
 		liveness:         livenessTimingsFromOpts(o),
@@ -190,20 +197,20 @@ type Engine interface {
 	Start(x *CoreController, req EngineStartRequest) int32
 	Stop(x *CoreController) int32
 	IsRunning(x *CoreController) int32
-	Traffic(x *CoreController) (rx, tx uint64, ok bool) // never IPC-forwarded
 }
 
 var engineRegistry = map[string]Engine{}
 
 func registerEngine(e Engine) { engineRegistry[e.ID()] = e }
 
+// readEngineTraffic is the session of this process, never the service's.
 func (x *CoreController) readEngineTraffic() (rx, tx uint64, running bool) {
-	for _, e := range engineRegistry {
-		if rx, tx, ok := e.Traffic(x); ok {
-			return rx, tx, true
-		}
+	s := x.current.Load()
+	if s == nil {
+		return 0, 0, false
 	}
-	return 0, 0, false
+	rx, tx = s.traffic()
+	return rx, tx, true
 }
 
 func proxyPortFromOpts(o map[string]string) int {
@@ -308,6 +315,9 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		logfmt.Errorf("[Engine] start rejected: unknown engine %q", id)
 		return glitchCoreResultError
 	}
+	if sessionSwapAsked(req) {
+		return x.requestSessionChange(id, req)
+	}
 	policy, seedErr := ownTrafficFromRequest(req)
 	if seedErr != nil {
 		reason := owntraffic.Reason(seedErr)
@@ -340,6 +350,32 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		endServiceHoldForProxy()
 	}
 	return e.Start(x, req)
+}
+
+// requestSessionChange asks the process that has the session. The paths the app
+// borrows live until the change is made, so nothing of them is touched here: a
+// client hears of it as the service's own go.
+func (x *CoreController) requestSessionChange(id string, req EngineStartRequest) int32 {
+	if !useServiceIPC || x.anyLocalEngineRunning() {
+		return x.changeSession(id, req)
+	}
+	if proxyPortFromOpts(req.Opts) > 0 {
+		return glitchCoreResultReplace
+	}
+	result, err := serviceSessionChange(id, req)
+	if err != nil {
+		logfmt.Errorf("[Engine] service change to %q failed: %v", id, err)
+		if errors.Is(err, errServiceUnavailable) {
+			return glitchCoreResultServiceUnavailable
+		}
+		return glitchCoreResultError
+	}
+	if policy, err := ownTrafficFromRequest(req); err == nil && result == glitchCoreResultSuccess {
+		if err := installOwnTrafficPolicy(policy); err != nil {
+			logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
+		}
+	}
+	return result
 }
 
 // Stops whichever process actually runs the engine: an in-process (proxy-mode)
@@ -383,6 +419,9 @@ func (x *CoreController) engineIsRunning(id string) int32 {
 }
 
 func (x *CoreController) activeEngineID() string {
+	if s := x.current.Load(); s != nil {
+		return s.engine
+	}
 	for id := range engineRegistry {
 		if x.engineIsRunning(id) == glitchCoreResultSuccess {
 			return id
@@ -401,6 +440,9 @@ func coreCapabilities() string {
 	features := []string{"serverEvent", "ipEvent", "routeTargets", "linkRelay", "linkCheck"}
 	if ownTrafficEnabled() {
 		features = append(features, "ownTrafficV1")
+	}
+	if sessionSwapSupported {
+		features = append(features, "sessionSwap")
 	}
 	if hotspotSupported {
 		features = append(features, "hotspotSharing")

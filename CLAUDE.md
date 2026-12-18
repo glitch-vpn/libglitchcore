@@ -13,7 +13,8 @@ consumed by the Flutter plugin
 version + sha256. Platforms: Android, Windows, Linux.
 
 The FFI shell is `main.go` (package main, cgo exports). Everything else lives
-under `internal/`. One `CoreController`, one engine at a time.
+under `internal/`. One `CoreController`, one session at a time, which another
+can take the place of while the tunnel stands (*Changing the session*).
 
 ### Decisions already made — do not re-litigate
 
@@ -21,7 +22,7 @@ under `internal/`. One `CoreController`, one engine at a time.
 |---|---|
 | FFI surface | **Frozen by default.** New data flows ride the status port as new event codes; new knobs ride `EngineStart`'s `Opts` map. A new C export is a last resort: it changes `libglitchcore.h`, forces ffigen regen in the plugin (CI fails on drift) and needs a service IPC command on Windows |
 | Engine composition | Negative build tags `no_xray` / `no_mihomo`; the tagless build links everything. `with_gvisor` is always on in real builds and tests |
-| TUN layer | One per binary, never both. The main variant (no tag) runs both engines on our sing-tun fork (`github.com/glitch-vpn/sing-tun`): mihomo natively, xray fed from sing-tun's gVisor stack into its dispatcher, and links no tun2socks; sing-tun's Wintun binding creates the adapter. The tag `with_tun2socks` puts both on the tun2socks bridge instead, with the bridge's own Wintun binding. "One Wintun binding" means one binding drives the adapter in a process: a package a build links but never calls (sing-tun's Wintun in the alternative, reached through mihomo's listener) does not count. On Windows the main variant's binding loads the `wintun.dll` beside the module that holds the core, by full path and never from the search path (the tun2socks variant's upstream binding loads by name from the executable's directory); no copy of Wintun is built into a binary. The service and an elevated in-process core create the adapter once, in the background (`KeepDesktopAdapter`, which `InitializeController` and the service call, never `Initialize`, so a test cannot create one), under `desktopAdapterGate`; the fork's `New` starts every session of both engines on it, and a session's close clears the routes, addresses and DNS set by hand and leaves the device (and what Windows gives an interface), which goes with the process or the service's orderly stop. A connect tries a failed create again under the gate (`claimDesktopAdapter`, both engines), and a connect that finds the name held by another process fails before either engine builds anything, with the reason in the status (`errAdapterHeld`, naming the other core), rather than run on an adapter that goes with its owner. The keeper is built only where sing-tun drives the TUN (the tun2socks bridge creates its own adapter). xray-core's TUN, WireGuard and masque packages link `golang.zx2c4.com/wintun`, which no config the core builds uses: `go.mod` replaces it with `third_party/wintun`, a stub that refuses every call in the main variant and the upstream binding, copied, under `with_tun2socks`; the CI guard holds the linked package to the stub's file list. `make build TUN_LAYER=tun2socks` builds the alternative. CI builds and tests every composition in both variants |
+| TUN layer | One per binary, never both. The main variant (no tag) runs both engines on our sing-tun fork (`github.com/glitch-vpn/sing-tun`): the core's own tunnel (*The tunnel*) hands each the flows of sing-tun's gVisor stack, xray at its dispatcher and mihomo at its TUN listener's handler, and it links no tun2socks; sing-tun's Wintun binding creates the adapter. The tag `with_tun2socks` puts both on the tun2socks bridge instead, with the bridge's own Wintun binding. "One Wintun binding" means one binding drives the adapter in a process: a package a build links but never calls (sing-tun's Wintun in the alternative, reached through mihomo's listener) does not count. On Windows the main variant's binding loads the `wintun.dll` beside the module that holds the core, by full path and never from the search path (the tun2socks variant's upstream binding loads by name from the executable's directory); no copy of Wintun is built into a binary. The service and an elevated in-process core create the adapter once, in the background (`KeepDesktopAdapter`, which `InitializeController` and the service call, never `Initialize`, so a test cannot create one), under `desktopAdapterGate`; the fork's `New` starts every session of both engines on it, and a session's close clears the routes, addresses and DNS set by hand and leaves the device (and what Windows gives an interface), which goes with the process or the service's orderly stop. A connect tries a failed create again under the gate (`claimDesktopAdapter`, both engines), and a connect that finds the name held by another process fails before a device is opened, with the reason in the status (`errAdapterHeld`, naming the other core), rather than run on an adapter that goes with its owner. The keeper is built only where sing-tun drives the TUN (the tun2socks bridge creates its own adapter). xray-core's TUN, WireGuard and masque packages link `golang.zx2c4.com/wintun`, which no config the core builds uses: `go.mod` replaces it with `third_party/wintun`, a stub that refuses every call in the main variant and the upstream binding, copied, under `with_tun2socks`; the CI guard holds the linked package to the stub's file list. `make build TUN_LAYER=tun2socks` builds the alternative. CI builds and tests every composition in both variants |
 | Licensing | Repo is MIT; compositions with mihomo are GPL-3.0 combined works via `sing`, and so is every main-variant composition with xray, which links sing-tun. Only the xray-only tun2socks variant is GPL-free (the person, 2026-11-05). CI `go list -deps` guards keep excluded engines out of the link, and tun2socks out of the main variant |
 | Deploy builds | A release's libraries come from CI's `make build` (Docker). A Windows machine with mingw and the Dart headers builds the Windows DLL, the service and Wintun into `build_output/ffi/windows` by hand, with the Makefile's tags and ldflags, for an app walked on a local link (`LIBGLITCHCORE_LOCAL`) before a release |
 | Windows elevation | Client library forwards engine commands to the `GlitchVpnCore` system service over named pipes (`useServiceIPC`); proxy mode stays in-process |
@@ -125,9 +126,10 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 305 | PingResultEvent | `{"runId","index","engine","alive","delayMs"[,"error"]}` — one result as each link probe finishes |
 | 400/401 | LogEvent/LogError | logfmt JSON `{ts,level,component,message}`; 401 is level error or fatal; the only codes gated by verbosity |
 | 402 | ConnEvent | connection inspector record |
-| 500–507 | Engine lifecycle | text; `[<engine>] <what>`. 504 ends with `: TUN still open` when xray's TUN layer did not close within the stop's 5 s: an old reader can still take packets from the platform's TUN |
+| 500–507 | Engine lifecycle | text; `[<engine>] <what>`. 504 ends with `: TUN still open` when the tunnel did not close within the stop's 5 s: an old reader can still take packets from the platform's TUN |
 | 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first) and the service has answered, so what was set on the service is to be set again |
 | 509 | ServiceGone | text `[service] Gone`; Windows client builds: the service process that took the client's last subscription or engine start is no longer the service's (not running, uninstalled, or another process id). Once for each process, within half a second of its end, and before 508 when another process took its place. A pipe that breaks, is busy or refuses access with the same process behind it says nothing. It tells nothing about a session: the caller asks `EngineIsRunning` |
+| 510 | SessionSwapEvent | `{"phase":"switching"\|"switched"\|"failed","engine","from"[,"reason":"start"\|"superseded"][,"text"]}` — the steps of a change of session under a standing tunnel, see *Changing the session*. `text` comes with `start` |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
 | 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
 
@@ -162,8 +164,8 @@ an IPv4 one and an IPv6-only one is not; a socket on another loopback address,
 on `[::1]`, or another program's outgoing connection that has the port as its
 local port is no conflict.
 
-`EngineStart` and `EngineIsRunning` return 0, 1 or 2
-(`glitchCoreResult*`). 2 is `glitchCoreResultServiceUnavailable`, on Windows
+`EngineStart` and `EngineIsRunning` return 0, 1 or 2, and a start with
+`"swap":"1"` also 3 (`glitchCoreResult*`). 2 is `glitchCoreResultServiceUnavailable`, on Windows
 client builds only. A start returns it when the service did not get the request
 or its answer did not arrive, and emits no 502; a start the service refused is
 1 with its 502. `EngineIsRunning` returns it when the service gave no usable
@@ -191,6 +193,66 @@ and reports `engine`, `alive`, `delayMs` and `error` when present. Use a unique
 probes. The original run's reply includes results from probes that started,
 including any canceled in flight. An unknown or finished ID is a no-op.
 
+### The tunnel
+
+`tunnel` (`tunnel.go`) is the device, or the start's copy of the platform's fd,
+the claim on the desktop adapter and the gVisor stack. It belongs to the core:
+a session gets its flows from the tunnel's `flowSwitch`, which points at one
+session at a time, and never sees the device. `tunnelSpec` is all that a tunnel
+takes from a session, and names no server, resolver or rule: what makes two
+sessions need different tunnels goes there and nowhere else. A connection stays
+with the session that took it; a datagram goes to the one pointed at when it
+arrives. An echo request is dropped in the switch, for every engine.
+
+Mihomo's own TUN stays off (`raw.Tun` is never enabled). What its listener did
+beside the flows is here: `newMihomoFlows` is its handler, with every query for
+port 53 answered by its resolver; `dialMihomoBesideTunnel`, called before the
+config is applied, binds its sockets by `outsideNetwork`, has it read the
+interfaces anew at every change of the network and reset its resolvers'
+connections when the default one moves, and keeps the tunnel's own resolver out
+of its system lookups. A start applies the config first and opens
+the tunnel last, so the first flow meets a running engine; a stop closes the
+tunnel first. `outsideNetwork` exists only where the core routes the tunnel
+itself: netlink, which its monitor needs, is closed to apps on Android.
+
+### Changing the session
+
+`EngineStart` with the opt `"swap":"1"` puts a session in the place of the
+running one, of the same engine or the other, and the tunnel stands through it
+(`session_change.go`, `session_handover.go`). It is no reconnect: not one of
+500–504 is sent, so the hotspot, the clock and the app's status do not move.
+
+- It answers 3 (`glitchCoreResultReplace`), with nothing touched and nothing
+  said, when the tunnel cannot stand: no session is up, either side is a proxy
+  session, the request brings a new `tunFd`, or `tunnelSpec` differs. The
+  caller then stops and starts, with its hold (*Traffic block*). The
+  tun2socks variant always answers 3 and lacks the capability `sessionSwap`. A
+  Windows client asks the service whether it knows the opt (`ping`) before it
+  sends it, and answers 3 itself for one that does not.
+- Every other answer begins a change: 510 `switching`, then one end, before
+  the next change begins. `switched` comes after 304 and the new session's 302,
+  and 303 follows once its link is up; stats (300) are the old session's before
+  it and the new one's, from nothing, after it. If the new engine cannot start,
+  the core restarts the old configuration before sending `failed` with reason
+  `start`. Its counters, duration and last exit address carry on. A superseded
+  change ends with `failed` and reason `superseded`. After a stop's 503 no 510
+  comes.
+- Under `coreMutex`, the flow switch holds new TCP connections and queues
+  datagrams while the old engine closes and the new one starts. The tunnel and
+  its routes stand throughout. All old connections close, including direct
+  ones. A later change takes over the waiting flows. If neither engine can be
+  started, the tunnel keeps holding traffic until another change succeeds or
+  the caller stops.
+- The new engine takes flows as soon as it runs. Its link state comes from
+  liveness after the change. Delivery of the lifecycle events is serialized
+  by `turn`; the sink must avoid calling start, stop or replay from them.
+- Mihomo holds one config for the process. A liveness reset suspends its
+  tunnel while applying the config. The reset's `mihomoGate` holds traffic
+  through that interval.
+- The service stages a change's geo files in the running session's own folder
+  when they are the same, and never removes the folder of a session that runs
+  or is about to.
+
 ### Fake addresses
 
 An app keeps the address fake-ip gave it for longer than a session lasts, so
@@ -212,14 +274,19 @@ address (`xrayconfig/dns.go`, `mihomoconfig.go`).
 
 The tunnel's routes name no server, so a server's socket left unbound enters
 the tunnel it carries and loops. Every socket xray opens toward a server, of any
-transport, passes `InstanceSockets.dialServer`, which asks the session's
-`ServerRoute` (`xrayServerRoute`) just before it opens it: the interface with
+transport, passes `instanceSocketDial.open`, which asks the session's
+`SocketRoute` (`xrayServerRoute`) just before it opens it: the interface with
 the machine's default route at that moment, and an address for a name. The
 config holds no interface for a server. A transport that dials by a way of its
 own has to be brought there (`server_route_test.go` lists those that do pass).
-With no default route the dial is refused. A loopback server stays unbound. Mihomo
-binds its own the same way. The direct outbounds keep the interface and the
-source address the session started with.
+An address on a network of the machine's own is reached by that network's
+adapter (`interfaceOutside`). With no default route any other dial is refused. A
+loopback server stays unbound. Mihomo's sockets ask the same function.
+
+The direct outbounds' sockets ask `xrayDirectRoute` in the same place, so they
+too leave by the interface that is the default as they open. A server-connection
+reset leaves direct sockets open. Ending the session closes them. A direct name is dialed at its IPv4 address where it has one
+(`DirectIPv4First`).
 
 While a tunnel stands, as with the switch on or a hold, a server's name is asked
 of the physical interface's resolvers, at the start and at a dial by name
@@ -342,8 +409,8 @@ probe only where that is silent (`liveness.go`). The counters it reads never con
 probes or the exit echo: on xray they are taken at the dispatcher (`xray_user_traffic.go`, a flow
 entering as `ExitEchoTag` is left out) and count a flow in both directions only once its route has
 reached the main exit's outbounds, holding what it sent until then, so a flow routed direct, blocked or to
-another server counts nothing; on mihomo, `carriedByExit` leaves out DIRECT, REJECT and every other
-leaf outbound. Do not read xray's outbound counters for it: they include the proxy protocol's replies
+another server counts nothing; on mihomo the main exit's own outbounds count,
+and leave out a dial that names no user's source (a probe, a group's health check, its DNS client). Do not read xray's outbound counters for it: they include the proxy protocol's replies
 and mux end frames. A probe the silence asks for is at least 5 s after the last round and waits twice as
 long each time the link is found alive with nothing coming back, up to `livenessIntervalSec`, starting
 over when bytes arrive after sends. After a round that failed, a round sends one probe, not two, and
@@ -367,41 +434,51 @@ continues it. Each reset wakes a fresh probe, including a reset requested by
 Android's `GlitchVpnService.nativeEngineUnderlyingNetwork`. Xray closes
 the session's tracked TCP and UDP sockets. Mihomo parses its session config
 again, closes the old outbounds and the tracked flows that end at a server
-outbound, and applies the new outbounds with `force=false` and the already
-applied TUN settings. Mihomo keeps the listener when its TUN config compares
-equal.
+outbound, and applies the new outbounds with `force=false`. The tunnel stands
+through it.
 
 ### Controller concurrency
 
-- `coreMutex` guards engine start/stop bodies; quick flags are atomics.
+- `coreMutex` guards the bodies of starts, changes and stops; quick flags are
+  atomics. Locks are taken in the order `coreMutex`, `turn`, `statsMu`,
+  `mihomoParseMu`, `mihomoConfigMu`.
   `emitStatus` takes only the deferred queue's leaf lock, never held across a
   callback, and is safe under `coreMutex`.
-- `mihomoConfigMu` serializes Mihomo config changes with liveness resets. A
-  reset holds it without taking `coreMutex`, which may be held by a stop
-  waiting on liveness.
+- `mihomoConfigMu` serializes what Mihomo runs: starts, changes, stops and
+  liveness resets. A reset holds it without taking `coreMutex`, which may be
+  held by a stop waiting on liveness. The parsing of a config, long with large
+  lists, has `mihomoParseMu` instead.
 - While an FFI export runs (`inFFICall`), callbacks are deferred to one
   goroutine that delivers them in order (`deferredStatus`) — never invoke the
   sink synchronously from a leaf FFI call, and never drop an event for it.
 - Every background loop follows the quit/done channel pattern (see
   `startLiveness` / `startSelectionWatch`): close(quit), wait done, and stop
   watchers **before** closing the engine instance they read.
-- Session state (`serverSelJSON`, `ipStateJSON`) is cached on the controller,
-  cleared via `clearSessionState` on stop and failed starts, and replayed by
-  `replaySession` — on already-running starts, on status-port registration,
-  and via the `replay_session` IPC command; it reports Connected only for an
-  engine whose instance is up, as a start still in flight reports for itself.
-  `clearSessionState` bumps
-  `sessionGen`, which is how a start that raced a stop tears down what it
-  armed too late (`abortStaleEngineSession`).
-- Each engine keeps an `engineSession` (`engine_session.go`) with one set of
-  rules: a start counts as running from its request, so a stop then is taken;
-  "already running" only for the current session's instance, and an earlier
-  session's instance is replaced under `coreMutex`; a stop leaves an instance
+- An `engineSession` (`session.go`) is one run of an engine and all that belongs
+  to it: what it was started from, the engine as it runs (`engineRun`), its
+  counters, its loops and the state it shows. During a change the old session
+  stays current for replay and stats while its engine is stopped. Mihomo
+  counts and tracks its session's flows at its outbounds (`followOutbounds`).
+- The controller's `current` session is the one a client is told about and
+  whose numbers it reads; another one's events go nowhere (`emit`). Its state
+  is replayed by `replaySession` — on already-running starts, on status-port
+  registration, and via the `replay_session` IPC command. It reports Connected
+  for the logical session during a change, including its cached state and the
+  pending `switching` event. A fresh start in flight reports for itself.
+- A session ends in two halves: `end` at once, after which it dials nothing
+  (`over`) and none of its loops run, then `closeCurrentLocked`, which closes
+  the tunnel and the engine. `sessionGen` moves with the first half, which is
+  how a start that raced a stop ends the session it made too late
+  (`finishStart`).
+- Starts and stops of both engines keep one set of rules
+  (`engine_session.go`): a start counts as running from its request, so a stop
+  then is taken; "already running" only for the current generation's session,
+  and an earlier one's is replaced under `coreMutex`; a stop leaves a session
   started as late as itself, and reports Disconnected only after the starts it
   ended have returned, as they count as running until then, and says nothing
-  when a later start owns an engine by then: that start reports for it. Engines go through its helpers
-  (`beginStart`/`prepareStartLocked`/`finishStart`, `stopEngineSession`/
-  `stopEngineInstance`) rather than their own copies.
+  when a later start owns an engine by then: that start reports for it. Engines
+  go through `startSession`/`runStart`/`finishStart` and `stopSession` rather
+  than their own copies.
 
 ### Verification of a change (definition of done)
 

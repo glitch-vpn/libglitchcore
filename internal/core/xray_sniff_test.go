@@ -215,9 +215,9 @@ func TestXraySniffing_LocalNetworksStayDirect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			x := &CoreController{}
-			app := newXrayEntry(t, x, inst, xrayconfig.AppTrafficTag, sniffing)
-			force := newXrayEntry(t, x, inst, xrayconfig.ForceProxyTag, sniffing)
+			s := &engineSession{}
+			app := newXrayEntry(t, s, inst, xrayconfig.AppTrafficTag, sniffing)
+			force := newXrayEntry(t, s, inst, xrayconfig.ForceProxyTag, sniffing)
 
 			wantLAN := "proxy:" + lanHost
 			if localNetworks {

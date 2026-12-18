@@ -48,7 +48,7 @@ func TestBuildConfig_NormalModeQueriesTravelWithTheirFlows(t *testing.T) {
 	proxyAll := routing.Profile{Tiers: []routing.Tier{{Direct: []string{"domain:ru", "full:bank.local", "10.0.0.0/8", "keyword:cdn"}}}}
 	bootstrap := []string{"10.0.0.53:53", "9.9.9.9:853", "77.88.8.8:53"}
 	for name, in := range map[string]Inbound{
-		"tun":    {Tun: &TunInbound{FileDescriptor: 42, DNS: dns}},
+		"tun":    {Tun: &TunInbound{DNS: dns}},
 		"bridge": {Bridge: true, DNS: dns},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -138,7 +138,7 @@ func TestBuildConfig_NormalModeQueriesTravelWithTheirFlows(t *testing.T) {
 	// No direct resolvers: the general ones answer by default in direct-all,
 	// and a proxied tier's names resolve through the target.
 	dns.DirectServers = nil
-	cfg, err = BuildConfig([]string{namedLinkThr}, Inbound{Tun: &TunInbound{FileDescriptor: 42, DNS: dns}}, Options{}, directAll)
+	cfg, err = BuildConfig([]string{namedLinkThr}, Inbound{Tun: &TunInbound{DNS: dns}}, Options{}, directAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestBuildConfig_FakeIPUpstreamQueriesTravelWithTheirFlows(t *testing.T) {
 	dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"10.0.0.53"}, DirectServers: []string{"77.88.8.8"}, FakeIPFilter: []string{"outside.test"}}
 	proxyAll := routing.Profile{Tiers: []routing.Tier{{Direct: []string{"domain:ru"}}}}
 	for name, in := range map[string]Inbound{
-		"tun":    {Tun: &TunInbound{FileDescriptor: 42, DNS: dns}},
+		"tun":    {Tun: &TunInbound{DNS: dns}},
 		"bridge": {Bridge: true, DNS: dns},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -205,7 +205,7 @@ func TestBuildConfig_FakeIPUpstreamQueriesTravelWithTheirFlows(t *testing.T) {
 
 	// No filter sent: none applies, not mihomo's own.
 	for name, in := range map[string]Inbound{
-		"tun":    {Tun: &TunInbound{FileDescriptor: 42, DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP}}},
+		"tun":    {Tun: &TunInbound{DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP}}},
 		"bridge": {Bridge: true, DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP}},
 	} {
 		raw, _, err := buildRaw([]string{namedLinkThr}, in, Options{}, routing.Profile{})
@@ -244,7 +244,7 @@ func TestBuildConfig_EveryAddressRuleKeepsItsName(t *testing.T) {
 			prof := routing.Profile{Mode: mode, Tiers: tiers, Targets: targets, LocalNetworks: true, DisableIPv6: true}
 			dns := dnsconfig.Config{Mode: dnsMode, Servers: []string{"1.1.1.1"}}
 			for name, in := range map[string]Inbound{
-				"tun":    {Tun: &TunInbound{FileDescriptor: 42, DNS: dns}},
+				"tun":    {Tun: &TunInbound{DNS: dns}},
 				"bridge": {Bridge: true, DNS: dns, ForceProxy: true, ForceDirect: true},
 			} {
 				raw, _, err := buildRaw([]string{namedLinkThr}, in, Options{}, prof)

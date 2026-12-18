@@ -8,6 +8,4 @@ func configureTunV3(iface string, dnsServer string, plan tunPlan) error {
 
 func cleanupTun(iface string) {}
 
-func physicalInterfaceIP() string { return "" }
-
 func physicalInterfaceName() string { return "" }

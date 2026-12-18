@@ -10,6 +10,8 @@ func ensureServiceIPC() {}
 // is false there); they exist only to satisfy the shared engineStart references.
 func serviceEngineStart(id string, req EngineStartRequest) error { return nil }
 
+func serviceSessionChange(id string, req EngineStartRequest) (int32, error) { return 0, nil }
+
 func serviceEngineStop(id string) error { return nil }
 
 func serviceEngineStatus(id string) (bool, error) { return false, nil }

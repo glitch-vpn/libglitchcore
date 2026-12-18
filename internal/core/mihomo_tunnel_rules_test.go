@@ -21,9 +21,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
-// nativeTunFlow hands mihomo's tunnel a TCP flow the way its own TUN listener
-// does, from an app with the given name.
-func nativeTunFlow(t *testing.T, dst net.IP, port int, app string) {
+// tunnelFlow hands mihomo's tunnel a TCP flow the way the core's does, from an app with the given name.
+func tunnelFlow(t *testing.T, dst net.IP, port int, app string) {
 	t.Helper()
 	local, engine := net.Pipe()
 	t.Cleanup(func() { _ = local.Close() })
@@ -39,11 +38,11 @@ func nativeTunFlow(t *testing.T, dst net.IP, port int, app string) {
 	go mihomoTunnel.Tunnel.HandleTCPConn(engine, metadata)
 }
 
-// mihomo's own TUN, with the settings the core gives the desktop adapter, routes
+// mihomo, with the settings the core gives it on the desktop adapter, routes
 // by the app behind a flow, in the order the bridge gave those apps: a flow of
 // an app sent direct meets the blocks; a name from the core's resolver is the
 // flow's name.
-func TestMihomoNativeTun_RoutesByAppAndByName(t *testing.T) {
+func TestMihomoTunnel_RoutesByAppAndByName(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	mihomoTestHome(t)
 	t.Cleanup(mihomoTeardown)
@@ -62,13 +61,11 @@ func TestMihomoNativeTun_RoutesByAppAndByName(t *testing.T) {
 		},
 	}
 	dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"127.0.0.1:1"}}
-	inbound := mihomoconfig.Inbound{Tun: mihomoTunInbound(dns, -1)}
+	inbound := mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: dns, ProcessFirst: true}}
 	cfg, err := mihomoconfig.BuildConfig([]string{vlessTestLink}, inbound, mihomoconfig.Options{}, prof)
 	if err != nil {
 		t.Fatalf("BuildConfig: %v", err)
 	}
-	// No adapter in a test: the listener is off, the tunnel is fed by hand.
-	cfg.General.Tun.Enable = false
 	cfg.General.FindProcessMode = process.FindProcessOff
 	target := mihomoconfig.Target([]string{vlessTestLink})
 	recorder, err := adapter.ParseProxy(map[string]any{"name": target, "type": "socks5", "server": "127.0.0.1", "port": socksPort})
@@ -84,7 +81,7 @@ func TestMihomoNativeTun_RoutesByAppAndByName(t *testing.T) {
 	fake := fakeIPFor(t, "fake.test")
 	fakeBlocked := fakeIPFor(t, "blocked.test")
 	if !strings.HasPrefix(fake.String(), "198.18.") {
-		t.Fatalf("fake-ip %s, want the native pool 198.18.0.0/16", fake)
+		t.Fatalf("fake-ip %s, want mihomo's pool 198.18.0.0/16", fake)
 	}
 	flows := []struct {
 		what   string
@@ -106,7 +103,7 @@ func TestMihomoNativeTun_RoutesByAppAndByName(t *testing.T) {
 			for len(routed) > 0 {
 				<-routed
 			}
-			nativeTunFlow(t, f.dst, 443, f.app)
+			tunnelFlow(t, f.dst, 443, f.app)
 			if got := flowOutcome(t, f.remote, 443, proxied, direct, routed); got != f.want {
 				t.Fatalf("went %s, want %s", got, f.want)
 			}
@@ -118,7 +115,7 @@ func TestMihomoNativeTun_RoutesByAppAndByName(t *testing.T) {
 // looked up at the direct resolvers and the flow is refused when an address
 // they give is blocked, or when they cannot answer. A name whose addresses are
 // all open is dialled direct at them.
-func TestMihomoNativeTun_DirectAppNamedFlowMeetsAddressBlocks(t *testing.T) {
+func TestMihomoTunnel_DirectAppNamedFlowMeetsAddressBlocks(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	mihomoTestHome(t)
 	t.Cleanup(mihomoTeardown)
@@ -150,12 +147,11 @@ func TestMihomoNativeTun_DirectAppNamedFlowMeetsAddressBlocks(t *testing.T) {
 		Servers:       []string{"127.0.0.1:1"},
 		DirectServers: []string{"tcp://127.0.0.2:" + strconv.Itoa(resolverPort)},
 	}
-	inbound := mihomoconfig.Inbound{Tun: mihomoTunInbound(dns, -1)}
+	inbound := mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: dns, ProcessFirst: true}}
 	cfg, err := mihomoconfig.BuildConfig([]string{vlessTestLink}, inbound, mihomoconfig.Options{}, prof)
 	if err != nil {
 		t.Fatalf("BuildConfig: %v", err)
 	}
-	cfg.General.Tun.Enable = false
 	cfg.General.FindProcessMode = process.FindProcessOff
 	target := mihomoconfig.Target([]string{vlessTestLink})
 	recorder, err := adapter.ParseProxy(map[string]any{"name": target, "type": "socks5", "server": "127.0.0.1", "port": socksPort})
@@ -180,7 +176,7 @@ func TestMihomoNativeTun_DirectAppNamedFlowMeetsAddressBlocks(t *testing.T) {
 			for len(routed) > 0 {
 				<-routed
 			}
-			nativeTunFlow(t, fakeIPFor(t, f.name), 443, "direct.exe")
+			tunnelFlow(t, fakeIPFor(t, f.name), 443, "direct.exe")
 			if got := flowOutcome(t, f.name, 443, proxied, direct, routed); got != f.want {
 				t.Fatalf("went %s, want %s", got, f.want)
 			}

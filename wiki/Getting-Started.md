@@ -177,6 +177,7 @@ Everything the caller needs to render arrives on the status port as
 |---|---|
 | 500–507 | engine lifecycle: connecting, connected, error, disconnecting, disconnected, already running, conflict, stop rejected |
 | 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state, the logs' verbosity, the connection inspector, the memory limit) has to be set again |
+| 510 | `{"phase":"switching"\|"switched"\|"failed","engine","from","reason","text"}` — the steps of a change of session under a standing tunnel, see *Changing the server without a reconnect* |
 | 509 | `[service] Gone`: on Windows, the service process the client used has ended or another one took its place; sent once for each process, and before 508. Ask `EngineIsRunning` whether a session survives |
 | 300 / 301 | traffic + memory stats (1 Hz), stats error; rx/tx are the session's proxied traffic on every engine, direct-routed traffic excluded |
 | 302 | connected server: name, host, port, protocol, and the whole pool |
@@ -227,7 +228,7 @@ provider is gone, and tells a running service to read the block again. If BFE
 does not start after a boot, the boot-time filters hold and neither the app
 nor `repair` can open a WFP session until it does. Off
 Windows it answers 3.
-With the native TUN build, the service keeps a separate **Glitch Kill Switch**
+In the main variant the service keeps a separate **Glitch Kill Switch**
 adapter up while the switch is on. It drops forwarded public traffic that
 reaches it. A connected VPN tunnel takes priority, and the sink leaves private
 ranges available to the LAN policy. Hotspot guests' public traffic follows
@@ -239,6 +240,30 @@ Event 601 can report an adapter error with `on:true` because the frame
 filters are active. Repair may stop the service to release its dynamic frame
 permit. Xray resolves its servers' names through the physical interface's DNS
 servers while the switch is on or a tunnel is up. Trial IDs fit in a JSON safe integer.
+
+**Changing the server without a reconnect**
+
+Where `CoreCapabilities` lists `sessionSwap`, `EngineStart` with the opt
+`"swap":"1"` over a running session puts the new one in its place and leaves
+the tunnel standing. The core stops the old engine and closes its connections,
+including direct ones. New connections wait in the tunnel for the next engine
+to start. The engine may be the other one.
+
+| Answer | Meaning |
+|---|---|
+| 0 | The change is under way. Event 510 says how it ends |
+| 1 | The request is no good. Event 510 has said so, and the old session runs on |
+| 2 | The service did not answer, as for any start |
+| 3 | The tunnel cannot stand through this change: no session is up, one of the two is a proxy session, or IPv6, the MTU, `localNetworksDirect` or the `tunFd` differ. Nothing was touched; stop the session and start the new one |
+
+Events: 510 `switching`; 302 with the new server; 510 `switched`; 303 once the
+link is up. If the new engine fails to start, the core restarts the old
+configuration and sends `failed` with reason `start` and the cause in `text`.
+The old counters, duration and exit address carry on. When another change
+takes over, the earlier one ends with reason `superseded`. None of
+500–504 is sent, unless the session is stopped: `EngineStop` at any moment ends
+the session and the change, with 503 and 504 and no more 510. Traffic and
+duration start from nothing at `switched`.
 
 **Replacing a session**
 

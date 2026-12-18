@@ -45,10 +45,10 @@ func TestAdmitTCPFlow(t *testing.T) {
 		{"no IPv6 exit, multicast", exitIPv6Absent, false, "[ff02::1]:443", tcpAdmit},
 	}
 	for _, c := range cases {
-		x := &CoreController{}
-		x.ipResolve.Store(ipResolveConfig{enabled: true, localNetworksDirect: c.localDirect})
-		x.exitIPv6.Store(c.state)
-		if got := x.admitTCPFlow(netip.MustParseAddrPort(c.dest)); got != c.want {
+		s := newTestSession()
+		s.ipResolve.Store(ipResolveConfig{enabled: true, localNetworksDirect: c.localDirect})
+		s.exitIPv6.Store(c.state)
+		if got := s.admitTCPFlow(netip.MustParseAddrPort(c.dest)); got != c.want {
 			t.Errorf("%s: verdict = %d, want %d", c.name, got, c.want)
 		}
 	}
@@ -78,18 +78,18 @@ func TestEchoFinishedV6(t *testing.T) {
 		{"round of an earlier exit", echoV6Unreachable, true, false, true, exitIPv6Pending, exitIPv6Pending},
 	}
 	for _, c := range cases {
-		x := &CoreController{}
-		x.exitIPv6.Store(c.from)
-		x.exitPerConnection.Store(c.perConn)
+		s := newTestSession()
+		s.exitIPv6.Store(c.from)
+		s.exitPerConnection.Store(c.perConn)
 		if c.linkUp {
-			x.linkState.Store(int32(liveness.StateUp))
+			s.linkState.Store(int32(liveness.StateUp))
 		}
-		gen := x.ipGen.Load()
+		gen := s.ipGen.Load()
 		if c.staleRound {
-			x.ipGen.Add(1)
+			s.ipGen.Add(1)
 		}
-		x.echoFinishedV6(gen, c.outcome)
-		if got := x.exitIPv6.Load(); got != c.want {
+		s.echoFinishedV6(gen, c.outcome)
+		if got := s.exitIPv6.Load(); got != c.want {
 			t.Errorf("%s: state = %d, want %d", c.name, got, c.want)
 		}
 	}
@@ -155,11 +155,11 @@ func TestFetchExternalIPs_OneDialPerFamilyThroughAnExitWithoutIPv6(t *testing.T)
 	}
 }
 
-// exitSession is a controller armed the way an engine start arms it, over an
+// exitSession is a session armed the way an engine start arms it, over an
 // exit whose IPv6 echo fails with "network is unreachable" and whose IPv4 echo
 // answers after v4Delay.
 type exitSession struct {
-	x       *CoreController
+	session *engineSession
 	events  func() []string
 	v6Dials atomic.Int32
 	v4Dials atomic.Int32
@@ -175,14 +175,14 @@ type exitSession struct {
 
 func newExitSession(t *testing.T, v4Delay time.Duration, selection *serverinfo.Selection) *exitSession {
 	t.Helper()
-	s := &exitSession{x: &CoreController{}, v4Delay: v4Delay}
+	s := &exitSession{session: newTestSession(), v4Delay: v4Delay}
 	s.events = collectEvents(t, IPEvent)
 	srv4 := echoServer(t, "203.0.113.7")
 	if selection != nil {
-		s.x.setServerSelection(selection)
+		s.session.setServerSelection(selection)
 	}
-	s.x.linkState.Store(int32(liveness.StateUp))
-	s.x.configureIPResolve(ipResolveConfig{
+	s.session.linkState.Store(int32(liveness.StateUp))
+	s.session.configureIPResolve(ipResolveConfig{
 		enabled: true, urlV4: srv4.URL, urlV6: "https://api6.example",
 		dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr == "api6.example:443" {
@@ -214,7 +214,7 @@ func newExitSession(t *testing.T, v4Delay time.Duration, selection *serverinfo.S
 			return directTestDial(ctx, network, addr)
 		},
 	})
-	t.Cleanup(s.x.stopIPResolve)
+	t.Cleanup(s.session.stopIPResolve)
 	return s
 }
 
@@ -252,17 +252,17 @@ func selectionOn(strategy string, total, picked int) *serverinfo.Selection {
 
 func TestTriggerIPResolve_AsksForIPv6OncePerExit(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state before the echo = %d, want pending", got)
 	}
 
-	s.x.triggerIPResolve("link-up")
+	s.session.triggerIPResolve("link-up")
 	waitFor(t, "the IPEvent", func() bool { return len(s.events()) == 1 })
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Absent {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Absent {
 		t.Fatalf("state after the echo = %d, want absent", got)
 	}
 
-	s.x.triggerIPResolve("link-up")
+	s.session.triggerIPResolve("link-up")
 	waitFor(t, "the second round's IPv4 echo", func() bool { return s.v4Dials.Load() == 2 })
 	time.Sleep(200 * time.Millisecond)
 	if n := s.v6Dials.Load(); n != 1 {
@@ -274,15 +274,15 @@ func TestTriggerIPResolve_AsksForIPv6OncePerExit(t *testing.T) {
 // answer, which is the old exit's, standing for the new one.
 func TestSetServerSelection_ADifferentServerMidRoundAsksIPv6Again(t *testing.T) {
 	s := newExitSession(t, 800*time.Millisecond, selectionOn("url-test", 2, 0))
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the old exit's IPv6 answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the old exit's IPv6 answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 
-	s.x.setServerSelection(selectionOn("url-test", 2, 1))
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	s.session.setServerSelection(selectionOn("url-test", 2, 1))
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state right after the switch = %d, want pending", got)
 	}
 	waitFor(t, "the new exit's IPv6 echo", func() bool { return s.v6Dials.Load() == 2 })
-	waitFor(t, "the new exit's answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	waitFor(t, "the new exit's answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 }
 
 // The IPv6 echo of the old exit may still be in flight when the server changes;
@@ -291,18 +291,18 @@ func TestSetServerSelection_AnIPv6EchoOfTheOldServerDoesNotJudgeTheNewOne(t *tes
 	s := newExitSession(t, 0, selectionOn("url-test", 2, 0))
 	release := [3]chan struct{}{nil, make(chan struct{}), make(chan struct{})}
 	s.beforeV6Fails = func(ctx context.Context, call int32) { holdUntil(ctx, release[call]) }
-	s.x.triggerIPResolve("link-up")
+	s.session.triggerIPResolve("link-up")
 	waitFor(t, "the old exit's IPv6 echo", func() bool { return s.v6Dials.Load() == 1 })
 
-	s.x.setServerSelection(selectionOn("url-test", 2, 1))
+	s.session.setServerSelection(selectionOn("url-test", 2, 1))
 	close(release[1])
 	waitFor(t, "the new exit's IPv6 echo", func() bool { return s.v6Dials.Load() == 2 })
 	time.Sleep(100 * time.Millisecond)
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state while only the old exit's echo has failed = %d, want pending", got)
 	}
 	close(release[2])
-	waitFor(t, "the new exit's answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	waitFor(t, "the new exit's answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 }
 
 // A group's first echo may go through a server its health check has not
@@ -310,8 +310,8 @@ func TestSetServerSelection_AnIPv6EchoOfTheOldServerDoesNotJudgeTheNewOne(t *tes
 // fallback), so the server the group then names is a new exit.
 func TestSetServerSelection_TheFirstServerAGroupNamesAsksIPv6Again(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("url-test", 2, -1))
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the first IPv6 answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the first IPv6 answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 	waitFor(t, "the IPEvent", func() bool { return len(s.events()) == 1 })
 
 	// The echo for the named server starts inside setServerSelection, so it can
@@ -325,13 +325,13 @@ func TestSetServerSelection_TheFirstServerAGroupNamesAsksIPv6Again(t *testing.T)
 			holdUntil(ctx, release)
 		}
 	}
-	s.x.setServerSelection(selectionOn("url-test", 2, 0))
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	s.session.setServerSelection(selectionOn("url-test", 2, 0))
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state right after the group named its server = %d, want pending", got)
 	}
 	releaseEcho()
 	waitFor(t, "the named server's IPv6 echo", func() bool { return s.v6Dials.Load() == 2 })
-	waitFor(t, "the named server's answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	waitFor(t, "the named server's answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 	time.Sleep(200 * time.Millisecond)
 	if n := s.v6Dials.Load(); n != 2 {
 		t.Fatalf("IPv6 echo dials = %d, want 2", n)
@@ -341,10 +341,10 @@ func TestSetServerSelection_TheFirstServerAGroupNamesAsksIPv6Again(t *testing.T)
 // Naming a server of a one-server session is not a change of exit.
 func TestSetServerSelection_TheSameServerNamedAgainKeepsTheAnswer(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the IPv6 answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
-	s.x.noteExitSelection(mustJSON(t, selectionOn("", 1, 0)), selectionOn("", 1, 0))
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Absent {
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the IPv6 answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
+	s.session.noteExitSelection(mustJSON(t, selectionOn("", 1, 0)), selectionOn("", 1, 0))
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Absent {
 		t.Fatalf("state = %d, want absent", got)
 	}
 }
@@ -363,20 +363,20 @@ func mustJSON(t *testing.T, sel *serverinfo.Selection) string {
 // is not admitted.
 func TestEchoRound_AnIPv6FailureWhileTheLinkIsNotUpLeavesThePending(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	s.x.linkState.Store(int32(liveness.StateUnknown))
-	s.x.triggerIPResolve("server-change")
+	s.session.linkState.Store(int32(liveness.StateUnknown))
+	s.session.triggerIPResolve("server-change")
 	waitFor(t, "the IPEvent", func() bool { return len(s.events()) == 1 })
 	time.Sleep(100 * time.Millisecond)
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state = %d, want pending", got)
 	}
-	if v := s.x.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
+	if v := s.session.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
 		t.Fatalf("verdict = %d, want drop", v)
 	}
 
-	s.x.linkState.Store(int32(liveness.StateUp))
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	s.session.linkState.Store(int32(liveness.StateUp))
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 }
 
 // Both families reset: the tunnel carries nothing, which says nothing about
@@ -384,10 +384,10 @@ func TestEchoRound_AnIPv6FailureWhileTheLinkIsNotUpLeavesThePending(t *testing.T
 func TestEchoRound_BothFamiliesFailingIsNotAnExitWithoutIPv6(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
 	s.v4Err = errors.New("dial tcp 203.0.113.7:443: connect: connection reset by peer")
-	s.x.triggerIPResolve("link-up")
+	s.session.triggerIPResolve("link-up")
 	waitFor(t, "the IPEvent", func() bool { return len(s.events()) == 1 })
-	waitFor(t, "the end of the wait", func() bool { return s.x.exitIPv6.Load() == exitIPv6Unknown })
-	if v := s.x.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpAdmit {
+	waitFor(t, "the end of the wait", func() bool { return s.session.exitIPv6.Load() == exitIPv6Unknown })
+	if v := s.session.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpAdmit {
 		t.Fatalf("verdict = %d, want admit", v)
 	}
 }
@@ -396,13 +396,13 @@ func TestEchoRound_BothFamiliesFailingIsNotAnExitWithoutIPv6(t *testing.T) {
 // IPv6 failure that came first is held until then.
 func TestEchoRound_NoIPv6IsRecordedOnceTheIPv4EchoGotThrough(t *testing.T) {
 	s := newExitSession(t, 400*time.Millisecond, selectionOn("", 1, 0))
-	s.x.triggerIPResolve("link-up")
+	s.session.triggerIPResolve("link-up")
 	waitFor(t, "the IPv6 echo's failure", func() bool { return s.v6Dials.Load() == 1 })
 	time.Sleep(100 * time.Millisecond)
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state while the IPv4 echo is out = %d, want pending", got)
 	}
-	waitFor(t, "the answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	waitFor(t, "the answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 }
 
 // A link that never reports up leaves no echo to run; the wait has its own end.
@@ -412,14 +412,14 @@ func TestExitIPv6_PendingEndsAtItsDeadline(t *testing.T) {
 	t.Cleanup(func() { exitIPv6LinkWait = prev })
 
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state before the deadline = %d, want pending", got)
 	}
-	if v := s.x.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
+	if v := s.session.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
 		t.Fatalf("verdict while pending = %d, want drop", v)
 	}
-	waitFor(t, "the deadline", func() bool { return s.x.exitIPv6.Load() == exitIPv6Unknown })
-	if v := s.x.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpAdmit {
+	waitFor(t, "the deadline", func() bool { return s.session.exitIPv6.Load() == exitIPv6Unknown })
+	if v := s.session.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpAdmit {
 		t.Fatalf("verdict after the deadline = %d, want admit", v)
 	}
 }
@@ -432,10 +432,10 @@ func TestExitIPv6_TheDeadlineOfAnEarlierWaitLeavesALaterStateAlone(t *testing.T)
 	t.Cleanup(func() { exitIPv6LinkWait = prev })
 
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the IPv6 answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the IPv6 answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 	time.Sleep(250 * time.Millisecond)
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Absent {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Absent {
 		t.Fatalf("state after the first wait's deadline = %d, want absent", got)
 	}
 }
@@ -444,16 +444,16 @@ func TestExitIPv6_TheDeadlineOfAnEarlierWaitLeavesALaterStateAlone(t *testing.T)
 // either, so IPv6 stays unadmitted: only the wait's own bound ends it.
 func TestExitIPv6_PendingSurvivesTheLinkBeingLost(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	s.x.startLiveness(livenessParams{
+	s.session.startLiveness(livenessParams{
 		engine:  "test",
 		timings: livenessTimingsQuickAt(10 * time.Millisecond),
 		probe: func(context.Context) (time.Duration, error) {
 			return 0, errors.New("probe address unreachable")
 		},
 	})
-	t.Cleanup(s.x.stopLiveness)
-	waitFor(t, "the link to be reported down", func() bool { return s.x.linkState.Load() == int32(liveness.StateDown) })
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	t.Cleanup(s.session.stopLiveness)
+	waitFor(t, "the link to be reported down", func() bool { return s.session.linkState.Load() == int32(liveness.StateDown) })
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state after the link was lost = %d, want pending", got)
 	}
 }
@@ -466,18 +466,18 @@ func TestExitIPv6_TheLinkComingUpAfterTheEchoWindowStillFindsItPending(t *testin
 	t.Cleanup(func() { exitIPv6PendingTimeout = prev })
 
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	s.x.linkState.Store(int32(liveness.StateUnknown))
+	s.session.linkState.Store(int32(liveness.StateUnknown))
 	time.Sleep(3 * exitIPv6PendingTimeout)
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state after a start-to-link gap longer than the echo window = %d, want pending", got)
 	}
-	if v := s.x.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
+	if v := s.session.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
 		t.Fatalf("verdict = %d, want drop", v)
 	}
 
-	s.x.linkState.Store(int32(liveness.StateUp))
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	s.session.linkState.Store(int32(liveness.StateUp))
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 }
 
 // Once the echo can run, it has one window to answer in; a round that starts
@@ -488,16 +488,16 @@ func TestExitIPv6_TheWaitEndsOneWindowAfterTheEchoFirstRuns(t *testing.T) {
 	t.Cleanup(func() { exitIPv6PendingTimeout = prev })
 
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	s.x.linkState.Store(int32(liveness.StateUnknown))
-	s.x.echoRoundStarting(s.x.ipGen.Load())
+	s.session.linkState.Store(int32(liveness.StateUnknown))
+	s.session.echoRoundStarting(s.session.ipGen.Load())
 	time.Sleep(3 * exitIPv6PendingTimeout)
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state after a round that began before the link = %d, want pending", got)
 	}
 
-	s.x.linkState.Store(int32(liveness.StateUp))
-	s.x.echoRoundStarting(s.x.ipGen.Load())
-	waitFor(t, "the end of the wait", func() bool { return s.x.exitIPv6.Load() == exitIPv6Unknown })
+	s.session.linkState.Store(int32(liveness.StateUp))
+	s.session.echoRoundStarting(s.session.ipGen.Load())
+	waitFor(t, "the end of the wait", func() bool { return s.session.exitIPv6.Load() == exitIPv6Unknown })
 }
 
 // An echo whose host does not resolve has sent nothing, so it says nothing of
@@ -509,12 +509,12 @@ func TestEchoRound_AHostThatDoesNotResolveIsAskedAgainAndHeldPending(t *testing.
 	t.Cleanup(func() { echoResolveRetryDelay = prev })
 
 	srv6 := echoServer(t, "2607:f8b0::1")
-	x := &CoreController{}
+	s := newTestSession()
 	events := collectEvents(t, IPEvent)
 	var v6Dials atomic.Int32
 	release := make(chan struct{})
-	x.linkState.Store(int32(liveness.StateUp))
-	x.configureIPResolve(ipResolveConfig{
+	s.linkState.Store(int32(liveness.StateUp))
+	s.configureIPResolve(ipResolveConfig{
 		enabled: true, urlV4: echoServer(t, "203.0.113.7").URL, urlV6: "http://api6.example",
 		dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr != "api6.example:80" {
@@ -527,18 +527,18 @@ func TestEchoRound_AHostThatDoesNotResolveIsAskedAgainAndHeldPending(t *testing.
 			return directTestDial(ctx, network, srv6.Listener.Addr().String())
 		},
 	})
-	t.Cleanup(x.stopIPResolve)
+	t.Cleanup(s.stopIPResolve)
 
-	x.triggerIPResolve("link-up")
+	s.triggerIPResolve("link-up")
 	waitFor(t, "the third lookup", func() bool { return v6Dials.Load() == 3 })
-	if got := x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state while the lookup is asked again = %d, want pending", got)
 	}
-	if v := x.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
+	if v := s.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpDrop {
 		t.Fatalf("verdict = %d, want drop", v)
 	}
 	close(release)
-	waitFor(t, "the answer", func() bool { return x.exitIPv6.Load() == exitIPv6Carried })
+	waitFor(t, "the answer", func() bool { return s.exitIPv6.Load() == exitIPv6Carried })
 	waitFor(t, "the IPEvent", func() bool { return len(events()) >= 1 })
 }
 
@@ -551,8 +551,8 @@ func TestEchoRound_AHostThatNeverResolvesLeavesTheExitUnknown(t *testing.T) {
 
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
 	s.v6Err = &net.DNSError{Err: "no such host", Name: "api6.example", IsNotFound: true}
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the end of the wait", func() bool { return s.x.exitIPv6.Load() == exitIPv6Unknown })
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the end of the wait", func() bool { return s.session.exitIPv6.Load() == exitIPv6Unknown })
 	if n := s.v6Dials.Load(); n < 2 || n > 8 {
 		t.Fatalf("lookups = %d, want a few retries", n)
 	}
@@ -568,8 +568,8 @@ func TestEchoRound_ATransportFailureAfterAResolutionFailureIsAbsent(t *testing.T
 
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
 	s.v6ErrFirst = &net.DNSError{Err: "no such host", Name: "api6.example", IsNotFound: true}
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
 	if n := s.v6Dials.Load(); n != 2 {
 		t.Fatalf("dials = %d, want the failed lookup and one dial", n)
 	}
@@ -579,27 +579,27 @@ func TestEchoRound_ATransportFailureAfterAResolutionFailureIsAbsent(t *testing.T
 func TestSetServerSelection_AGroupPickingPerConnectionIsNeverJudged(t *testing.T) {
 	for _, strategy := range []string{"load-balance", "load-balance-hash", "random", "roundrobin"} {
 		s := newExitSession(t, 0, selectionOn(strategy, 3, -1))
-		if got := s.x.exitIPv6.Load(); got != exitIPv6Unknown {
+		if got := s.session.exitIPv6.Load(); got != exitIPv6Unknown {
 			t.Fatalf("%s: state before the echo = %d, want unknown", strategy, got)
 		}
-		s.x.triggerIPResolve("link-up")
+		s.session.triggerIPResolve("link-up")
 		waitFor(t, "the IPEvent", func() bool { return len(s.events()) == 1 })
-		if got := s.x.exitIPv6.Load(); got != exitIPv6Unknown {
+		if got := s.session.exitIPv6.Load(); got != exitIPv6Unknown {
 			t.Errorf("%s: state after the echo = %d, want unknown", strategy, got)
 		}
-		if v := s.x.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpAdmit {
+		if v := s.session.admitTCPFlow(netip.MustParseAddrPort("[2607:f8b0::1]:443")); v != tcpAdmit {
 			t.Errorf("%s: verdict = %d, want admit", strategy, v)
 		}
-		s.x.stopIPResolve()
+		s.session.stopIPResolve()
 	}
 }
 
 func TestStopIPResolve_ForgetsTheExit(t *testing.T) {
 	s := newExitSession(t, 0, selectionOn("", 1, 0))
-	s.x.triggerIPResolve("link-up")
-	waitFor(t, "the IPv6 answer", func() bool { return s.x.exitIPv6.Load() == exitIPv6Absent })
-	s.x.stopIPResolve()
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Unknown {
+	s.session.triggerIPResolve("link-up")
+	waitFor(t, "the IPv6 answer", func() bool { return s.session.exitIPv6.Load() == exitIPv6Absent })
+	s.session.stopIPResolve()
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Unknown {
 		t.Fatalf("state after a stop = %d, want unknown", got)
 	}
 }
@@ -663,13 +663,13 @@ func replyFlags(t *testing.T, reply []byte) byte {
 
 // checkStackJudgesByExit runs a TUN stack over an exit that has no IPv6, one
 // that has it, and one that has yet to say. open builds the stack with the
-// admission its production wiring gives it, for the controller it is handed.
-func checkStackJudgesByExit(t *testing.T, open func(t *testing.T, x *CoreController) synSession) {
+// admission its production wiring gives it, for the session it is handed.
+func checkStackJudgesByExit(t *testing.T, open func(t *testing.T, s *engineSession) synSession) {
 	t.Helper()
-	armed := func(state int32) *CoreController {
-		x := &CoreController{}
-		x.exitIPv6.Store(state)
-		return x
+	armed := func(state int32) *engineSession {
+		s := newTestSession()
+		s.exitIPv6.Store(state)
+		return s
 	}
 
 	noIPv6 := open(t, armed(exitIPv6Absent))
@@ -702,12 +702,12 @@ func checkStackJudgesByExit(t *testing.T, open func(t *testing.T, x *CoreControl
 // admitted: it is pending again for that round.
 func TestExitIPv6_TheLinkUpRoundQueuedBehindAnEarlyOneHoldsIPv6Pending(t *testing.T) {
 	srv4 := echoServer(t, "203.0.113.7")
-	x := &CoreController{}
+	s := newTestSession()
 	_ = collectEvents(t, IPEvent)
 	release, release2 := make(chan struct{}), make(chan struct{})
 	var v4Calls, v6Calls atomic.Int32
-	x.linkState.Store(int32(liveness.StateUnknown))
-	x.configureIPResolve(ipResolveConfig{
+	s.linkState.Store(int32(liveness.StateUnknown))
+	s.configureIPResolve(ipResolveConfig{
 		enabled: true, urlV4: srv4.URL, urlV6: "https://api6.example",
 		dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr == "api6.example:443" {
@@ -725,21 +725,21 @@ func TestExitIPv6_TheLinkUpRoundQueuedBehindAnEarlyOneHoldsIPv6Pending(t *testin
 			return directTestDial(ctx, network, addr)
 		},
 	})
-	t.Cleanup(x.stopIPResolve)
+	t.Cleanup(s.stopIPResolve)
 	t.Cleanup(func() { close(release2) })
 	v6 := netip.MustParseAddrPort("[2607:f8b0::1]:443")
 
-	x.triggerIPResolve("server-change")
+	s.triggerIPResolve("server-change")
 	waitFor(t, "the early round", func() bool { return v4Calls.Load() == 1 && v6Calls.Load() == 1 })
-	x.linkState.Store(int32(liveness.StateUp))
-	x.triggerIPResolve("link-up")
+	s.linkState.Store(int32(liveness.StateUp))
+	s.triggerIPResolve("link-up")
 	close(release)
 	waitFor(t, "the link-up round", func() bool { return v4Calls.Load() == 2 && v6Calls.Load() == 2 })
 	time.Sleep(50 * time.Millisecond)
-	if got := x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state while the link-up round runs = %d, want pending", got)
 	}
-	if v := x.admitTCPFlow(v6); v != tcpDrop {
+	if v := s.admitTCPFlow(v6); v != tcpDrop {
 		t.Fatalf("verdict while the link-up round runs = %d, want drop", v)
 	}
 }
@@ -751,10 +751,10 @@ func TestExitIPv6_ARoundAfterAWaitThatRanOutHoldsIPv6PendingAgain(t *testing.T) 
 	release := make(chan struct{})
 	s.beforeV6Fails = func(ctx context.Context, _ int32) { holdUntil(ctx, release) }
 	t.Cleanup(func() { close(release) })
-	s.x.storeExitIPv6Locked(exitIPv6Unknown)
-	s.x.triggerIPResolve("link-up")
+	s.session.storeExitIPv6Locked(exitIPv6Unknown)
+	s.session.triggerIPResolve("link-up")
 	waitFor(t, "the IPv6 echo", func() bool { return s.v6Dials.Load() == 1 })
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Pending {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Pending {
 		t.Fatalf("state while the round runs = %d, want pending", got)
 	}
 }
@@ -770,10 +770,10 @@ func TestExitIPv6_ARunningRoundBoundsTheWaitFromItsStart(t *testing.T) {
 	release := make(chan struct{})
 	s.beforeV6Fails = func(ctx context.Context, _ int32) { holdUntil(ctx, release) }
 	t.Cleanup(func() { close(release) })
-	s.x.triggerIPResolve("link-up")
+	s.session.triggerIPResolve("link-up")
 	waitFor(t, "the IPv6 echo", func() bool { return s.v6Dials.Load() == 1 })
 	time.Sleep(3 * exitIPv6PendingTimeout)
-	if got := s.x.exitIPv6.Load(); got != exitIPv6Unknown {
+	if got := s.session.exitIPv6.Load(); got != exitIPv6Unknown {
 		t.Fatalf("state a window after the round began = %d, want unknown", got)
 	}
 }
@@ -786,25 +786,25 @@ func (w writerFunc) Write(p []byte) (int, error) { w(p); return len(p), nil }
 // The link-up round reads the link state, so the loop stores it before it starts
 // that round.
 func TestStartLiveness_TheLinkIsUpWhenTheLinkUpRoundIsStarted(t *testing.T) {
-	x := &CoreController{}
+	s := newTestSession()
 	stateAtStart := make(chan int32, 1)
 	prev := log.Writer()
 	log.SetOutput(writerFunc(func(p []byte) {
 		if strings.Contains(string(p), "external IP fetch scheduled (link-up)") {
 			select {
-			case stateAtStart <- x.linkState.Load():
+			case stateAtStart <- s.linkState.Load():
 			default:
 			}
 		}
 	}))
 	t.Cleanup(func() { log.SetOutput(prev) })
-	x.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: echoServer(t, "203.0.113.7").URL, dial: directTestDial})
-	t.Cleanup(x.stopIPResolve)
-	x.startLiveness(livenessParams{
+	s.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: echoServer(t, "203.0.113.7").URL, dial: directTestDial})
+	t.Cleanup(s.stopIPResolve)
+	s.startLiveness(livenessParams{
 		engine: "test", timings: livenessTimingsQuickAt(time.Hour),
 		probe: func(context.Context) (time.Duration, error) { return time.Millisecond, nil },
 	})
-	t.Cleanup(x.stopLiveness)
+	t.Cleanup(s.stopLiveness)
 	select {
 	case got := <-stateAtStart:
 		if got != int32(liveness.StateUp) {
@@ -818,30 +818,30 @@ func TestStartLiveness_TheLinkIsUpWhenTheLinkUpRoundIsStarted(t *testing.T) {
 // A reconnect's first round must not queue behind the round of the session that
 // ended.
 func TestStopIPResolve_TheNextSessionsFirstRoundDoesNotQueueBehindTheOldOne(t *testing.T) {
-	x := &CoreController{}
-	x.linkState.Store(int32(liveness.StateUp))
+	s := newTestSession()
+	s.linkState.Store(int32(liveness.StateUp))
 	block := make(chan struct{})
 	t.Cleanup(func() { close(block) })
 	left := make(chan struct{})
 	var oldDials, newDials atomic.Int32
-	x.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: "http://old.example",
+	s.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: "http://old.example",
 		dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			oldDials.Add(1)
 			holdUntil(ctx, block)
 			close(left)
 			return nil, errors.New("old session")
 		}})
-	x.triggerIPResolve("link-up")
+	s.triggerIPResolve("link-up")
 	waitFor(t, "the old round", func() bool { return oldDials.Load() == 1 })
 
-	x.stopIPResolve()
-	x.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: "http://new.example",
+	s.stopIPResolve()
+	s.configureIPResolve(ipResolveConfig{enabled: true, skipV6: true, urlV4: "http://new.example",
 		dial: func(context.Context, string, string) (net.Conn, error) {
 			newDials.Add(1)
 			return nil, errors.New("new session")
 		}})
-	t.Cleanup(x.stopIPResolve)
-	x.triggerIPResolve("link-up")
+	t.Cleanup(s.stopIPResolve)
+	s.triggerIPResolve("link-up")
 	waitFor(t, "the new session's round", func() bool { return newDials.Load() == 1 })
 	select {
 	case <-left:
@@ -855,12 +855,12 @@ func TestStopIPResolve_TheNextSessionsFirstRoundDoesNotQueueBehindTheOldOne(t *t
 func TestStopIPResolve_TheFetchIsGoneBeforeTheRetryDelayMoves(t *testing.T) {
 	prev := echoResolveRetryDelay
 	t.Cleanup(func() { echoResolveRetryDelay = prev })
-	x := &CoreController{}
-	t.Cleanup(x.stopIPResolve)
-	x.linkState.Store(int32(liveness.StateUp))
+	s := newTestSession()
+	t.Cleanup(s.stopIPResolve)
+	s.linkState.Store(int32(liveness.StateUp))
 	inDial := make(chan struct{})
 	left := make(chan struct{})
-	x.configureIPResolve(ipResolveConfig{
+	s.configureIPResolve(ipResolveConfig{
 		enabled: true, skipV6: true, urlV4: "http://delay.example",
 		dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			close(inDial)
@@ -869,13 +869,13 @@ func TestStopIPResolve_TheFetchIsGoneBeforeTheRetryDelayMoves(t *testing.T) {
 			return nil, ctx.Err()
 		},
 	})
-	x.triggerIPResolve("link-up")
+	s.triggerIPResolve("link-up")
 	select {
 	case <-inDial:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the echo dial did not start")
 	}
-	x.stopIPResolve()
+	s.stopIPResolve()
 	echoResolveRetryDelay = time.Hour
 	select {
 	case <-left:
@@ -889,13 +889,13 @@ func TestStopIPResolve_TheFetchIsGoneBeforeTheRetryDelayMoves(t *testing.T) {
 func TestStopIPResolve_ADialThatIgnoresItsContextDoesNotHoldTheStop(t *testing.T) {
 	prev := echoResolveRetryDelay
 	t.Cleanup(func() { echoResolveRetryDelay = prev })
-	x := &CoreController{}
-	t.Cleanup(x.stopIPResolve)
-	x.linkState.Store(int32(liveness.StateUp))
+	s := newTestSession()
+	t.Cleanup(s.stopIPResolve)
+	s.linkState.Store(int32(liveness.StateUp))
 	inDial := make(chan struct{})
 	left := make(chan struct{})
 	var once sync.Once
-	x.configureIPResolve(ipResolveConfig{
+	s.configureIPResolve(ipResolveConfig{
 		enabled: true, skipV6: true, urlV4: "http://slow.example",
 		dial: func(context.Context, string, string) (net.Conn, error) {
 			once.Do(func() { close(inDial) })
@@ -904,14 +904,14 @@ func TestStopIPResolve_ADialThatIgnoresItsContextDoesNotHoldTheStop(t *testing.T
 			return nil, errors.New("slow")
 		},
 	})
-	x.triggerIPResolve("link-up")
+	s.triggerIPResolve("link-up")
 	select {
 	case <-inDial:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the echo dial did not start")
 	}
 	start := time.Now()
-	x.stopIPResolve()
+	s.stopIPResolve()
 	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
 		t.Fatalf("stop took %s, want well under 100ms", elapsed)
 	}
@@ -983,10 +983,10 @@ func TestExternalIPEvent_VerdictIsAbsentOnlyWhenTheExitIsJudgedAbsent(t *testing
 		{"exit carries IPv6", exitIPv6Carried, "unknown"},
 		{"exit has no IPv6", exitIPv6Absent, "absent"},
 	} {
-		x := &CoreController{}
+		s := newTestSession()
 		events := collectEvents(t, IPEvent)
-		x.exitIPv6.Store(c.state)
-		x.setExternalIPState(x.ipGen.Load(), externalIPState{IPv4: "203.0.113.7", IPv6Error: "unreachable"})
+		s.exitIPv6.Store(c.state)
+		s.setExternalIPState(s.ipGen.Load(), externalIPState{IPv4: "203.0.113.7", IPv6Error: "unreachable"})
 		got := events()
 		if len(got) != 1 {
 			t.Fatalf("%s: %d events, want 1", c.name, len(got))
@@ -1002,16 +1002,16 @@ func TestExternalIPEvent_VerdictIsAbsentOnlyWhenTheExitIsJudgedAbsent(t *testing
 }
 
 func TestReemitSessionState_ServerChangeClearsTheIPv6Verdict(t *testing.T) {
-	x := &CoreController{}
+	s := newTestSession()
 	events := collectEvents(t, IPEvent)
-	x.configureIPResolve(ipResolveConfig{enabled: true})
-	x.noteExitSelection("", &serverinfo.Selection{Strategy: "url-test", Total: 2, Selected: &serverinfo.Server{Index: 0, Host: "a.example"}})
-	x.exitIPv6.Store(exitIPv6Absent)
-	x.setExternalIPState(x.ipGen.Load(), externalIPState{IPv4: "203.0.113.7", IPv6Error: "unreachable"})
+	s.configureIPResolve(ipResolveConfig{enabled: true})
+	s.noteExitSelection("", &serverinfo.Selection{Strategy: "url-test", Total: 2, Selected: &serverinfo.Server{Index: 0, Host: "a.example"}})
+	s.exitIPv6.Store(exitIPv6Absent)
+	s.setExternalIPState(s.ipGen.Load(), externalIPState{IPv4: "203.0.113.7", IPv6Error: "unreachable"})
 	prev := `{"strategy":"url-test","total":2,"selected":{"index":0,"host":"a.example"}}`
-	x.noteExitSelection(prev, &serverinfo.Selection{Strategy: "url-test", Total: 2, Selected: &serverinfo.Server{Index: 1, Host: "b.example"}})
+	s.noteExitSelection(prev, &serverinfo.Selection{Strategy: "url-test", Total: 2, Selected: &serverinfo.Server{Index: 1, Host: "b.example"}})
 
-	x.reemitSessionState()
+	s.x.reemitSessionState(s)
 	got := events()
 	if len(got) != 2 || !strings.Contains(got[0], `"ipv6Verdict":"absent"`) || !strings.Contains(got[1], `"ipv6Verdict":"unknown"`) {
 		t.Fatalf("events = %v", got)

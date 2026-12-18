@@ -17,13 +17,12 @@ import (
 
 var probeSockets sync.Map
 
-// NewSession builds the session's instance, which keeps the system dialer
-// until EndSession.
+// NewSession builds a session's instance once the previous one has closed.
 func NewSession(ctx context.Context, cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	return instance.NewSession(ctx, cfg)
 }
 
-// EndSession is called before the session's instance closes.
+// EndSession releases the slot after the session's instance closes.
 func EndSession(inst *xrayCore.Instance) {
 	instance.EndSession(inst)
 }

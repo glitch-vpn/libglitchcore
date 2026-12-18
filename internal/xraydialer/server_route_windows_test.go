@@ -9,9 +9,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	xrayNet "github.com/xtls/xray-core/common/net"
-	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/sys/windows"
 )
@@ -34,15 +32,12 @@ func TestARoutesInterfaceIsSetOnTheSocket(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	boundTo := ""
-	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, func(_ context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
-		return server, boundTo, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sockets := newInstanceSockets()
 	t.Cleanup(sockets.Close)
 	stream := &internet.StreamConfig{}
-	if err := sockets.markStream(stream); err != nil {
+	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets, route: func(_ context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
+		return server, boundTo, nil
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	dial := func(network string, address net.Addr) (net.Conn, error) {

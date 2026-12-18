@@ -279,6 +279,14 @@ type livenessParams struct {
 	reset   func()
 }
 
+// counted is the livenessParams' traffic of counters that can always be read.
+func counted(read func() (rx, tx uint64)) func() (rx, tx uint64, ok bool) {
+	return func() (uint64, uint64, bool) {
+		rx, tx := read()
+		return rx, tx, true
+	}
+}
+
 // startLiveness decides the link's state from the user's own traffic first:
 // bytes arriving are proof of life and send no probe. A probe goes out when the
 // tunnel has sent and got nothing back for a silence window, when an idle tunnel
@@ -286,8 +294,12 @@ type livenessParams struct {
 // settled, after each quick interval. A tunnel that keeps sending with nothing
 // coming back is asked about at doubling distances up to the idle interval, and
 // a link that reads down at doubling distances from the quick interval to it.
-func (x *CoreController) startLiveness(p livenessParams) {
-	x.stopLiveness()
+func (s *engineSession) startLiveness(p livenessParams) {
+	s.stopLiveness()
+	s.resumeLiveness(p)
+}
+
+func (s *engineSession) resumeLiveness(p livenessParams) {
 	if p.probe == nil {
 		return
 	}
@@ -297,8 +309,6 @@ func (x *CoreController) startLiveness(p livenessParams) {
 	if p.traffic == nil {
 		p.traffic = func() (uint64, uint64, bool) { return 0, 0, false }
 	}
-	x.linkState.Store(int32(liveness.StateUnknown))
-	x.linkProbeMs.Store(-1)
 
 	quit := make(chan struct{})
 	done := make(chan struct{})
@@ -306,9 +316,9 @@ func (x *CoreController) startLiveness(p livenessParams) {
 	if p.reset != nil {
 		requests = make(chan struct{}, 1)
 	}
-	x.loopsMu.Lock()
-	x.livenessQuit, x.livenessDone, x.livenessReset = quit, done, requests
-	x.loopsMu.Unlock()
+	s.loopsMu.Lock()
+	s.livenessQuit, s.livenessDone, s.livenessReset = quit, done, requests
+	s.loopsMu.Unlock()
 	log.Printf("[liveness] started for %s (idle interval %s)", p.engine, p.timings.idle)
 
 	go func() {
@@ -382,20 +392,20 @@ func (x *CoreController) startLiveness(p livenessParams) {
 		// True means this tick already started a reset.
 		var settled liveness.State
 		settleResetSchedule := func() bool {
-			s := tr.State()
-			if s != liveness.StateUnknown {
-				x.linkState.Store(int32(s))
+			state := tr.State()
+			if state != liveness.StateUnknown {
+				s.linkState.Store(int32(state))
 			}
-			if s == liveness.StateUp && settled != liveness.StateUp {
+			if state == liveness.StateUp && settled != liveness.StateUp {
 				// The exit IP may (re)appear or change when the link comes up;
 				// the round reads the link state stored above.
-				x.triggerIPResolve("link-up")
+				s.triggerIPResolve("link-up")
 			}
-			settled = s
+			settled = state
 			if p.reset == nil {
 				return false
 			}
-			switch s {
+			switch state {
 			case liveness.StateDown:
 				upSince = time.Time{}
 				if resetAt != nil {
@@ -473,7 +483,7 @@ func (x *CoreController) startLiveness(p livenessParams) {
 			if probeNow {
 				proven := func(elapsed time.Duration) {
 					if elapsed >= 0 {
-						x.linkProbeMs.Store(elapsed.Milliseconds())
+						s.linkProbeMs.Store(elapsed.Milliseconds())
 						backoff.answered(p.timings)
 					}
 					lastProof, sentSinceProof = time.Now(), false
@@ -576,21 +586,25 @@ func resetWaitText(wait time.Duration) string {
 }
 
 func (x *CoreController) requestServerConnectionReset() {
-	x.loopsMu.Lock()
-	defer x.loopsMu.Unlock()
+	s := x.current.Load()
+	if s == nil {
+		return
+	}
+	s.loopsMu.Lock()
+	defer s.loopsMu.Unlock()
 	select {
-	case x.livenessReset <- struct{}{}:
+	case s.livenessReset <- struct{}{}:
 	default:
 	}
 }
 
 // Pointers swap out under the lock, close and wait happen outside it: a
 // second concurrent stop must find nil rather than double-close quit.
-func (x *CoreController) stopLiveness() {
-	x.loopsMu.Lock()
-	quit, done := x.livenessQuit, x.livenessDone
-	x.livenessQuit, x.livenessDone, x.livenessReset = nil, nil, nil
-	x.loopsMu.Unlock()
+func (s *engineSession) pauseLiveness() {
+	s.loopsMu.Lock()
+	quit, done := s.livenessQuit, s.livenessDone
+	s.livenessQuit, s.livenessDone, s.livenessReset = nil, nil, nil
+	s.loopsMu.Unlock()
 	if quit == nil {
 		return
 	}
@@ -598,17 +612,21 @@ func (x *CoreController) stopLiveness() {
 	if done != nil {
 		<-done
 	}
-	x.linkState.Store(int32(liveness.StateUnknown))
-	x.linkProbeMs.Store(-1)
+}
+
+func (s *engineSession) stopLiveness() {
+	s.pauseLiveness()
+	s.linkState.Store(int32(liveness.StateUnknown))
+	s.linkProbeMs.Store(-1)
 }
 
 // livenessSnapshot: known=false until the first conclusive observation.
-func (x *CoreController) livenessSnapshot() (up bool, probeMs int64, known bool) {
-	st := liveness.State(x.linkState.Load())
+func (s *engineSession) livenessSnapshot() (up bool, probeMs int64, known bool) {
+	st := liveness.State(s.linkState.Load())
 	if st == liveness.StateUnknown {
 		return false, -1, false
 	}
-	return st == liveness.StateUp, x.linkProbeMs.Load(), true
+	return st == liveness.StateUp, s.linkProbeMs.Load(), true
 }
 
 // Any HTTP response = end-to-end connectivity; keep-alive off so each probe re-dials.
@@ -670,10 +688,10 @@ func lookupRetransmitting(ctx context.Context, firstWait time.Duration, lookup f
 // verdict has refused or not yet judged never decides the link. resolveIPv4
 // asks through the exit, as the outbound's own lookups do. An address literal
 // is the caller's own choice and goes as it is.
-func (x *CoreController) ipv4UntilExitCarriesIPv6(dial tunnelDialFunc, resolveIPv4 func(ctx context.Context, host string) (netip.Addr, error)) tunnelDialFunc {
+func (s *engineSession) ipv4UntilExitCarriesIPv6(dial tunnelDialFunc, resolveIPv4 func(ctx context.Context, host string) (netip.Addr, error)) tunnelDialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
-		if err != nil || x.exitIPv6.Load() == exitIPv6Carried {
+		if err != nil || s.exitIPv6.Load() == exitIPv6Carried {
 			return dial(ctx, network, addr)
 		}
 		if _, err := netip.ParseAddr(host); err == nil {

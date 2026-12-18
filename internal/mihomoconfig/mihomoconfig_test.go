@@ -678,33 +678,15 @@ func TestBalancerStrategy(t *testing.T) {
 	}
 }
 
-func TestBuildConfig_TunInbound(t *testing.T) {
-	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
-
-	dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"https://dns.google/dns-query"}}
-	fd, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{FileDescriptor: 42, DNS: dns}}, Options{}, routing.Profile{})
+// The core's tunnel feeds mihomo, which must never open a device of its own.
+func TestBuildConfig_OpensNoTunOfMihomosOwn(t *testing.T) {
+	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=none"
+	cfg, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"1.1.1.1"}}}}, Options{}, routing.Profile{})
 	if err != nil {
-		t.Fatalf("fd tun: %v", err)
+		t.Fatal(err)
 	}
-	if !fd.General.Tun.Enable || fd.General.Tun.FileDescriptor != 42 {
-		t.Fatalf("fd tun not configured: %+v", fd.General.Tun)
-	}
-	if n := fd.General.Tun.ProcessorsPerChannel; n != 0 {
-		t.Fatalf("tun processors per channel = %d, want 0 (one per processor)", n)
-	}
-	if !fd.General.Tun.DisableICMPForwarding {
-		t.Fatal("fd tun forwards ICMP echo outside the tunnel")
-	}
-
-	desktop, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{Device: "GlitchVPN", DNS: dns}}, Options{}, routing.Profile{})
-	if err != nil {
-		t.Fatalf("desktop tun: %v", err)
-	}
-	if !desktop.General.Tun.Enable || !desktop.General.Tun.AutoRoute {
-		t.Fatalf("desktop tun not auto-routed: %+v", desktop.General.Tun)
-	}
-	if !desktop.General.Tun.DisableICMPForwarding {
-		t.Fatal("desktop tun forwards ICMP echo outside the tunnel")
+	if cfg.General.Tun.Enable {
+		t.Fatal("mihomo's own TUN is on")
 	}
 }
 
@@ -715,7 +697,7 @@ func TestBuildConfig_TunDNSAnswersAAAAUnlessIPv6Off(t *testing.T) {
 	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=reality&fp=chrome&pbk=gdtgDEXry6dpwsJIyDnd6qVxUDMk9jRAthZnqHyDIUI&sid=455f&sni=a.com&flow=xtls-rprx-vision"
 	for _, mode := range []string{dnsconfig.ModeFakeIP, dnsconfig.ModeNormal} {
 		dns := dnsconfig.Config{Mode: mode, Servers: []string{"1.1.1.1"}}
-		on, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{FileDescriptor: 42, DNS: dns}}, Options{}, routing.Profile{})
+		on, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{DNS: dns}}, Options{}, routing.Profile{})
 		if err != nil {
 			t.Fatalf("%s, ipv6 on: %v", mode, err)
 		}
@@ -729,7 +711,7 @@ func TestBuildConfig_TunDNSAnswersAAAAUnlessIPv6Off(t *testing.T) {
 		}
 
 		dns.DisableIPv6 = true
-		off, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{FileDescriptor: 42, DNS: dns}}, Options{}, routing.Profile{DisableIPv6: true})
+		off, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{DNS: dns}}, Options{}, routing.Profile{DisableIPv6: true})
 		if err != nil {
 			t.Fatalf("%s, ipv6 off: %v", mode, err)
 		}
@@ -799,7 +781,7 @@ func TestBuildConfig_HostsAndDirectNameServer(t *testing.T) {
 		DirectServers: []string{"77.88.8.8"},
 	}
 
-	tun, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{FileDescriptor: 42, DNS: dns}}, Options{}, routing.Profile{})
+	tun, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{DNS: dns}}, Options{}, routing.Profile{})
 	if err != nil {
 		t.Fatalf("tun: %v", err)
 	}
@@ -1050,7 +1032,7 @@ func TestBuildConfig_RefusesFlowsAddressedByAFakePool(t *testing.T) {
 		want []string
 	}{
 		{"bridge", Inbound{Bridge: true, ForceProxy: true, DNS: fake}, []string{"198.18.0.1/16"}},
-		{"native tun", Inbound{Tun: &TunInbound{Device: "GlitchVPN", DNS: fake}}, []string{"198.18.0.1/16", "fc00:4000::/18"}},
+		{"tunnel", Inbound{Tun: &TunInbound{DNS: fake}}, []string{"198.18.0.1/16", "fc00:4000::/18"}},
 		{"bridge without fake-ip", Inbound{Bridge: true, DNS: dnsconfig.Config{}}, nil},
 	} {
 		cfg, err := BuildConfig([]string{link}, tc.in, Options{}, routing.Profile{})

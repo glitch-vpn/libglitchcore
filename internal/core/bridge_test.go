@@ -43,13 +43,13 @@ func (e bridgeEntry) DialUDP(dst netip.AddrPort) (net.PacketConn, error) {
 	return e.proxy.DialUDP(bridgeTestFlow(M.UDP, net.UDPAddrFromAddrPort(dst)))
 }
 
-func newXrayEntry(t *testing.T, x *CoreController, inst *xrayCore.Instance, tag string, sniffing session.SniffingRequest) xrayEntry {
+func newXrayEntry(t *testing.T, s *engineSession, inst *xrayCore.Instance, tag string, sniffing session.SniffingRequest) xrayEntry {
 	t.Helper()
 	in, err := newXrayInbound(inst, tag, sniffing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bridgeEntry{x.newXrayBridgeProxy(in, x.sessionGen.Load())}
+	return bridgeEntry{newXrayBridgeProxy(s, in)}
 }
 
 func TestBridgeProxyScheme_ServesTheSessionProxy(t *testing.T) {

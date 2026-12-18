@@ -57,8 +57,8 @@ func bridgeQuery(t *testing.T, dns dnsconfig.Config, prof routing.Profile, withD
 	cfg.Proxies[target] = recorder
 	executor.ApplyConfig(cfg, true)
 
-	x := &CoreController{}
-	app := &mihomoBridgeProxy{x: x, mark: x.sessionGen.Load()}
+	s := &engineSession{}
+	app := &mihomoBridgeProxy{session: s}
 	resolver := &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}
 	pc, err := app.DialUDP(bridgeTestFlow(M.UDP, resolver))
 	if err != nil {

@@ -91,37 +91,37 @@ func perExitSelection(sel *serverinfo.Selection) bool {
 
 // settleExitIPv6Locked is the state a session's exit starts in: pending while
 // an echo is to answer for it. The caller holds ipFetchMu.
-func (x *CoreController) settleExitIPv6Locked(cfg ipResolveConfig) {
-	if cfg.enabled && !cfg.skipV6 && !x.exitPerConnection.Load() {
-		x.storeExitIPv6Locked(exitIPv6Pending)
+func (s *engineSession) settleExitIPv6Locked(cfg ipResolveConfig) {
+	if cfg.enabled && !cfg.skipV6 && !s.exitPerConnection.Load() {
+		s.storeExitIPv6Locked(exitIPv6Pending)
 		return
 	}
-	x.storeExitIPv6Locked(exitIPv6Unknown)
+	s.storeExitIPv6Locked(exitIPv6Unknown)
 }
 
 // storeExitIPv6Locked sets the state, and arms the deadline that ends a pending
 // one. The caller holds ipFetchMu.
-func (x *CoreController) storeExitIPv6Locked(state int32) {
-	x.exitIPv6.Store(state)
-	x.armExitIPv6DeadlineLocked(state == exitIPv6Pending, exitIPv6LinkWait)
+func (s *engineSession) storeExitIPv6Locked(state int32) {
+	s.exitIPv6.Store(state)
+	s.armExitIPv6DeadlineLocked(state == exitIPv6Pending, exitIPv6LinkWait)
 }
 
 // armExitIPv6DeadlineLocked replaces the deadline of a pending state, or just
 // stops it when the state is no longer pending. The caller holds ipFetchMu.
-func (x *CoreController) armExitIPv6DeadlineLocked(pending bool, after time.Duration) {
-	if x.exitIPv6Deadline != nil {
-		x.exitIPv6Deadline.Stop()
-		x.exitIPv6Deadline = nil
+func (s *engineSession) armExitIPv6DeadlineLocked(pending bool, after time.Duration) {
+	if s.exitIPv6Deadline != nil {
+		s.exitIPv6Deadline.Stop()
+		s.exitIPv6Deadline = nil
 	}
 	if !pending {
 		return
 	}
-	gen := x.ipGen.Load()
-	x.exitIPv6Deadline = time.AfterFunc(after, func() {
-		x.ipFetchMu.Lock()
-		defer x.ipFetchMu.Unlock()
-		if x.ipGen.Load() == gen && x.exitIPv6.Load() == exitIPv6Pending {
-			x.storeExitIPv6Locked(exitIPv6Unknown)
+	gen := s.ipGen.Load()
+	s.exitIPv6Deadline = time.AfterFunc(after, func() {
+		s.ipFetchMu.Lock()
+		defer s.ipFetchMu.Unlock()
+		if s.ipGen.Load() == gen && s.exitIPv6.Load() == exitIPv6Pending {
+			s.storeExitIPv6Locked(exitIPv6Unknown)
 		}
 	})
 }
@@ -132,19 +132,19 @@ func (x *CoreController) armExitIPv6DeadlineLocked(pending bool, after time.Dura
 // too early or a wait that ran out left. A round begun before the link is up is
 // a guess made before its time and leaves the state alone, to be renewed when the
 // link comes up.
-func (x *CoreController) echoRoundStarting(gen int64) {
-	x.ipFetchMu.Lock()
-	defer x.ipFetchMu.Unlock()
-	if x.ipGen.Load() != gen || x.linkState.Load() != int32(liveness.StateUp) || x.exitPerConnection.Load() {
+func (s *engineSession) echoRoundStarting(gen int64) {
+	s.ipFetchMu.Lock()
+	defer s.ipFetchMu.Unlock()
+	if s.ipGen.Load() != gen || s.linkState.Load() != int32(liveness.StateUp) || s.exitPerConnection.Load() {
 		return
 	}
-	if cfg, _ := x.ipResolve.Load().(ipResolveConfig); !cfg.enabled || cfg.skipV6 {
+	if cfg, _ := s.ipResolve.Load().(ipResolveConfig); !cfg.enabled || cfg.skipV6 {
 		return
 	}
-	switch x.exitIPv6.Load() {
+	switch s.exitIPv6.Load() {
 	case exitIPv6Unknown, exitIPv6Pending:
-		x.exitIPv6.Store(exitIPv6Pending)
-		x.armExitIPv6DeadlineLocked(true, exitIPv6PendingTimeout)
+		s.exitIPv6.Store(exitIPv6Pending)
+		s.armExitIPv6DeadlineLocked(true, exitIPv6PendingTimeout)
 	}
 }
 
@@ -153,10 +153,10 @@ func (x *CoreController) echoRoundStarting(gen int64) {
 // again and ends the echo round in flight, whose answer is the old exit's: a
 // group's first echo may have gone through a server its health check has not
 // confirmed.
-func (x *CoreController) noteExitSelection(prev string, sel *serverinfo.Selection) {
-	x.ipFetchMu.Lock()
-	defer x.ipFetchMu.Unlock()
-	x.exitPerConnection.Store(!perExitSelection(sel))
+func (s *engineSession) noteExitSelection(prev string, sel *serverinfo.Selection) {
+	s.ipFetchMu.Lock()
+	defer s.ipFetchMu.Unlock()
+	s.exitPerConnection.Store(!perExitSelection(sel))
 	if prev == "" {
 		return
 	}
@@ -164,13 +164,13 @@ func (x *CoreController) noteExitSelection(prev string, sel *serverinfo.Selectio
 	if json.Unmarshal([]byte(prev), &before) != nil {
 		return
 	}
-	cfg, _ := x.ipResolve.Load().(ipResolveConfig)
+	cfg, _ := s.ipResolve.Load().(ipResolveConfig)
 	switch {
-	case x.exitPerConnection.Load():
-		x.storeExitIPv6Locked(exitIPv6Unknown)
+	case s.exitPerConnection.Load():
+		s.storeExitIPv6Locked(exitIPv6Unknown)
 	case !reflect.DeepEqual(before.Selected, sel.Selected):
-		x.ipGen.Add(1)
-		x.settleExitIPv6Locked(cfg)
+		s.ipGen.Add(1)
+		s.settleExitIPv6Locked(cfg)
 	}
 }
 
@@ -182,53 +182,66 @@ func (x *CoreController) noteExitSelection(prev string, sel *serverinfo.Selectio
 // A round that cannot tell, with the link up, ends the wait, so the exit is
 // unknown; with the link not up it says nothing, and the wait goes on to its
 // bound for the round the link's recovery starts.
-func (x *CoreController) echoFinishedV6(gen int64, outcome echoV6Outcome) {
-	x.ipFetchMu.Lock()
-	defer x.ipFetchMu.Unlock()
-	if x.ipGen.Load() != gen || x.exitPerConnection.Load() {
+func (s *engineSession) echoFinishedV6(gen int64, outcome echoV6Outcome) {
+	s.ipFetchMu.Lock()
+	defer s.ipFetchMu.Unlock()
+	if s.ipGen.Load() != gen || s.exitPerConnection.Load() {
 		return
 	}
 	switch {
 	case outcome == echoV6Carried:
-		x.storeExitIPv6Locked(exitIPv6Carried)
-	case outcome == echoV6Unreachable && x.linkState.Load() == int32(liveness.StateUp):
-		x.storeExitIPv6Locked(exitIPv6Absent)
-	case x.exitIPv6.Load() == exitIPv6Pending && x.linkState.Load() == int32(liveness.StateUp):
-		x.storeExitIPv6Locked(exitIPv6Unknown)
+		s.storeExitIPv6Locked(exitIPv6Carried)
+	case outcome == echoV6Unreachable && s.linkState.Load() == int32(liveness.StateUp):
+		s.storeExitIPv6Locked(exitIPv6Absent)
+	case s.exitIPv6.Load() == exitIPv6Pending && s.linkState.Load() == int32(liveness.StateUp):
+		s.storeExitIPv6Locked(exitIPv6Unknown)
 	}
 }
 
 // knownIPv6State is the IPv6 half of the last echo while it still holds for the
 // session's exit, so a later round asks for IPv4 only.
-func (x *CoreController) knownIPv6State() *externalIPState {
-	switch x.exitIPv6.Load() {
+func (s *engineSession) knownIPv6State() *externalIPState {
+	switch s.exitIPv6.Load() {
 	case exitIPv6Carried, exitIPv6Absent:
 	default:
 		return nil
 	}
 	var st externalIPState
-	s, _ := x.ipStateJSON.Load().(string)
-	if s == "" || json.Unmarshal([]byte(s), &st) != nil || (st.IPv6 == "" && st.IPv6Error == "") {
+	stored, _ := s.ipStateJSON.Load().(string)
+	if stored == "" || json.Unmarshal([]byte(stored), &st) != nil || (st.IPv6 == "" && st.IPv6Error == "") {
 		return nil
 	}
 	return &st
 }
 
 // admitTCPFlow is asked with a TCP SYN's destination before the TUN stack
-// answers it. An IPv6 flow through an exit with no IPv6 is reset, so the app's
-// connect fails at once and it falls back to IPv4. While the echo has yet to
-// say, it is dropped: the app's next SYN is judged again, and a site with only
-// IPv6 connects once the answer is in. Addresses the exit never sees pass.
+// answers it; the current session judges it.
 func (x *CoreController) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
+	if s := x.current.Load(); s != nil {
+		return s.admitTCPFlow(destination)
+	}
+	return tcpAdmit
+}
+
+// admitTCPFlow resets an IPv6 flow through an exit with no IPv6, so the app's
+// connect fails at once and it falls back to IPv4. While the echo has yet to
+// say, the SYN is dropped: the app's next one is judged again, and a site with
+// only IPv6 connects once the answer is in. Addresses the exit never sees pass.
+func (s *engineSession) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 	addr := destination.Addr()
 	if !addr.Is6() || addr.Is4In6() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
 		return tcpAdmit
 	}
-	if cfg, _ := x.ipResolve.Load().(ipResolveConfig); cfg.localNetworksDirect &&
+	cfg, _ := s.ipResolve.Load().(ipResolveConfig)
+	parked := s.parkedTraffic.Load() != nil
+	if (cfg.localNetworksDirect || parked && s.opts.routing.LocalNetworks) &&
 		uniqueLocalPrefix.Contains(addr) && !fakeIPv6Pools.Contains(addr) {
 		return tcpAdmit
 	}
-	switch x.exitIPv6.Load() {
+	if parked {
+		return tcpDrop
+	}
+	switch s.exitIPv6.Load() {
 	case exitIPv6Absent:
 		return tcpReset
 	case exitIPv6Pending:

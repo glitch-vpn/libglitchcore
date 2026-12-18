@@ -90,17 +90,6 @@ func TestEmitStatus_DisableReEnable(t *testing.T) {
 	}
 }
 
-// Keeps the stats test independent of which engines this composition links.
-type fakeTrafficEngine struct{}
-
-func (fakeTrafficEngine) ID() string { return "fake" }
-func (fakeTrafficEngine) Start(*CoreController, EngineStartRequest) int32 {
-	return glitchCoreResultError
-}
-func (fakeTrafficEngine) Stop(*CoreController) int32                     { return glitchCoreResultError }
-func (fakeTrafficEngine) IsRunning(*CoreController) int32                { return glitchCoreResultError }
-func (fakeTrafficEngine) Traffic(*CoreController) (uint64, uint64, bool) { return 1, 1, true }
-
 // InitDartApiDL calls stopStats to kill the goroutine before the old callback
 // trampoline is freed.
 func TestStopStats_StopsGoroutine(t *testing.T) {
@@ -113,9 +102,7 @@ func TestStopStats_StopsGoroutine(t *testing.T) {
 	})
 	defer setStatusSink(nil)
 
-	registerEngine(fakeTrafficEngine{})
-	defer delete(engineRegistry, "fake")
-	ctl.connectedAtUnixMs.Store(time.Now().UnixMilli())
+	ctl.standIn("fake", 0)
 
 	ctl.startStats(20 * time.Millisecond)
 

@@ -14,7 +14,7 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/engine"
 	t2sproxy "github.com/xjasonlyu/tun2socks/v2/proxy"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/reject"
-	"github.com/xjasonlyu/tun2socks/v2/tunnel"
+	t2stunnel "github.com/xjasonlyu/tun2socks/v2/tunnel"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
@@ -142,9 +142,18 @@ func (x *CoreController) stopTun2socks() {
 	x.isTun2socksRunning.Store(false)
 	// The tunnel outlives the engine: a flow tun2socks still holds must not
 	// reach the session's engine once it is stopped.
-	tunnel.T().SetProxy(&reject.Reject{})
+	t2stunnel.T().SetProxy(&reject.Reject{})
 	setBridgeProxy(nil)
 	if runtime.GOOS == "windows" {
 		cleanupTun(desktopAdapterName)
+	}
+}
+
+// releaseDesktopAdapter frees the gate for the adapter the controller holds,
+// once that adapter is gone. The caller holds coreMutex.
+func (x *CoreController) releaseDesktopAdapter() {
+	if x.desktopAdapterRelease != nil {
+		x.desktopAdapterRelease()
+		x.desktopAdapterRelease = nil
 	}
 }

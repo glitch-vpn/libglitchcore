@@ -256,7 +256,7 @@ func TestWireGuardConfig_ResolvesNamesInsideTheTunnel(t *testing.T) {
 	}
 	servers := []string{"10.0.0.53", "tls://9.9.9.9"}
 	for name, in := range map[string]Inbound{
-		"tun":    {Tun: &TunInbound{FileDescriptor: 42, DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: servers}}},
+		"tun":    {Tun: &TunInbound{DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: servers}}},
 		"bridge": {Bridge: true, DNS: dnsconfig.Config{Mode: dnsconfig.ModeNormal, Servers: servers}},
 	} {
 		raw, _, err := buildRaw([]string{wg}, in, Options{}, routing.Profile{})

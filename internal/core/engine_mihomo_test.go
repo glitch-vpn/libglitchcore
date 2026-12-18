@@ -144,24 +144,19 @@ func TestHandleMihomoStart_RefusesRawConfigInPool(t *testing.T) {
 // A dial armed after a stop raced the start still belongs to the start's
 // session, so it refuses.
 func TestMihomoTunnelDial_RefusesOnceItsStartsSessionEnded(t *testing.T) {
-	x := &CoreController{}
-	mark := x.sessionGen.Load()
-	x.clearSessionState()
-	dial := x.mihomoTunnelDial("", mark)
+	s := &engineSession{}
+	s.end()
+	dial := s.mihomoTunnelDial("")
 	if conn, err := dial(context.Background(), "tcp", "example.com:443"); err == nil {
 		_ = conn.Close()
 		t.Fatal("a dial from an ended session must not reach mihomo's tunnel")
 	}
 }
 
-func TestEnsureMihomoHome_RefusesWithoutADir(t *testing.T) {
+func TestGeoHome_RefusesWithoutADir(t *testing.T) {
 	t.Setenv(xrayAsset, "")
-	before := mihomoHomeDir
-	err := ensureMihomoHome("")
+	_, err := geoHome("")
 	if err == nil || !strings.Contains(err.Error(), "geoAssetsDir") {
-		t.Fatalf("ensureMihomoHome(\"\") = %v, want an error naming geoAssetsDir", err)
-	}
-	if mihomoHomeDir != before {
-		t.Errorf("home moved to %q on a refused start", mihomoHomeDir)
+		t.Fatalf("geoHome(\"\") = %v, want an error naming geoAssetsDir", err)
 	}
 }

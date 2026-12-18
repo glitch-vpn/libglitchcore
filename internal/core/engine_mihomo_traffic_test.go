@@ -3,68 +3,76 @@
 package core
 
 import (
-	"sync"
+	"net/netip"
 	"testing"
-	"time"
 
-	"github.com/metacubex/mihomo/tunnel/statistic"
+	C "github.com/metacubex/mihomo/constant"
 )
 
-func TestMihomoTraffic_NeverStepsBack(t *testing.T) {
-	var traffic mihomoTraffic
-	traffic.startSession()
-	_, baseDown := statistic.DefaultManager.Total()
-
-	statistic.DefaultManager.PushDownloaded(100)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if _, down := statistic.DefaultManager.Total(); down >= baseDown+100 {
-			break
+// What a session shows is what its servers carried, the ones a route names
+// among them. Liveness asks of the main exit alone, and a probe or a group's
+// health check is in neither.
+func TestMihomoTraffic_CountsWhatTheServersCarried(t *testing.T) {
+	run := newMihomoRun(&engineSession{})
+	run.exit = []string{"proxy-0"}
+	cfg := everyLeaf()
+	run.followOutbounds(cfg)
+	for name, flow := range openFlows(t, cfg) {
+		n := map[string]int{"proxy-0": 100, "rt-a": 10, "rg-b-0": 1}[name]
+		if n == 0 {
+			n = 5000
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("manager did not count the pushed bytes")
+		if _, err := flow.Write(make([]byte, n)); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(5 * time.Millisecond)
+		_ = flow.Close()
 	}
-	rx, _ := traffic.proxied()
-	if rx != 100 {
-		t.Fatalf("rx = %d, want 100", rx)
-	}
-
-	// A DIRECT chunk is counted when read, before the manager's total has it.
-	traffic.directDown.Add(60)
-	if got, _ := traffic.proxied(); got != 100 {
-		t.Fatalf("rx stepped to %d, want it held at 100", got)
-	}
-	statistic.DefaultManager.PushDownloaded(60)
-	time.Sleep(50 * time.Millisecond)
-	if got, _ := traffic.proxied(); got < 100 {
-		t.Fatalf("rx = %d, stepped back", got)
+	for _, own := range []*C.Metadata{{Type: C.INNER, SrcIP: netip.MustParseAddr("198.18.0.1")}, {Type: C.HTTP}} {
+		probe, err := cfg.Proxies["proxy-0"].DialContext(t.Context(), own)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = probe.Write(make([]byte, 5000))
+		_ = probe.Close()
 	}
 
-	traffic.startSession()
-	if got, _ := traffic.proxied(); got != 0 {
-		t.Fatalf("rx after a new session = %d, want 0", got)
+	if _, tx := run.traffic(); tx != 111 {
+		t.Errorf("the session sent %d bytes, want 111", tx)
+	}
+	if _, tx := run.carried.byExit(); tx != 100 {
+		t.Errorf("the main exit sent %d bytes, want 100", tx)
+	}
+	if len(run.flows.open) != 0 {
+		t.Errorf("%d closed flows are kept", len(run.flows.open))
 	}
 }
 
-// A read and a session start run on different goroutines: the status poll and
-// the engine start. The race detector is the assertion.
-func TestMihomoTraffic_StartSessionAndReadDoNotRace(t *testing.T) {
-	var traffic mihomoTraffic
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for range 500 {
-			traffic.startSession()
+// Counters and flows belong to the run that opened them.
+func TestMihomoFlows_OfTwoSessionsDoNotMix(t *testing.T) {
+	open := func() (*mihomoRun, map[string]C.Conn) {
+		run := newMihomoRun(&engineSession{})
+		run.exit = []string{"proxy-0"}
+		cfg := everyLeaf()
+		run.followOutbounds(cfg)
+		return run, openFlows(t, cfg)
+	}
+	older, olderFlows := open()
+	newer, newerFlows := open()
+	_, _ = olderFlows["proxy-0"].Write(make([]byte, 70))
+	_, _ = newerFlows["proxy-0"].Write(make([]byte, 3))
+	older.flows.end(everyFlow)
+	for name, flow := range olderFlows {
+		if !closedFlow(flow) {
+			t.Errorf("%s of the ended session stands", name)
 		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 500 {
-			traffic.proxied()
+	}
+	if _, tx := newer.traffic(); tx != 3 {
+		t.Errorf("the newer session sent %d bytes, want 3", tx)
+	}
+	for name, flow := range newerFlows {
+		if closedFlow(flow) {
+			t.Errorf("%s went with the other session", name)
 		}
-	}()
-	wg.Wait()
+		_ = flow.Close()
+	}
 }

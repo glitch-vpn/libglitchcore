@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	tun "github.com/metacubex/sing-tun"
 	sbuf "github.com/metacubex/sing/common/buf"
 	SM "github.com/metacubex/sing/common/metadata"
 	SN "github.com/metacubex/sing/common/network"
@@ -18,27 +17,26 @@ import (
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport"
 
-	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
-// xrayTunHandler takes sing-tun's flows into xray: the app's under the app
+// xrayTunHandler takes the tunnel's flows into xray: the app's under the app
 // tag, a flow whose process a rule names under the force-proxy or
 // force-direct tag, so the tiers' blocks still meet it.
 type xrayTunHandler struct {
-	x           *CoreController
-	mark        int64
+	session     *engineSession
 	app         *xrayInbound
 	forceProxy  *xrayInbound // nil when no process->proxy rule
 	forceDirect *xrayInbound // nil when no process->direct rule
 	split       processSplit
 	udpTimeout  time.Duration
+	flows       flowBook
 
 	udpMu    sync.Mutex
 	udpFlows map[xrayUDPKey]*xrayUDPFlow
 }
 
-var _ tun.Handler = (*xrayTunHandler)(nil)
+var _ sessionFlows = (*xrayTunHandler)(nil)
 
 // inboundFor picks the inbound a flow from src enters by.
 func (h *xrayTunHandler) inboundFor(network string, src netip.AddrPort) (*xrayInbound, error) {
@@ -58,13 +56,6 @@ func (h *xrayTunHandler) inboundFor(network string, src netip.AddrPort) (*xrayIn
 	return h.app, nil
 }
 
-// PrepareConnection is asked for ICMP alone on the gVisor stack. No route
-// declines the echo request, so the stack drops it: nothing answers a ping
-// the exit never carried.
-func (h *xrayTunHandler) PrepareConnection(string, SM.Socksaddr, SM.Socksaddr, tun.DirectRouteContext, time.Duration) (tun.DirectRouteDestination, error) {
-	return nil, nil
-}
-
 func (h *xrayTunHandler) NewConnection(_ context.Context, conn net.Conn, metadata SM.Metadata) error {
 	defer conn.Close()
 	src, dst := metadata.Source.Unwrap().AddrPort(), metadata.Destination.Unwrap().AddrPort()
@@ -75,14 +66,29 @@ func (h *xrayTunHandler) NewConnection(_ context.Context, conn net.Conn, metadat
 	return h.serveTCP(in, conn, src, dst)
 }
 
+type xrayTCPFlow struct {
+	conn   net.Conn
+	cancel context.CancelFunc
+}
+
+func (f *xrayTCPFlow) Close() error {
+	f.cancel()
+	return f.conn.Close()
+}
+
 // serveTCP carries one flow into xray under in until either side ends it.
 func (h *xrayTunHandler) serveTCP(in *xrayInbound, conn net.Conn, src, dst netip.AddrPort) error {
-	if h.x.sessionGen.Load() != h.mark {
+	if h.session.over.Load() {
 		return errSessionEnded
 	}
 	dest := xrayAddrDestination(xrayNet.Network_TCP, dst)
 	ctx, cancel := in.flowContext(xrayAddrDestination(xrayNet.Network_TCP, src), dest)
 	defer cancel()
+	flow := &xrayTCPFlow{conn: conn, cancel: cancel}
+	if !h.flows.add(flow) {
+		return errSessionEnded
+	}
+	defer h.flows.forget(flow)
 	link := &transport.Link{Reader: buf.NewReader(conn), Writer: buf.NewWriter(conn)}
 	return in.dispatcher.DispatchLink(ctx, dest, link)
 }
@@ -98,6 +104,9 @@ const xrayUDPQueueDatagrams = 64
 // the flow in xray and writes what the queue holds, so the stack's delivery
 // goroutine never waits on a flow.
 type xrayUDPFlow struct {
+	handler *xrayTunHandler
+	key     xrayUDPKey
+
 	queue chan []byte
 	idle  *time.Timer
 	done  chan struct{}
@@ -118,6 +127,11 @@ func (f *xrayUDPFlow) attach(link *transport.Link, cancel context.CancelFunc) bo
 	}
 	f.link, f.cancel = link, cancel
 	return true
+}
+
+func (f *xrayUDPFlow) Close() error {
+	f.handler.dropUDPFlow(f)
+	return nil
 }
 
 func (f *xrayUDPFlow) close() {
@@ -166,11 +180,15 @@ func (h *xrayTunHandler) udpFlow(key xrayUDPKey, in *xrayInbound, replies func()
 	if flow, ok := h.udpFlows[key]; ok {
 		return flow, nil
 	}
-	if h.x.sessionGen.Load() != h.mark {
+	if h.session.over.Load() {
 		return nil, errSessionEnded
 	}
-	flow := &xrayUDPFlow{queue: make(chan []byte, xrayUDPQueueDatagrams), done: make(chan struct{})}
-	flow.idle = time.AfterFunc(h.udpTimeout, func() { h.dropUDPFlow(key, flow) })
+	flow := &xrayUDPFlow{handler: h, key: key, queue: make(chan []byte, xrayUDPQueueDatagrams), done: make(chan struct{})}
+	flow.idle = time.AfterFunc(h.udpTimeout, func() { h.dropUDPFlow(flow) })
+	if !h.flows.add(flow) {
+		flow.close()
+		return nil, errSessionEnded
+	}
 	if h.udpFlows == nil {
 		h.udpFlows = make(map[xrayUDPKey]*xrayUDPFlow)
 	}
@@ -182,7 +200,7 @@ func (h *xrayTunHandler) udpFlow(key xrayUDPKey, in *xrayInbound, replies func()
 // runUDPFlow opens the flow in xray and carries the queued datagrams into it
 // until the flow ends.
 func (h *xrayTunHandler) runUDPFlow(key xrayUDPKey, flow *xrayUDPFlow, in *xrayInbound, back SN.PacketWriter) {
-	defer h.dropUDPFlow(key, flow)
+	defer h.dropUDPFlow(flow)
 	if in == nil {
 		var err error
 		if in, err = h.inboundFor("udp", key.src); err != nil {
@@ -216,7 +234,7 @@ func (h *xrayTunHandler) runUDPFlow(key xrayUDPKey, flow *xrayUDPFlow, in *xrayI
 }
 
 func (h *xrayTunHandler) writeReplies(key xrayUDPKey, flow *xrayUDPFlow, back SN.PacketWriter) {
-	defer h.dropUDPFlow(key, flow)
+	defer h.dropUDPFlow(flow)
 	from := SM.SocksaddrFromNetIP(key.dst)
 	for {
 		mb, err := flow.link.Reader.ReadMultiBuffer()
@@ -236,25 +254,12 @@ func (h *xrayTunHandler) writeReplies(key xrayUDPKey, flow *xrayUDPFlow, back SN
 	}
 }
 
-func (h *xrayTunHandler) dropUDPFlow(key xrayUDPKey, flow *xrayUDPFlow) {
+func (h *xrayTunHandler) dropUDPFlow(flow *xrayUDPFlow) {
 	h.udpMu.Lock()
-	if h.udpFlows[key] == flow {
-		delete(h.udpFlows, key)
+	if h.udpFlows[flow.key] == flow {
+		delete(h.udpFlows, flow.key)
 	}
 	h.udpMu.Unlock()
+	h.flows.forget(flow)
 	flow.close()
-}
-
-func (h *xrayTunHandler) closeUDPFlows() {
-	h.udpMu.Lock()
-	flows := h.udpFlows
-	h.udpFlows = nil
-	h.udpMu.Unlock()
-	for _, flow := range flows {
-		flow.close()
-	}
-}
-
-func (h *xrayTunHandler) NewError(_ context.Context, err error) {
-	logfmt.Warnf("[tun] %v", err)
 }

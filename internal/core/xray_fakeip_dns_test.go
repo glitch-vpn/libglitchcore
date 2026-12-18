@@ -43,8 +43,8 @@ func xrayFakeIPSession(t *testing.T, prof routing.Profile, filter []string) (app
 		FakeIPFilter:  filter,
 	}
 	inst := startSniffInstanceDNS(t, prof, socksPort, dns)
-	x := &CoreController{}
-	return xrayAppEntry(t, x, inst), proxied, fromDevice, directPort
+	s := &engineSession{}
+	return xrayAppEntry(t, s, inst), proxied, fromDevice, directPort
 }
 
 // generalResolver is the general resolver's address: off the local networks.

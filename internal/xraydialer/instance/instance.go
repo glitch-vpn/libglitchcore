@@ -16,11 +16,20 @@ import (
 )
 
 var (
-	mu              sync.Mutex
-	session         *xrayCore.Instance
-	systemClient    dns.Client
-	systemOutbounds outbound.Manager
+	mu      sync.Mutex
+	session *xrayCore.Instance
+	// system is what the system dialer works through now. The last session's
+	// stays in it, and a probe's when no session has been.
+	system dialerSource
 )
+
+// dialerSource is an instance with the two features the system dialer takes
+// from it.
+type dialerSource struct {
+	inst      *xrayCore.Instance
+	client    dns.Client
+	outbounds outbound.Manager
+}
 
 // xray builds the matchers for its private ranges the first time something
 // asks, from whatever registries are set then. Built here they never read a
@@ -33,13 +42,16 @@ func init() {
 func NewSession(ctx context.Context, cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	if session != nil {
+		return nil, errors.New("an xray session is still open")
+	}
 	inst, err := construct(func() (*xrayCore.Instance, error) { return xrayCore.NewWithContext(ctx, cfg) })
 	if err != nil {
 		restoreSystemDialer()
 		return nil, err
 	}
+	system = dialerSourceOf(inst)
 	session = inst
-	rememberSystemDialer(inst)
 	return inst, nil
 }
 
@@ -58,7 +70,7 @@ func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	if session != nil || err != nil {
 		restoreSystemDialer()
 	} else {
-		rememberSystemDialer(inst)
+		system = dialerSourceOf(inst)
 	}
 	return inst, err
 }
@@ -90,7 +102,7 @@ func ForgetGeoLists() {
 	geodata.IPReg = newIPRegistry()
 	geodata.DomainReg = newDomainRegistry()
 	if session == nil {
-		systemClient, systemOutbounds = nil, nil
+		system = dialerSource{}
 		restoreSystemDialer()
 	}
 }
@@ -103,11 +115,13 @@ func BuildIPMatcher(rules []*geodata.IPRule) (geodata.IPMatcher, error) {
 	return geodata.IPReg.BuildIPMatcher(rules)
 }
 
-func rememberSystemDialer(inst *xrayCore.Instance) {
-	systemClient, _ = inst.GetFeature(dns.ClientType()).(dns.Client)
-	systemOutbounds, _ = inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+func dialerSourceOf(inst *xrayCore.Instance) dialerSource {
+	source := dialerSource{inst: inst}
+	source.client, _ = inst.GetFeature(dns.ClientType()).(dns.Client)
+	source.outbounds, _ = inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	return source
 }
 
 func restoreSystemDialer() {
-	internet.InitSystemDialer(systemClient, systemOutbounds)
+	internet.InitSystemDialer(system.client, system.outbounds)
 }

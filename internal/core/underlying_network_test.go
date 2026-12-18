@@ -107,7 +107,7 @@ func watchUnderlying(t *testing.T, verbosity int32) (<-chan struct{}, func() cap
 	t.Helper()
 	logs := captureLogs(t, verbosity)
 	resetCh := make(chan struct{}, 1)
-	globalController.Load().livenessReset = resetCh
+	globalController.Load().standIn("xray", 0).livenessReset = resetCh
 	seen := 0
 	next := func() capturedLog {
 		t.Helper()

@@ -370,13 +370,14 @@ func TestMatcherRules_Classification(t *testing.T) {
 }
 
 func TestDirectOutbound_ResolvesThroughSockopt(t *testing.T) {
-	ob := directOutbound(RoutingProfile{DirectInterface: "Ethernet"}, directTag)
-	if ob.Settings != nil {
-		t.Fatalf("freedom settings = %s, want none: its domainStrategy is deprecated", *ob.Settings)
-	}
-	socket := ob.StreamSetting.SocketSettings
-	if socket.DomainStrategy != "UseIP" || socket.Interface != "Ethernet" {
-		t.Fatalf("sockopt = %+v", socket)
+	for ipv4First, want := range map[bool]string{false: "UseIP", true: "UseIPv4v6"} {
+		ob := directOutbound(RoutingProfile{DirectIPv4First: ipv4First}, directTag)
+		if ob.Settings != nil {
+			t.Fatalf("freedom settings = %s, want none: its domainStrategy is deprecated", *ob.Settings)
+		}
+		if socket := ob.StreamSetting.SocketSettings; socket.DomainStrategy != want {
+			t.Errorf("IPv4 first %v: domain strategy %q, want %q", ipv4First, socket.DomainStrategy, want)
+		}
 	}
 }
 

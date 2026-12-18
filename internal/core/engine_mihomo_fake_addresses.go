@@ -12,10 +12,16 @@ import (
 	"github.com/metacubex/mihomo/hub/executor"
 )
 
-// mihomoFakePools are the pools of the latest session that had each family.
+// mihomoFakePoolsKept is how many pools of a family stay after they stop
+// answering. A copy into the next pool misses an address given out while
+// it runs, and that address is only in the pool that gave it.
+const mihomoFakePoolsKept = 4
+
+// mihomoFakePools are the pools of the latest sessions that had each family,
+// newest last.
 var mihomoFakePools struct {
 	mu     sync.RWMutex
-	v4, v6 *fakeip.Pool
+	v4, v6 []*fakeip.Pool
 }
 
 func init() { fakeAddressBooks = append(fakeAddressBooks, mihomoFakeAddressName) }
@@ -23,11 +29,15 @@ func init() { fakeAddressBooks = append(fakeAddressBooks, mihomoFakeAddressName)
 func mihomoFakeAddressName(addr netip.Addr) (string, bool) {
 	mihomoFakePools.mu.RLock()
 	defer mihomoFakePools.mu.RUnlock()
-	for _, pool := range []*fakeip.Pool{mihomoFakePools.v4, mihomoFakePools.v6} {
-		if pool == nil {
-			continue
-		}
-		if name, ok := pool.LookBack(addr); ok {
+	if name, ok := lookBackPools(mihomoFakePools.v4, addr); ok {
+		return name, true
+	}
+	return lookBackPools(mihomoFakePools.v6, addr)
+}
+
+func lookBackPools(pools []*fakeip.Pool, addr netip.Addr) (string, bool) {
+	for i := len(pools) - 1; i >= 0; i-- {
+		if name, ok := pools[i].LookBack(addr); ok {
 			return name, true
 		}
 	}
@@ -39,14 +49,22 @@ func mihomoFakeAddressName(addr netip.Addr) (string, bool) {
 func carryMihomoFakeAddresses(dns *mihomoCfg.DNS) {
 	mihomoFakePools.mu.Lock()
 	defer mihomoFakePools.mu.Unlock()
-	carry := func(kept **fakeip.Pool, session *fakeip.Pool) {
-		if session == nil || session == *kept {
+	carry := func(kept *[]*fakeip.Pool, session *fakeip.Pool) {
+		if session == nil {
 			return
 		}
-		if *kept != nil {
-			session.CloneFrom(*kept)
+		pools := *kept
+		if n := len(pools); n > 0 && pools[n-1] == session {
+			return
 		}
-		*kept = session
+		if n := len(pools); n > 0 {
+			session.CloneFrom(pools[n-1])
+		}
+		pools = append(pools, session)
+		if extra := len(pools) - mihomoFakePoolsKept; extra > 0 {
+			pools = append([]*fakeip.Pool(nil), pools[extra:]...)
+		}
+		*kept = pools
 	}
 	carry(&mihomoFakePools.v4, dns.FakeIPPool)
 	carry(&mihomoFakePools.v6, dns.FakeIPPool6)

@@ -5,3 +5,5 @@ package core
 import "testing"
 
 func skipWhereMihomoRaces(t *testing.T) { t.Helper() }
+
+const sessionChangeRounds = 100

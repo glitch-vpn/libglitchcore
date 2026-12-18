@@ -13,7 +13,7 @@ import (
 )
 
 // Stubs: a build without the with_tun2socks tag (or without xray) runs mihomo on
-// its native sing-tun everywhere and never links the bridge for it.
+// the core's tunnel everywhere and never links the bridge for it.
 func (x *CoreController) mihomoUsesBridge(int) bool { return false }
 
 // bridgeSetup is the bridge's per-session setup, which no build of this kind
@@ -26,8 +26,6 @@ func mihomoBridgeInbound(*dnsconfig.Config, routing.Profile) (mihomoconfig.Inbou
 	return mihomoconfig.Inbound{}, nil
 }
 
-func (x *CoreController) mihomoStartBridge(*bridgeSetup, routing.Profile, dnsconfig.Config, int, int64) error {
+func (x *CoreController) mihomoStartBridge(*engineSession, *bridgeSetup, dnsconfig.Config, int) error {
 	return fmt.Errorf("tun2socks bridge not linked in this build")
 }
-
-func (x *CoreController) mihomoStopBridge() {}

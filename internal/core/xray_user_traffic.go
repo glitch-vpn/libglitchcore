@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,9 +39,28 @@ import (
 // proxy protocol's own replies and mux's end frames, which a probe against a
 // server that answers but reaches nothing moves.
 type xrayUserTraffic struct {
-	exit   map[string]bool
-	inst   atomic.Pointer[xrayCore.Instance]
-	rx, tx atomic.Uint64
+	exit       map[string]bool
+	inst       atomic.Pointer[xrayCore.Instance]
+	rx, tx     atomic.Uint64
+	dispatchMu sync.Mutex
+	dispatches sync.WaitGroup
+	closing    bool
+}
+
+func (t *xrayUserTraffic) beginDispatch() bool {
+	t.dispatchMu.Lock()
+	defer t.dispatchMu.Unlock()
+	if t.closing {
+		return false
+	}
+	t.dispatches.Add(1)
+	return true
+}
+
+func (t *xrayUserTraffic) stopDispatching() {
+	t.dispatchMu.Lock()
+	t.closing = true
+	t.dispatchMu.Unlock()
 }
 
 func newXrayUserTraffic(exitTags []string) *xrayUserTraffic {
@@ -182,6 +202,14 @@ type xrayExitHandler struct {
 }
 
 func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
+	if h.traffic != nil {
+		if !h.traffic.beginDispatch() {
+			common.Interrupt(link.Writer)
+			common.Interrupt(link.Reader)
+			return
+		}
+		defer h.traffic.dispatches.Done()
+	}
 	if h.isExit {
 		if flow, ok := ctx.Value(xrayUserFlowKey{}).(*xrayUserFlow); ok {
 			flow.reachedExit()

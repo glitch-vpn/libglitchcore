@@ -18,7 +18,7 @@ import (
 )
 
 // The with_tun2socks variant puts mihomo behind the bridge on Windows, so one
-// Wintun binding carries both engines. Android uses native sing-tun: through
+// Wintun binding carries both engines. Android uses the core's tunnel: through
 // the bridge, mihomo's fake-ip stopped resolving addresses
 // (GLITCH_MIHOMO_ANDROID_BRIDGE=1 forces the bridge).
 func (x *CoreController) mihomoUsesBridge(proxyPort int) bool {
@@ -47,7 +47,7 @@ func (b *bridgeSetup) adoptDirectBlocks(cfg *mihomoCfg.Config, prof routing.Prof
 	}
 }
 
-// Bridge inbound + plan; defaults dns to fake-ip (like native path).
+// Bridge inbound + plan; defaults dns to fake-ip, as on the tunnel.
 func mihomoBridgeInbound(dns *dnsconfig.Config, prof routing.Profile) (mihomoconfig.Inbound, *bridgeSetup) {
 	if strings.TrimSpace(dns.Mode) == "" {
 		dns.Mode = dnsconfig.ModeFakeIP
@@ -69,12 +69,12 @@ func mihomoBridgeInbound(dns *dnsconfig.Config, prof routing.Profile) (mihomocon
 	return in, b
 }
 
-func (x *CoreController) mihomoStartBridge(b *bridgeSetup, prof routing.Profile, dns dnsconfig.Config, tunFd int, mark int64) error {
+func (x *CoreController) mihomoStartBridge(s *engineSession, b *bridgeSetup, dns dnsconfig.Config, tunFd int) error {
 	dnsServer := dns.FirstPlainServer()
 	if dnsServer == "" {
 		dnsServer = dnsconfig.DefaultResolver
 	}
-	app, forceProxy, forceDirect := mihomoBridgeProxies(x, b, mark)
+	app, forceProxy, forceDirect := mihomoBridgeProxies(s, b)
 	if err := x.startTun2socks(tun2socksParams{
 		proxy:       app,
 		forceProxy:  forceProxy,
@@ -82,7 +82,7 @@ func (x *CoreController) mihomoStartBridge(b *bridgeSetup, prof routing.Profile,
 		tunFd:       tunFd,
 		dnsServer:   dnsServer,
 		logLevel:    "warning",
-		routing:     prof,
+		routing:     s.opts.routing,
 	}); err != nil {
 		x.stopTun2socks()
 		return err
@@ -94,15 +94,13 @@ func (x *CoreController) mihomoStartBridge(b *bridgeSetup, prof routing.Profile,
 // mihomoBridgeProxies are what tun2socks hands flows to; force is nil when
 // no process->proxy rule needs flows that always tunnel, and direct when no
 // process->direct rule needs flows that meet the blocks.
-func mihomoBridgeProxies(x *CoreController, b *bridgeSetup, mark int64) (app, force, direct t2sproxy.Proxy) {
-	app = &mihomoBridgeProxy{x: x, mark: mark}
+func mihomoBridgeProxies(s *engineSession, b *bridgeSetup) (app, force, direct t2sproxy.Proxy) {
+	app = &mihomoBridgeProxy{session: s}
 	if b.forceProxy {
-		force = &mihomoBridgeProxy{x: x, mark: mark, inName: mihomoconfig.ForceProxyInName}
+		force = &mihomoBridgeProxy{session: s, inName: mihomoconfig.ForceProxyInName}
 	}
 	if b.forceDirect {
-		direct = &mihomoBridgeProxy{x: x, mark: mark, inName: mihomoconfig.ForceDirectInName, directBlocks: b.directBlocks}
+		direct = &mihomoBridgeProxy{session: s, inName: mihomoconfig.ForceDirectInName, directBlocks: b.directBlocks}
 	}
 	return app, force, direct
 }
-
-func (x *CoreController) mihomoStopBridge() { x.stopTun2socks() }

@@ -8,7 +8,7 @@ import (
 	tun "github.com/metacubex/sing-tun"
 )
 
-// setSingTunAdmission sets the check mihomo's native gVisor stack asks before
+// setSingTunAdmission sets the check the tunnel's gVisor stack asks before
 // it answers a SYN; nil removes it.
 func setSingTunAdmission(admit func(netip.AddrPort) tcpVerdict) {
 	if admit == nil {

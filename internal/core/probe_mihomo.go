@@ -19,13 +19,13 @@ import (
 // the probe is held to IPv4 until the exit's IPv6 is known to carry
 // (ipv4UntilExitCarriesIPv6); any other pool sends the name to the server, which
 // picks a family that works.
-func (x *CoreController) mihomoProbeDial(links []string, inbound mihomoconfig.Inbound, mark int64) tunnelDialFunc {
-	target := mihomoconfig.Target(links)
-	dial := x.mihomoTunnelDial(target, mark)
-	if !mihomoconfig.ResolvesNamesLocally(links) {
+func (s *engineSession) mihomoProbeDial(inbound mihomoconfig.Inbound) tunnelDialFunc {
+	target := mihomoconfig.Target(s.links)
+	dial := s.mihomoTunnelDial(target)
+	if !mihomoconfig.ResolvesNamesLocally(s.links) {
 		return dial
 	}
-	return x.ipv4UntilExitCarriesIPv6(dial, mihomoProbeResolver(target, mihomoconfig.OutboundResolvers(inbound)))
+	return s.ipv4UntilExitCarriesIPv6(dial, mihomoProbeResolver(target, mihomoconfig.OutboundResolvers(inbound)))
 }
 
 // mihomoProbeResolver finds a name's IPv4 address as the WireGuard outbound

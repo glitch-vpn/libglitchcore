@@ -25,9 +25,7 @@ func mihomoTestHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureMihomoHome(dir); err != nil {
-		t.Fatal(err)
-	}
+	useMihomoHome(dir)
 }
 
 // recordingResolver answers nothing and reports each name it is asked.

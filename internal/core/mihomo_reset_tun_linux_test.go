@@ -10,7 +10,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 	"github.com/metacubex/mihomo/component/resolver"
-	"github.com/metacubex/mihomo/listener"
+	singtun "github.com/metacubex/sing-tun"
 	"golang.org/x/sys/unix"
 )
 
@@ -21,8 +21,14 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Close(pair[0]); _ = unix.Close(pair[1]) })
+	platformFd := 0
+	open := newTunDevice
+	replaceTunDevice(t, func(options singtun.Options) (singtun.Tun, error) {
+		platformFd = options.FileDescriptor
+		return open(options)
+	})
 	var x CoreController
-	mark, tun, done, err := x.beginStart(&x.mihomoSession, pair[0])
+	mark, tun, done, err := x.beginStart("mihomo", pair[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,18 +39,18 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 		probeURL:     "http://127.0.0.1:1/",
 	}
 	defer applyGeoAssetsDir("")
-	defer func() { x.endSessionLoops(); x.mihomoStopLocked() }()
-	err = x.mihomoStart(links, tun, opts, mark)
+	defer x.closeCurrent()
+	err = startOnly(&x, "mihomo", links, tun, opts, mark)
 	done()
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := listener.GetTunConf()
-	if !before.Enable || before.FileDescriptor <= 0 || len(before.Inet4Address) == 0 {
-		t.Fatalf("TUN listener did not take the platform fd: %+v", before)
+	if tun.fd >= 0 || platformFd <= 0 {
+		t.Fatalf("the tunnel did not take the platform's fd: the start holds %d, the device %d", tun.fd, platformFd)
 	}
+	standing := x.tunnel
 	var device unix.Stat_t
-	if err := unix.Fstat(before.FileDescriptor, &device); err != nil {
+	if err := unix.Fstat(platformFd, &device); err != nil {
 		t.Fatal(err)
 	}
 	const host = "reset-fake-ip.example"
@@ -52,7 +58,8 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 	if !ok {
 		t.Fatal("session did not allocate a fake IP")
 	}
-	selection, _ := x.serverSelJSON.Load().(string)
+	session := x.current.Load()
+	selection, _ := session.serverSelJSON.Load().(string)
 	target := mihomoconfig.Target(links)
 	old, _ := mihomoProxy(target)
 	if old == nil || selection == "" {
@@ -68,14 +75,14 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 			t.Fatal("reset did not install a fresh outbound")
 		}
 	}
-	if after := listener.GetTunConf(); !before.Equal(after) || &before.Inet4Address[0] != &after.Inet4Address[0] {
-		t.Fatal("reset replaced the live TUN listener")
+	if x.tunnel != standing {
+		t.Fatal("reset replaced the tunnel")
 	}
 	var current unix.Stat_t
-	if err := unix.Fstat(before.FileDescriptor, &current); err != nil || current.Dev != device.Dev || current.Ino != device.Ino {
+	if err := unix.Fstat(platformFd, &current); err != nil || current.Dev != device.Dev || current.Ino != device.Ino {
 		t.Fatalf("reset did not retain the TUN fd: %v", err)
 	}
-	if got, _ := x.serverSelJSON.Load().(string); got != selection || x.sessionGen.Load() != mark || !x.mihomoSession.runsSession(mark) {
+	if got, _ := session.serverSelJSON.Load().(string); got != selection || x.current.Load() != session || session.over.Load() {
 		t.Fatal("reset did not retain the session state")
 	}
 	if mapped, _ := resolver.DefaultHostMapper.FindHostByIP(ip); mapped != host {
