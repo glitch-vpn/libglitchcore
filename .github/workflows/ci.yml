@@ -59,6 +59,7 @@ jobs:
         run: go test -tags="service integration with_gvisor ${{ matrix.tags }}" ./internal/core/
         env:
           CGO_ENABLED: '0'
+          GLITCH_TEST_SHORT_SESSION_CHANGES: '1'
 
   # Two variants, one TUN layer each: the main one (no tag, sing-tun) and the tun2socks
   # bridge (with_tun2socks). Every composition is built and tested in both.
@@ -131,6 +132,8 @@ jobs:
 
       - name: Test
         run: CGO_ENABLED=0 go test -tags="${{ matrix.tags }} with_gvisor" ./internal/...
+        env:
+          GLITCH_TEST_SHORT_SESSION_CHANGES: '1'
 
       - name: Smoke
         run: |
