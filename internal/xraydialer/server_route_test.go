@@ -30,14 +30,14 @@ func recordSockets(t *testing.T) (opened func() []openedSocket) {
 	t.Helper()
 	var mu sync.Mutex
 	var sockets []openedSocket
-	system := openSocket
-	openSocket = func(_ *internet.DefaultSystemDialer, _ context.Context, _ xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	record := socketOpener(func(_ *internet.DefaultSystemDialer, _ context.Context, _ xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		sockets = append(sockets, openedSocket{dst.Network.SystemString(), dst.NetAddr(), opts.GetInterface()})
 		return nil, errors.New("recorded, not opened")
-	}
-	t.Cleanup(func() { openSocket = system })
+	})
+	previous := openSocketHook.Swap(&record)
+	t.Cleanup(func() { openSocketHook.Store(previous) })
 	return func() []openedSocket {
 		mu.Lock()
 		defer mu.Unlock()

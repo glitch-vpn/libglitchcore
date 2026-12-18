@@ -32,7 +32,11 @@ import (
 
 const managedSocketPrefix = "glitch-own-traffic:"
 
-var addSocketCleanup = func(conn *socketConn, closeSocket func() error) func() {
+type socketCleanup func(*socketConn, func() error) func()
+
+var addSocketCleanupHook atomic.Pointer[socketCleanup]
+
+func addSocketCleanup(conn *socketConn, closeSocket func() error) func() {
 	return runtime.AddCleanup(conn, func(closeSocket func() error) { _ = closeSocket() }, closeSocket).Stop
 }
 
@@ -218,7 +222,11 @@ func (s *managedSocket) connect(caller context.Context, network, addr string) (*
 		s.mu.Unlock()
 		return err
 	})
-	cleanupStop = addSocketCleanup(conn, conn.close)
+	register := addSocketCleanup
+	if hook := addSocketCleanupHook.Load(); hook != nil {
+		register = *hook
+	}
+	cleanupStop = register(conn, conn.close)
 	if !setupDeadline.IsZero() {
 		closeSocket := conn.close
 		idle := time.Duration(0)

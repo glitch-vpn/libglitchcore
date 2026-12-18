@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"weak"
 
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
@@ -235,8 +236,9 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 	return conn, nil
 }
 
-// openSocket is a variable for the tests, which look at what it is given.
-var openSocket = (*internet.DefaultSystemDialer).Dial
+type socketOpener func(*internet.DefaultSystemDialer, context.Context, xrayNet.Address, xrayNet.Destination, *internet.SocketConfig) (net.Conn, error)
+
+var openSocketHook atomic.Pointer[socketOpener]
 
 // open opens a socket along the dial's route. An interface the stream's own
 // options name stands.
@@ -254,7 +256,10 @@ func (dial instanceSocketDial) open(ctx context.Context, system *internet.Defaul
 			opts.Interface = interfaceName
 		}
 	}
-	return openSocket(system, ctx, src, dst, opts)
+	if open := openSocketHook.Load(); open != nil {
+		return (*open)(system, ctx, src, dst, opts)
+	}
+	return system.Dial(ctx, src, dst, opts)
 }
 
 // Track the socket itself so QUIC and Vision retain its native interfaces.
