@@ -274,6 +274,9 @@ func (dial instanceSocketDial) open(ctx context.Context, system *internet.Defaul
 			opts.Interface = interfaceName
 		}
 	}
+	if runtime.GOOS == "windows" {
+		src = windowsDirectSource(src, dst, opts.GetInterface())
+	}
 	if open := openSocketHook.Load(); open != nil {
 		return (*open)(system, ctx, src, dst, opts)
 	}

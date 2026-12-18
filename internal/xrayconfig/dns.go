@@ -151,7 +151,11 @@ func routerResolves(prof RoutingProfile) bool {
 // The DNS outbound writes forwarded queries to an in-process stream.
 func interceptAppQueries(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfile) {
 	marker := recordDialMarker(dns, prof, cfg.DNSConfig.Hosts)
-	dnsSettings := json.RawMessage(`{"network":"tcp","address":"127.0.0.1","port":53,"rules":[{"action":"hijack","qType":"1,28"},{"action":"direct"}]}`)
+	addressTypes := "1"
+	if dns.FakeIP() || dns.DisableIPv6 {
+		addressTypes = "1,28"
+	}
+	dnsSettings := json.RawMessage(`{"network":"tcp","address":"127.0.0.1","port":53,"rules":[{"action":"hijack","qType":"` + addressTypes + `"},{"action":"direct"}]}`)
 	ensureOutbound(cfg, dnsOutboundTag, xrayConf.OutboundDetourConfig{
 		Protocol:      "dns",
 		Tag:           dnsOutboundTag,

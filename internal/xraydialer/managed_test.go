@@ -45,6 +45,21 @@ func init() {
 	InstallManagedDialer()
 }
 
+func TestWindowsDirectSourceKeepsTheInterfacePinAcrossFamilies(t *testing.T) {
+	source := xrayNet.ParseAddress("192.0.2.2")
+	ipv4 := xrayNet.TCPDestination(xrayNet.ParseAddress("192.0.2.3"), 443)
+	ipv6 := xrayNet.TCPDestination(xrayNet.ParseAddress("2001:db8::3"), 443)
+	if got := windowsDirectSource(source, ipv6, "Ethernet"); got != nil {
+		t.Fatalf("source for IPv6 on a pinned interface = %v, want interface-selected address", got)
+	}
+	if got := windowsDirectSource(source, ipv4, "Ethernet"); got != source {
+		t.Fatalf("source for IPv4 on a pinned interface = %v, want %v", got, source)
+	}
+	if got := windowsDirectSource(source, ipv6, ""); got != source {
+		t.Fatalf("source with no interface pin = %v, want %v", got, source)
+	}
+}
+
 func TestManagedBindingRefusesBeforeActivation(t *testing.T) {
 	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{"socks5://entry.test:1080"}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
 	if err != nil {

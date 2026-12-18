@@ -8,6 +8,7 @@ import (
 	"time"
 	_ "unsafe"
 
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
@@ -26,32 +27,49 @@ func (neverHandler) HandleUDP(adapter.UDPConn) {}
 // The bridge's TUN stack, which xray and mihomo on Windows run, judges an IPv6
 // SYN by what the exit is known to carry, before any handshake.
 func TestBridgeStackJudgesIPv6FlowsByTheExit(t *testing.T) {
-	checkStackJudgesByExit(t, func(t *testing.T, session *engineSession) synSession {
-		link := channel.New(8, 1500, "")
-		s, err := core.CreateStack(&core.Config{LinkEndpoint: link, TransportHandler: neverHandler{}, TCPAdmission: bridgeAdmission(session.x.admitTCPFlow)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { core.CloseStack(s) })
-		return synSession{
-			send: func() {
-				pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(synPacket(testDestination))})
-				defer pkt.DecRef()
-				link.InjectInbound(ipv6.ProtocolNumber, pkt)
-			},
-			answer: func(wait time.Duration) (byte, bool) {
-				deadline := time.Now().Add(wait)
-				for time.Now().Before(deadline) {
-					if reply := link.Read(); reply != nil {
-						defer reply.DecRef()
-						return replyFlags(t, reply.ToView().AsSlice()), true
-					}
-					time.Sleep(10 * time.Millisecond)
+	checkStackJudgesByExit(t, bridgeStackSession)
+}
+
+func bridgeStackSession(t *testing.T, session *engineSession) synSession {
+	t.Helper()
+	link := channel.New(8, 1500, "")
+	s, err := core.CreateStack(&core.Config{LinkEndpoint: link, TransportHandler: neverHandler{}, TCPAdmission: bridgeAdmission(session.x.admitTCPFlow)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { core.CloseStack(s) })
+	return synSession{
+		send: func() {
+			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(synPacket(testDestination))})
+			defer pkt.DecRef()
+			link.InjectInbound(ipv6.ProtocolNumber, pkt)
+		},
+		answer: func(wait time.Duration) (byte, bool) {
+			deadline := time.Now().Add(wait)
+			for time.Now().Before(deadline) {
+				if reply := link.Read(); reply != nil {
+					defer reply.DecRef()
+					return replyFlags(t, reply.ToView().AsSlice()), true
 				}
-				return 0, false
-			},
-		}
-	})
+				time.Sleep(10 * time.Millisecond)
+			}
+			return 0, false
+		},
+	}
+}
+
+func TestBridgeStackResetsDirectIPv6WithoutPhysicalIPv6(t *testing.T) {
+	prev := localCarriesIPv6
+	localCarriesIPv6 = func(netip.Addr, string) bool { return false }
+	t.Cleanup(func() { localCarriesIPv6 = prev })
+	current := newTestSession()
+	current.configureIPResolve(ipResolveConfig{hasRouting: true, routing: routing.Profile{Mode: routing.ModeDirectAll}})
+	t.Cleanup(current.stopIPResolve)
+	session := bridgeStackSession(t, current)
+	session.send()
+	if flags, answered := session.answer(time.Second); !answered || flags&tcpFlagRST == 0 || flags&tcpFlagSYN != 0 {
+		t.Fatalf("got flags %#x and answered %t, want only a reset", flags, answered)
+	}
 }
 
 // engineTCPAdmission is the admission the next engine start builds its stack

@@ -9,11 +9,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 // The echo asks Cloudflare's trace by address first: it names the exit's
@@ -63,6 +65,11 @@ type ipResolveConfig struct {
 	// to a unique local address never meets the exit.
 	localNetworksDirect bool
 	dial                tunnelDialFunc
+	routing             routing.Profile
+	directInterface     string // fixed interface of a bridge, when set
+	hasRouting          bool
+	processRouting      bool
+	answerIsDirect      func(netip.Addr) (direct, known bool)
 }
 
 func (c ipResolveConfig) context() context.Context {
@@ -97,6 +104,12 @@ const (
 // before it starts liveness: a link-up that comes first finds nothing armed and
 // is dropped, and the session never gets an IPEvent.
 func (s *engineSession) configureIPResolve(cfg ipResolveConfig) {
+	for _, target := range routing.ProcessRules(cfg.routing) {
+		if target == routing.TargetProxy {
+			cfg.processRouting = true
+			break
+		}
+	}
 	s.ipFetchMu.Lock()
 	s.ipGen.Add(1)
 	s.ipStateJSON.Store("")
