@@ -271,8 +271,9 @@ type changeRig struct {
 // sessionEvents are the events a client hears of sessions, in order: a
 // lifecycle code as its number, the others by name.
 type sessionEvents struct {
-	mu   sync.Mutex
-	seen []string
+	mu    sync.Mutex
+	seen  []string
+	first int
 	// on is called with each, outside the lock.
 	on func(event string)
 }
@@ -305,15 +306,26 @@ func (e *sessionEvents) take(code int32, message string) {
 }
 
 func (e *sessionEvents) all() []string {
+	return e.since(0)
+}
+
+func (e *sessionEvents) checkpoint() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.Clone(e.seen)
+	return len(e.seen)
+}
+
+func (e *sessionEvents) since(before int) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.seen[max(e.first, before):])
 }
 
 func (e *sessionEvents) forget() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.seen = nil
+	// Replay can forget events while a change is waiting from an earlier checkpoint.
+	e.first = len(e.seen)
 }
 
 func (e *sessionEvents) waitFor(t *testing.T, event string, times int) {
@@ -396,7 +408,7 @@ func (r *changeRig) request(server string) EngineStartRequest {
 // change asks for the server on the engine and waits until it has it.
 func (r *changeRig) change(t *testing.T, engine, server string) {
 	t.Helper()
-	before := len(r.events.all())
+	before := r.events.checkpoint()
 	if result := r.x.engineStart(engine, r.request(server)); result != glitchCoreResultSuccess {
 		t.Fatalf("change to %s = %d", engine, result)
 	}
@@ -416,16 +428,17 @@ func (r *changeRig) waitForLink(t *testing.T) {
 func (r *changeRig) waitForChange(t *testing.T, before int, engine string) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
-		for _, event := range r.events.all()[before:] {
+		events := r.events.since(before)
+		for _, event := range events {
 			if strings.HasPrefix(event, swapSwitched) {
 				return
 			}
 			if strings.HasPrefix(event, swapFailed) {
-				t.Fatalf("the change to %s failed: %v", engine, r.events.all()[before:])
+				t.Fatalf("the change to %s failed: %v", engine, events)
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the change to %s did not end: %v", engine, r.events.all()[before:])
+			t.Fatalf("the change to %s did not end: %v", engine, events)
 		}
 	}
 }
@@ -552,7 +565,7 @@ func TestSessionChange_LosesNoFlow(t *testing.T) {
 						<-release
 					}
 				})
-				before := len(r.events.all())
+				before := r.events.checkpoint()
 				if got := r.x.engineStart(next, r.request(server)); got != glitchCoreResultSuccess {
 					changeSteps.set(nil)
 					t.Fatalf("change %d returned %d", i, got)
