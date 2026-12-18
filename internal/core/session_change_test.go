@@ -97,7 +97,14 @@ func answeringServer(t *testing.T, name string) (link string) {
 		host, _, _ := net.SplitHostPort(to.String())
 		for lines := bufio.NewScanner(client); lines.Scan(); {
 			if lines.Text() == "GET /probe HTTP/1.1" {
-				_, _ = io.WriteString(client, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+				// Xray can discard its buffered reply when the proxy socket resets.
+				_ = client.(*net.TCPConn).SetLinger(-1)
+				for lines.Scan() {
+					if lines.Text() == "" {
+						_, _ = io.WriteString(client, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+						break
+					}
+				}
 				return
 			}
 			if _, err := client.Write([]byte(name + "|" + host + "|" + lines.Text() + "\n")); err != nil {
@@ -399,8 +406,9 @@ func (r *changeRig) change(t *testing.T, engine, server string) {
 
 func (r *changeRig) waitForLink(t *testing.T) {
 	t.Helper()
-	waitFor(t, "the loopback probe to answer", func() bool {
-		up, _, known := r.x.current.Load().livenessSnapshot()
+	s := r.x.current.Load()
+	waitFor(t, fmt.Sprintf("%s session %d to report link up (loopback HTTP probe %s)", s.engine, s.mark, s.opts.probeURL), func() bool {
+		up, _, known := s.livenessSnapshot()
 		return known && up
 	})
 }
