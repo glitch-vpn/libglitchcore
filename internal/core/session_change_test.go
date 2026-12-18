@@ -498,6 +498,13 @@ func requireChangeClosedTCP(t *testing.T, conn net.Conn) {
 	}
 }
 
+func changeRounds() int {
+	if os.Getenv("GLITCH_TEST_SHORT_SESSION_CHANGES") == "1" {
+		return min(sessionChangeRounds, 10)
+	}
+	return sessionChangeRounds
+}
+
 func TestSessionChange_LosesNoFlow(t *testing.T) {
 	for _, pair := range changePairs {
 		t.Run(pair[0]+" to "+pair[1], func(t *testing.T) {
@@ -509,7 +516,7 @@ func TestSessionChange_LosesNoFlow(t *testing.T) {
 				by, from, want string
 				err            error
 			}
-			for i := range sessionChangeRounds {
+			for i := range changeRounds() {
 				previous := []string{"A", "B"}[i%2]
 				next, server := pair[(i+1)%2], []string{"B", "A"}[i%2]
 				name := fmt.Sprintf("kept-%d.example", i)

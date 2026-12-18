@@ -507,7 +507,7 @@ func TestSessionChange_LeavesNothingBehind(t *testing.T) {
 			}
 			changes(4)
 			goroutinesBefore, heapBefore := settled()
-			changes(sessionChangeRounds)
+			changes(changeRounds())
 			goroutines, heap := settled()
 			t.Logf("goroutines %d to %d, heap %d to %d KB", goroutinesBefore, goroutines, heapBefore>>10, heap>>10)
 			if goroutines > goroutinesBefore+10 {
