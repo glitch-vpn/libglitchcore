@@ -263,7 +263,8 @@ func TestSessionChange_TheLastOneWins(t *testing.T) {
 		}
 		waitFor(t, "the changes to return", func() bool { return !r.x.starts.any(func(engineStart) bool { return true }) })
 		began, open := 0, ""
-		for _, event := range r.events.all() {
+		all := r.events.all()
+		for _, event := range all {
 			switch phase, way, _ := strings.Cut(event, " "); phase {
 			case swapSwitching:
 				if open != "" {
@@ -271,15 +272,15 @@ func TestSessionChange_TheLastOneWins(t *testing.T) {
 				}
 				began, open = began+1, way
 			case swapSwitched, swapFailed:
-				if way = strings.Fields(way)[0]; way != open {
+				way, _, _ = strings.Cut(way, " ")
+				if open == "" || way != open {
 					t.Errorf("%s ended while %q was under way", way, open)
 				}
 				open = ""
 			}
 		}
-		all := r.events.all()
 		if began != 10 || open != "" || !strings.HasPrefix(all[len(all)-1], swapSwitched) {
-			t.Errorf("%d changes began, %q is open, the last event is %q", began, open, all[len(all)-1])
+			t.Errorf("%d changes began, %q is open, events %v", began, open, all)
 		}
 		r.requireCarries(t, "B")
 	})
