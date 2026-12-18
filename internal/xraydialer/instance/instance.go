@@ -7,6 +7,7 @@ import (
 	"sync"
 	_ "unsafe" // go:linkname
 
+	dnsApp "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/common/geodata"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/dns"
@@ -101,6 +102,18 @@ func BuildIPMatcher(rules []*geodata.IPRule) (geodata.IPMatcher, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	return geodata.IPReg.BuildIPMatcher(rules)
+}
+
+func BuildDomainMatcher(rules []*geodata.DomainRule) (geodata.DomainMatcher, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	return geodata.DomainReg.BuildDomainMatcher(rules)
+}
+
+func BuildStaticHosts(hosts []*dnsApp.Config_HostMapping) (*dnsApp.StaticHosts, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	return dnsApp.NewStaticHosts(hosts)
 }
 
 func rememberSystemDialer(inst *xrayCore.Instance) {

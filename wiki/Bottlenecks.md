@@ -61,11 +61,14 @@ set by the app process would not.
   `geoip:`/CIDR/`process:` entries leaves nothing to scope and the resolvers
   are ignored (xray logs it). In `direct-all` the direct resolvers become the
   default, the general list answers direct behind them, and a copy of the
-  general list is scoped to the explicit proxy rules. With fake-ip on, mihomo
-  answers A and AAAA from the pool and sends the rest upstream the same way:
-  the filter's names, and every other record type. xray answers no other
-  record type under fake-ip (TXT, MX, HTTPS get an empty NOERROR); it
-  resolves the filter's names through the proxy, and its module otherwise
+  general list is scoped to the explicit proxy rules. With fake-ip on, both
+  engines answer A and AAAA from the pool and suppress HTTPS and SVCB answers
+  for names on the pool so address hints cannot expose the real addresses.
+  TXT, MX, SRV and other queries go through the tunnel for a proxied name or
+  to the direct resolvers for a direct name. A DNS rule can refuse the query
+  for a blocked name before it goes upstream. In xray, an address lookup
+  needed to choose a route for one of these queries goes through the tunnel.
+  The xray address module resolves the filter's names through the proxy and otherwise
   looks a name up only to dial it direct (`asis`, or `direct-all`), so the
   direct resolvers answer those lookups, the general ones behind them, and
   both leave direct. Each of xray's resolvers sends its queries under an

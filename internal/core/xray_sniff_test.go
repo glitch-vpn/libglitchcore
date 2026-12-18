@@ -25,6 +25,11 @@ import (
 // CONNECT as "proxy:<dst>" and then holds the connection open.
 func socksRecorder(t *testing.T, seen chan<- string) int {
 	t.Helper()
+	return socksRecorderWithHandler(t, seen, func(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) })
+}
+
+func socksRecorderWithHandler(t *testing.T, seen chan<- string, handle func(net.Conn)) int {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +69,7 @@ func socksRecorder(t *testing.T, seen chan<- string) int {
 				_, _ = io.ReadFull(c, b[:2])
 				seen <- "proxy:" + dst
 				_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
-				_, _ = io.Copy(io.Discard, c)
+				handle(c)
 			}(c)
 		}
 	}()
