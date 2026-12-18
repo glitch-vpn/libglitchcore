@@ -62,13 +62,15 @@ func startRoutedSession(t *testing.T, res *xrayconfig.BuildResult, servers, dire
 	if err != nil {
 		t.Fatal(err)
 	}
+	sockets.SetSession(inst)
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		sockets.Close()
-		EndSession(inst)
 		_ = Close(inst)
+		sockets.WaitForHops()
+		EndSession(inst)
 	})
 	return inst
 }
@@ -258,10 +260,7 @@ func TestEveryDirectSocketTakesTheWayOutAsItOpens(t *testing.T) {
 	}
 }
 
-// A direct connection reaches no server, so neither a reset of the server
-// connections nor the end of the session's sockets closes it; a dial after that
-// end is refused.
-func TestADirectSocketOutlivesTheSessionsServerSockets(t *testing.T) {
+func TestADirectSocketOutlivesAResetAndClosesWithTheSession(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -272,8 +271,10 @@ func TestADirectSocketOutlivesTheSessionsServerSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	sockets := newInstanceSockets()
+	sockets.direct = newInstanceSockets()
+	t.Cleanup(sockets.Close)
 	stream := &internet.StreamConfig{}
-	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets, direct: true}); err != nil {
+	if err := sockets.direct.markStream(stream, instanceSocketDial{sockets: sockets.direct}); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := (&managedSystemDialer{}).Dial(t.Context(), nil, destination, stream.SocketSettings)
@@ -281,11 +282,13 @@ func TestADirectSocketOutlivesTheSessionsServerSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	for what, end := range map[string]func(){"a reset": sockets.Reset, "the end": sockets.Close} {
-		end()
-		if err := conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
-			t.Fatalf("%s closed the direct connection: %v", what, err)
-		}
+	sockets.Reset()
+	if err := conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("reset closed the direct connection: %v", err)
+	}
+	sockets.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Minute)); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("direct socket after close = %v, want net.ErrClosed", err)
 	}
 	if _, err := (&managedSystemDialer{}).Dial(t.Context(), nil, destination, stream.SocketSettings); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("a dial after the end = %v, want net.ErrClosed", err)

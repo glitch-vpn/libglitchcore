@@ -398,7 +398,7 @@ func TestXrayManagedFailedProxyStartReleasesMarker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = (&engineSession{links: links, opts: engineOpts{managedServerDNS: true, proxyPort: tc.port}}).startXray(res)
+			_, err = (&engineSession{links: links, opts: engineOpts{managedServerDNS: true, proxyPort: tc.port}}).startXray(res, false)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("start error = %v, want %q", err, tc.wantErr)
 			}

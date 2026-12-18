@@ -210,7 +210,7 @@ func (x *CoreController) startSession(engine string, req EngineStartRequest, lin
 		}
 		return x.replyAlreadyRunning(current)
 	}
-	s := &engineSession{x: x, engine: engine, opts: o, rules: flowRulesOf(o)}
+	s := &engineSession{x: x, engine: engine, opts: o}
 	if s.links, err = links(req.Config); err != nil {
 		x.emitEngineError(label, "invalid config", err)
 		return glitchCoreResultError
@@ -297,8 +297,9 @@ func (x *CoreController) closeCurrentLocked() {
 	}
 	s.end()
 	x.closeTunnelLayer()
-	s.run.close()
-	x.endRetiredSessions()
+	if s.parkedTraffic.Load() == nil {
+		s.run.close()
+	}
 	x.current.Store(nil)
 	log.Printf("[%s] stopped", engineDisplayName(s.engine))
 }
@@ -368,9 +369,10 @@ func (x *CoreController) stopSession(engine string) int32 {
 	x.turn.Lock()
 	defer x.turn.Unlock()
 	current := x.current.Load()
+	changing := x.change != nil
 	// Either engine of a change is the session's, for a caller that has not
 	// heard how it went.
-	if current != nil && (x.change != nil || current.tookOver) {
+	if current != nil && (changing || current.tookOver) {
 		engine, label = current.engine, engineDisplayName(current.engine)
 	}
 	if !x.engaged(engine) {
@@ -387,6 +389,9 @@ func (x *CoreController) stopSession(engine string) int32 {
 			return
 		}
 		x.starts.awaitBefore(stopGen)
+		if changing {
+			finishReplaceStart(current.mark, "the change of session stopped")
+		}
 		x.reportDisconnected(label, stopGen)
 	}()
 	return glitchCoreResultSuccess

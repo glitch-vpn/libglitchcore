@@ -278,9 +278,7 @@ func (x *CoreController) HandleMihomoIsRunning() int32 {
 	return glitchCoreResultSuccess
 }
 
-// mihomoRun is mihomo as one session runs it. mihomo holds one config for the
-// process, so what can outlive the session's own is here: its counters, its
-// flows, its outbounds and the way to make its config again.
+// mihomoRun owns one session's use of mihomo's process-wide config.
 type mihomoRun struct {
 	session *engineSession
 	inbound mihomoconfig.Inbound
@@ -290,7 +288,9 @@ type mihomoRun struct {
 	exit    []string
 	carried mihomoTraffic
 	flows   flowBook
-	sockets sync.Map // each app socket's *mihomoUDPFlow by its netip.AddrPort
+	ingress flowBook
+	life    context.Context
+	endLife context.CancelFunc
 	leave   sync.Once
 	// tunFlows takes the flows of the core's tunnel, where that feeds mihomo.
 	tunFlows sessionFlows
@@ -307,6 +307,7 @@ type mihomoRun struct {
 
 func newMihomoRun(s *engineSession) *mihomoRun {
 	run := &mihomoRun{session: s, exit: mihomoconfig.ProxyNames(s.links)}
+	run.life, run.endLife = context.WithCancel(context.Background())
 	run.tunFlows = newMihomoFlows(run)
 	return run
 }
@@ -406,7 +407,7 @@ func mihomoTunnelInbound(dns *dnsconfig.Config, ownAdapter bool) mihomoconfig.In
 	return mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: *dns, ProcessFirst: ownAdapter}}
 }
 
-// build makes the session's first config, beside whatever mihomo runs.
+// build makes the session's first config.
 func (r *mihomoRun) build() error {
 	o := r.session.opts
 	mihomoConfigMu.Lock()
@@ -484,16 +485,11 @@ func (r *mihomoRun) apply(force bool) {
 func (r *mihomoRun) traffic() (rx, tx uint64) { return r.carried.proxied() }
 
 func (r *mihomoRun) close() {
-	r.flows.end(everyFlow)
-	r.leaveServers()
-}
-
-// leaveServers closes the connections to the servers and the outbounds, and
-// empties mihomo unless another session's config runs on it by now. The flows
-// that go direct need neither.
-func (r *mihomoRun) leaveServers() {
 	r.leave.Do(func() {
-		r.flows.end(serverFlow)
+		r.endLife()
+		r.ingress.end(everyFlow)
+		r.flows.end(everyFlow)
+		r.ingress.waitClosed()
 		mihomoConfigMu.Lock()
 		switch mihomoRuns {
 		case r:
@@ -503,8 +499,6 @@ func (r *mihomoRun) leaveServers() {
 		}
 		config, resolvers := r.config, r.resolvers
 		mihomoConfigMu.Unlock()
-		// An outbound may be slow to close, and the next session's config waits
-		// for that lock.
 		if config != nil {
 			closeMihomoOutbounds(config.Proxies, config.Providers)
 		}
@@ -626,7 +620,6 @@ func emptyMihomo() {
 	mihomoDirectLookup.set(nil)
 	if empty, err := mihomoCfg.Parse([]byte(mihomoTeardownConfig)); err == nil {
 		started := time.Now()
-		// The direct flows of a retired session go on through it.
 		mihomoGate.shut()
 		executor.ApplyConfig(empty, true)
 		mihomoGate.open()

@@ -29,7 +29,7 @@ func init() { _ = os.Setenv("SKIP_SYSTEM_IPV6_CHECK", "true") }
 func newMihomoFlows(run *mihomoRun) sessionFlows {
 	// Only an option of its mux, which a TUN has none of, makes it fail.
 	handler, _ := sing.NewListenerHandler(sing.ListenerConfig{
-		Tunnel:    mihomoDoor{mihomoTunnel.Tunnel},
+		Tunnel:    mihomoDoor{Tunnel: mihomoTunnel.Tunnel, session: run.session},
 		Type:      C.TUN,
 		Additions: []inbound.Addition{inbound.WithInName("DEFAULT-TUN"), inbound.WithSpecialRules("")},
 	})

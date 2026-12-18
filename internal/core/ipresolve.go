@@ -111,6 +111,15 @@ func (s *engineSession) configureIPResolve(cfg ipResolveConfig) {
 
 // stopIPResolve returns once every fetch has ended.
 func (s *engineSession) stopIPResolve() {
+	s.pauseIPResolve()
+	s.ipFetchMu.Lock()
+	s.ipStateJSON.Store("")
+	s.exitPerConnection.Store(false)
+	s.storeExitIPv6Locked(exitIPv6Unknown)
+	s.ipFetchMu.Unlock()
+}
+
+func (s *engineSession) pauseIPResolve() {
 	s.ipFetchMu.Lock()
 	s.ipGen.Add(1)
 	if s.ipResolveCancel != nil {
@@ -118,12 +127,24 @@ func (s *engineSession) stopIPResolve() {
 		s.ipResolveCancel = nil
 	}
 	s.ipResolve.Store(ipResolveConfig{})
-	s.ipStateJSON.Store("")
-	s.exitPerConnection.Store(false)
-	s.storeExitIPv6Locked(exitIPv6Unknown)
+	if s.exitIPv6Deadline != nil {
+		s.exitIPv6Deadline.Stop()
+		s.exitIPv6Deadline = nil
+	}
 	s.ipFetchMu.Unlock()
 	// Outside the lock, which a fetch takes to leave.
 	s.ipFetchWG.Wait()
+}
+
+func (s *engineSession) restoreIPResolveState(previous *engineSession) {
+	s.ipFetchMu.Lock()
+	defer s.ipFetchMu.Unlock()
+	if addresses, ok := previous.ipStateJSON.Load().(string); ok {
+		s.ipStateJSON.Store(addresses)
+	}
+	if verdict := previous.exitIPv6.Load(); verdict != exitIPv6Pending {
+		s.storeExitIPv6Locked(verdict)
+	}
 }
 
 func (s *engineSession) currentIPv6Verdict() string {

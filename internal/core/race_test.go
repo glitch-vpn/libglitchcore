@@ -17,3 +17,5 @@ func skipWhereMihomoRaces(t *testing.T) {
 	t.Helper()
 	t.Skip("mihomo's ApplyConfig writes package globals its own goroutines read unsynchronised")
 }
+
+const sessionChangeRounds = 4

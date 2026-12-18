@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"net/netip"
 	"slices"
 	"sync/atomic"
 
@@ -100,8 +99,22 @@ func ofNoUser(metadata *C.Metadata) bool {
 	return metadata.Type == C.INNER || !metadata.SrcIP.IsValid()
 }
 
+func (r *mihomoRun) dialContext(ctx context.Context) (context.Context, func()) {
+	dial, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(r.life, cancel)
+	return dial, func() {
+		stop()
+		cancel()
+	}
+}
+
 func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
-	conn, err := o.ProxyAdapter.DialContext(ctx, metadata)
+	if o.run.life.Err() != nil {
+		return nil, errSessionEnded
+	}
+	dial, done := o.run.dialContext(ctx)
+	defer done()
+	conn, err := o.ProxyAdapter.DialContext(dial, metadata)
 	if err != nil || ofNoUser(metadata) {
 		return conn, err
 	}
@@ -114,13 +127,16 @@ func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata
 }
 
 func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
-	conn, err := o.ProxyAdapter.ListenPacketContext(ctx, metadata)
+	if o.run.life.Err() != nil {
+		return nil, errSessionEnded
+	}
+	dial, done := o.run.dialContext(ctx)
+	defer done()
+	conn, err := o.ProxyAdapter.ListenPacketContext(dial, metadata)
 	if err != nil || ofNoUser(metadata) {
 		return conn, err
 	}
-	flow := &mihomoUDPFlow{PacketConn: conn, outbound: o, app: netip.AddrPortFrom(metadata.SrcIP.Unmap(), metadata.SrcPort),
-		host: metadata.Host, first: netip.AddrPortFrom(metadata.DstIP.Unmap(), metadata.DstPort)}
-	o.run.sockets.Store(flow.app, flow)
+	flow := &mihomoUDPFlow{PacketConn: conn, outbound: o}
 	if !o.run.flows.add(flow) {
 		_ = flow.Close()
 		return nil, errSessionEnded
@@ -159,8 +175,6 @@ type mihomoTCPFlow struct {
 }
 
 func (c *mihomoTCPFlow) carrier() *followedOutbound { return c.outbound }
-
-func (c *mihomoTCPFlow) direct() bool { return c.outbound.leaf == mihomoLeafDirect }
 
 func (c *mihomoTCPFlow) Close() error {
 	c.outbound.run.flows.forget(c)
@@ -211,31 +225,13 @@ func (c *mihomoTCPFlow) Upstream() any { return c.Conn }
 type mihomoUDPFlow struct {
 	C.PacketConn
 	outbound *followedOutbound
-	app      netip.AddrPort
-	// Where the first datagram went, by name or by address.
-	host  string
-	first netip.AddrPort
 }
 
 func (c *mihomoUDPFlow) carrier() *followedOutbound { return c.outbound }
 
-func (c *mihomoUDPFlow) direct() bool { return c.outbound.leaf == mihomoLeafDirect }
-
 func (c *mihomoUDPFlow) Close() error {
-	c.outbound.run.sockets.CompareAndDelete(c.app, c)
 	c.outbound.run.flows.forget(c)
 	return c.PacketConn.Close()
-}
-
-// goesTo reports whether destination is the one the flow was opened for.
-func (c *mihomoUDPFlow) goesTo(destination netip.AddrPort) bool {
-	if destination.Port() != c.first.Port() {
-		return false
-	}
-	if name, ok := fakeAddressName(destination.Addr()); ok {
-		return name == c.host
-	}
-	return destination.Addr().Unmap() == c.first.Addr()
 }
 
 func (c *mihomoUDPFlow) ReadFrom(b []byte) (int, net.Addr, error) {

@@ -4,7 +4,6 @@ package instance
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	_ "unsafe" // go:linkname
 
@@ -17,11 +16,8 @@ import (
 )
 
 var (
-	mu sync.Mutex
-	// sessions are the sessions' instances, the newest last: two live at once
-	// while one takes the place of another. The system dialer is the newest
-	// one's, and the one before has it back when that one ends.
-	sessions []dialerSource
+	mu      sync.Mutex
+	session *xrayCore.Instance
 	// system is what the system dialer works through now. The last session's
 	// stays in it, and a probe's when no session has been.
 	system dialerSource
@@ -46,23 +42,24 @@ func init() {
 func NewSession(ctx context.Context, cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	if session != nil {
+		return nil, errors.New("an xray session is still open")
+	}
 	inst, err := construct(func() (*xrayCore.Instance, error) { return xrayCore.NewWithContext(ctx, cfg) })
 	if err != nil {
 		restoreSystemDialer()
 		return nil, err
 	}
 	system = dialerSourceOf(inst)
-	sessions = append(sessions, system)
+	session = inst
 	return inst, nil
 }
 
 func EndSession(inst *xrayCore.Instance) {
 	mu.Lock()
 	defer mu.Unlock()
-	sessions = slices.DeleteFunc(sessions, func(s dialerSource) bool { return s.inst == inst })
-	if system.inst == inst && len(sessions) > 0 {
-		system = sessions[len(sessions)-1]
-		restoreSystemDialer()
+	if session == inst {
+		session = nil
 	}
 }
 
@@ -70,7 +67,7 @@ func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	inst, err := construct(func() (*xrayCore.Instance, error) { return xrayCore.New(cfg) })
-	if len(sessions) > 0 || err != nil {
+	if session != nil || err != nil {
 		restoreSystemDialer()
 	} else {
 		system = dialerSourceOf(inst)
@@ -104,7 +101,7 @@ func ForgetGeoLists() {
 	defer mu.Unlock()
 	geodata.IPReg = newIPRegistry()
 	geodata.DomainReg = newDomainRegistry()
-	if len(sessions) == 0 {
+	if session == nil {
 		system = dialerSource{}
 		restoreSystemDialer()
 	}

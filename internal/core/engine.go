@@ -209,7 +209,7 @@ func (x *CoreController) readEngineTraffic() (rx, tx uint64, running bool) {
 	if s == nil {
 		return 0, 0, false
 	}
-	rx, tx = s.run.traffic()
+	rx, tx = s.traffic()
 	return rx, tx, true
 }
 

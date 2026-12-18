@@ -13,7 +13,8 @@ import (
 // among them. Liveness asks of the main exit alone, and a probe or a group's
 // health check is in neither.
 func TestMihomoTraffic_CountsWhatTheServersCarried(t *testing.T) {
-	run := &mihomoRun{session: &engineSession{}, exit: []string{"proxy-0"}}
+	run := newMihomoRun(&engineSession{})
+	run.exit = []string{"proxy-0"}
 	cfg := everyLeaf()
 	run.followOutbounds(cfg)
 	for name, flow := range openFlows(t, cfg) {
@@ -46,10 +47,11 @@ func TestMihomoTraffic_CountsWhatTheServersCarried(t *testing.T) {
 	}
 }
 
-// Two sessions that live at once count and end their own flows alone.
+// Counters and flows belong to the run that opened them.
 func TestMihomoFlows_OfTwoSessionsDoNotMix(t *testing.T) {
 	open := func() (*mihomoRun, map[string]C.Conn) {
-		run := &mihomoRun{session: &engineSession{}, exit: []string{"proxy-0"}}
+		run := newMihomoRun(&engineSession{})
+		run.exit = []string{"proxy-0"}
 		cfg := everyLeaf()
 		run.followOutbounds(cfg)
 		return run, openFlows(t, cfg)
