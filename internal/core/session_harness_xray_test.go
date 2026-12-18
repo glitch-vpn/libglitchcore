@@ -22,7 +22,7 @@ func newTestXrayRun(t *testing.T, cfg *xrayCore.Config, exitTags []string) *xray
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := newXrayRun(&engineSession{}, cfg, sockets, exitTags)
+	run, err := newXrayRun(t.Context(), &engineSession{}, cfg, sockets, exitTags)
 	if err != nil {
 		t.Fatal(err)
 	}

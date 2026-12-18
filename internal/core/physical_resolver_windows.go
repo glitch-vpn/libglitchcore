@@ -97,6 +97,10 @@ func physicalDefault() (physicalAdapter, error) {
 // physicalDefaultFor ranks a family's default routes as sing-tun's Windows
 // interface monitor does.
 func physicalDefaultFor(family winipcfg.AddressFamily) (physicalAdapter, error) {
+	return physicalDefaultOn(family, "")
+}
+
+func physicalDefaultOn(family winipcfg.AddressFamily, interfaceName string) (physicalAdapter, error) {
 	var best physicalAdapter
 	routes, err := winipcfg.GetIPForwardTable2(family)
 	if err != nil {
@@ -110,6 +114,9 @@ func physicalDefaultFor(family winipcfg.AddressFamily) (physicalAdapter, error) 
 		row, err := route.InterfaceLUID.Interface()
 		if err != nil || row.OperStatus != winipcfg.IfOperStatusUp ||
 			row.Type == winipcfg.IfTypePropVirtual || row.Type == winipcfg.IfTypeSoftwareLoopback {
+			continue
+		}
+		if interfaceName != "" && row.Alias() != interfaceName {
 			continue
 		}
 		iface, err := route.InterfaceLUID.IPInterface(family)

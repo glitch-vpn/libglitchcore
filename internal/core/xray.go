@@ -103,7 +103,8 @@ type xrayRun struct {
 	// The outbounds' counters, which are atomics.
 	stats xrayStats.Manager
 	// The user's flows as the dispatcher counts them, for the liveness loop.
-	users *xrayUserTraffic
+	users       *xrayUserTraffic
+	ipv6Answers directIPv6Answers
 	xrayFeed
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -252,7 +253,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	run, err := newXrayRun(s, built, sockets, res.OutboundTags)
+	run, err := newXrayRun(context.Background(), s, built, sockets, res.OutboundTags)
 	if err != nil {
 		sockets.Close()
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
@@ -307,6 +308,9 @@ func (r *xrayRun) watches() sessionWatches {
 			skipV6:              o.dns.DisableIPv6,
 			dial:                dial,
 			localNetworksDirect: o.routing.LocalNetworks,
+			routing:             o.routing,
+			hasRouting:          o.proxyPort <= 0,
+			answerIsDirect:      r.ipv6Answers.lookup,
 		},
 		link: livenessParams{
 			engine:  "xray",
@@ -337,13 +341,16 @@ func waitSocksReady(endpoint string) bool {
 // newXrayRun builds the session's instance. The user's flows are counted at
 // its dispatcher against exitTags, the main exit's outbounds, for the liveness
 // loop.
-func newXrayRun(s *engineSession, cfg *xrayCore.Config, sockets *xraydialer.InstanceSockets, exitTags []string) (*xrayRun, error) {
+func newXrayRun(ctx context.Context, s *engineSession, cfg *xrayCore.Config, sockets *xraydialer.InstanceSockets, exitTags []string) (*xrayRun, error) {
 	run := &xrayRun{session: s, sockets: sockets, users: newXrayUserTraffic(exitTags)}
 	if !countUserTraffic(cfg) {
 		return nil, errors.New("config has no dispatcher to count the user's traffic at")
 	}
 	keepFakeAddresses(cfg)
-	run.life, run.endLife = context.WithCancel(context.WithValue(context.Background(), xrayUserTrafficKey{}, run.users))
+	if s.opts.proxyPort <= 0 {
+		ctx = xrayconfig.WithAppAAAAObserver(ctx, run.ipv6Answers.record)
+	}
+	run.life, run.endLife = context.WithCancel(context.WithValue(ctx, xrayUserTrafficKey{}, run.users))
 	inst, err := xraydialer.NewSession(run.life, cfg)
 	if err != nil {
 		run.endLife()

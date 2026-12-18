@@ -529,6 +529,9 @@ func (r *mihomoRun) watches() sessionWatches {
 			skipV6:              o.dns.DisableIPv6,
 			dial:                r.session.mihomoTunnelDial(mihomoconfig.Target(r.session.links)),
 			localNetworksDirect: o.routing.LocalNetworks,
+			routing:             o.routing,
+			directInterface:     r.inbound.Interface,
+			hasRouting:          true,
 		},
 		link: livenessParams{
 			engine:  "mihomo",

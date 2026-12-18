@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/liveness"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 )
 
@@ -214,6 +215,8 @@ func (s *engineSession) knownIPv6State() *externalIPState {
 	return &st
 }
 
+var localCarriesIPv6 = systemCarriesIPv6
+
 // admitTCPFlow is asked with a TCP SYN's destination before the TUN stack
 // answers it; the current session judges it.
 func (x *CoreController) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
@@ -223,10 +226,9 @@ func (x *CoreController) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 	return tcpAdmit
 }
 
-// admitTCPFlow resets an IPv6 flow through an exit with no IPv6, so the app's
-// connect fails at once and it falls back to IPv4. While the echo has yet to
-// say, the SYN is dropped: the app's next one is judged again, and a site with
-// only IPv6 connects once the answer is in. Addresses the exit never sees pass.
+// admitTCPFlow resets a SYN when its direct or proxied route lacks IPv6 so
+// the app can fall back to IPv4. A pending exit verdict drops the SYN so a
+// retry can use the result of the echo.
 func (s *engineSession) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 	addr := destination.Addr()
 	if !addr.Is6() || addr.Is4In6() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
@@ -241,6 +243,12 @@ func (s *engineSession) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 	if parked {
 		return tcpDrop
 	}
+	if !cfg.skipV6 && addr.IsGlobalUnicast() && !fakeIPv6Pools.Contains(addr) && directIPv6Flow(cfg, addr) {
+		if !uniqueLocalPrefix.Contains(addr) && !localCarriesIPv6(addr, cfg.directInterface) {
+			return tcpReset
+		}
+		return tcpAdmit
+	}
 	switch s.exitIPv6.Load() {
 	case exitIPv6Absent:
 		return tcpReset
@@ -248,4 +256,35 @@ func (s *engineSession) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 		return tcpDrop
 	}
 	return tcpAdmit
+}
+
+func directIPv6Flow(cfg ipResolveConfig, addr netip.Addr) bool {
+	if !cfg.hasRouting || cfg.processRouting {
+		return false
+	}
+	if cfg.answerIsDirect != nil {
+		if direct, known := cfg.answerIsDirect(addr); known {
+			return direct
+		}
+	}
+	for _, tier := range cfg.routing.Tiers {
+		for _, e := range tier.Entries() {
+			// A SYN has no name or process yet. Never guess past a GeoIP rule.
+			if e.Kind == routing.KindGeoIP {
+				return false
+			}
+			if e.Kind == routing.KindIPCIDR && cidrHolds(e.Value, addr) {
+				return e.Target == routing.TargetDirect
+			}
+		}
+	}
+	return cfg.routing.ResolvedMode() == routing.ModeDirectAll
+}
+
+func cidrHolds(value string, addr netip.Addr) bool {
+	if p, err := netip.ParsePrefix(value); err == nil {
+		return p.Contains(addr)
+	}
+	ip, err := netip.ParseAddr(value)
+	return err == nil && ip == addr
 }
