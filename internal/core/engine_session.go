@@ -190,16 +190,17 @@ func (x *CoreController) connected(s *engineSession) bool {
 
 // replyAlreadyRunning answers a start of the session already running.
 func (x *CoreController) replyAlreadyRunning(s *engineSession) int32 {
-	label := engineDisplayName(s.engine)
-	endReplaceHold("the session is up already")
 	x.turn.Lock()
 	defer x.turn.Unlock()
-	if x.current.Load() != s || x.sessionGen.Load() != s.mark {
+	if x.current.Load() != s || x.sessionGen.Load() != s.mark ||
+		x.change != nil && x.change.closing != nil {
 		return glitchCoreResultError
 	}
+	endReplaceHold("the session is up already")
 	if !x.connected(s) {
 		return glitchCoreResultSuccess
 	}
+	label := engineDisplayName(s.engine)
 	x.emitStatus(EngineAlreadyRunning, fmt.Sprintf("[%s] Already running", label))
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", label))
