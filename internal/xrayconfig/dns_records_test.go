@@ -1,8 +1,12 @@
 package xrayconfig
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	mdns "github.com/miekg/dns"
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
@@ -28,6 +32,15 @@ func TestApplyDNS_ForwardsOtherRecordTypes(t *testing.T) {
 	}
 	if !strings.Contains(settings, `"hijack"`) || !strings.Contains(settings, `"direct"`) {
 		t.Fatalf("dns outbound settings = %s, want A hijacked and the rest direct", settings)
+	}
+	var outbound xrayConf.DNSOutboundConfig
+	if err := json.Unmarshal([]byte(settings), &outbound); err != nil {
+		t.Fatal(err)
+	}
+	rule := outbound.Rules[0]
+	if rule.Action != "return" || rule.RCode != mdns.RcodeNameError || rule.QType != nil ||
+		rule.Domain == nil || len(*rule.Domain) != 1 || (*rule.Domain)[0] != "full:"+dnsconfig.FirefoxCanary {
+		t.Fatalf("first DNS rule = %+v, want exact NXDOMAIN for the canary across record types", rule)
 	}
 	if !strings.HasPrefix(iface, recordDialPrefix) {
 		t.Fatalf("dns outbound interface = %q, want a record-query marker", iface)

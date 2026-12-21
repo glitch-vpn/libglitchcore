@@ -17,6 +17,9 @@ const (
 
 	// DefaultResolver answers when the caller named none, on both engines.
 	DefaultResolver = "1.1.1.1"
+
+	// FirefoxCanary signals Firefox to leave DNS to the system resolver.
+	FirefoxCanary = "use-application-dns.net"
 )
 
 type Config struct {

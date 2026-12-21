@@ -10,6 +10,8 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/hub/executor"
+
+	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 )
 
 // mihomoFakePoolsKept is how many pools of a family stay after they stop
@@ -101,6 +103,9 @@ func executeMihomoConfig(cfg *mihomoCfg.Config, force bool) {
 		resolver.DefaultHostMapper = mapper.Enhancer
 	}
 	executor.ApplyConfig(cfg, force)
+	if service := resolver.DefaultService; service != nil {
+		resolver.DefaultService = mihomoconfig.DNSCanary{Service: service}
+	}
 	if mapper := resolver.DefaultHostMapper; mapper != nil {
 		resolver.DefaultHostMapper = mihomoHostMapper{mapper}
 	}
