@@ -243,7 +243,7 @@ func (s *engineSession) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 	if parked {
 		return tcpDrop
 	}
-	if !cfg.skipV6 && addr.IsGlobalUnicast() && !fakeIPv6Pools.Contains(addr) && directIPv6Flow(cfg, addr) {
+	if !cfg.skipV6 && addr.IsGlobalUnicast() && !fakeIPv6Pools.Contains(addr) && directIPv6Flow(cfg, destination) {
 		if !uniqueLocalPrefix.Contains(addr) && !localCarriesIPv6(addr, cfg.directInterface) {
 			return tcpReset
 		}
@@ -258,12 +258,12 @@ func (s *engineSession) admitTCPFlow(destination netip.AddrPort) tcpVerdict {
 	return tcpAdmit
 }
 
-func directIPv6Flow(cfg ipResolveConfig, addr netip.Addr) bool {
+func directIPv6Flow(cfg ipResolveConfig, destination netip.AddrPort) bool {
 	if !cfg.hasRouting || cfg.processRouting {
 		return false
 	}
 	if cfg.answerIsDirect != nil {
-		if direct, known := cfg.answerIsDirect(addr); known {
+		if direct, known := cfg.answerIsDirect(destination); known {
 			return direct
 		}
 	}
@@ -273,7 +273,7 @@ func directIPv6Flow(cfg ipResolveConfig, addr netip.Addr) bool {
 			if e.Kind == routing.KindGeoIP {
 				return false
 			}
-			if e.Kind == routing.KindIPCIDR && cidrHolds(e.Value, addr) {
+			if e.Kind == routing.KindIPCIDR && cidrHolds(e.Value, destination.Addr()) {
 				return e.Target == routing.TargetDirect
 			}
 		}

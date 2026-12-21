@@ -1,5 +1,3 @@
-//go:build !no_xray
-
 package core
 
 import (
@@ -40,13 +38,13 @@ func (a *directIPv6Answers) record(addr netip.Addr, ttl uint32, direct bool) {
 	a.addresses.Add(addr, answer)
 }
 
-func (a *directIPv6Answers) lookup(addr netip.Addr) (bool, bool) {
+func (a *directIPv6Answers) lookup(destination netip.AddrPort) (bool, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.addresses == nil {
 		return false, false
 	}
-	answer, ok := a.addresses.Get(addr)
+	answer, ok := a.addresses.Get(destination.Addr())
 	if !ok {
 		return false, false
 	}
