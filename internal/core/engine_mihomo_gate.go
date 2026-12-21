@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	N "github.com/metacubex/mihomo/common/net"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/listener/sing_tun"
 	"github.com/metacubex/sing/common/buf"
@@ -115,6 +116,10 @@ func (f *mihomoTunFlows) NewPacket(_ context.Context, key netip.AddrPort, datagr
 			datagram.Release()
 			return
 		}
+		if f.handler.ShouldHijackDns(flow.Destination.AddrPort()) {
+			f.run.relayDNS(datagram, flow.Destination, replies)
+			return
+		}
 		f.handler.NewPacket(f.run.life, key, datagram, flow, replies)
 	}) {
 		datagram.Release()
@@ -126,10 +131,12 @@ func (f *mihomoTunFlows) NewPacket(_ context.Context, key netip.AddrPort, datagr
 // untouched; the door takes it in again.
 type mihomoDoor struct {
 	C.Tunnel
-	session *engineSession
+	run *mihomoRun
 }
 
-func (d mihomoDoor) ended() bool { return d.session != nil && d.session.over.Load() }
+func (d mihomoDoor) ended() bool {
+	return d.run != nil && (d.run.session.over.Load() || d.run.life.Err() != nil)
+}
 
 // reentryWait is how long a refused datagram waits before it is tried again: the
 // end of the flow that refused it takes a moment.
@@ -194,11 +201,26 @@ func (*enteringConn) ReaderReplaceable() bool { return true }
 func (*enteringConn) WriterReplaceable() bool { return true }
 
 func (d mihomoDoor) HandleUDPPacket(packet C.UDPPacket, flow *C.Metadata) {
-	if d.ended() {
-		packet.Drop()
+	p := &enteringPacket{UDPPacket: packet, flow: flow, door: d}
+	if d.run != nil {
+		flow.RawSrcAddr = mihomoUDPSource{packet.LocalAddr(), &d.run.udp}
+	}
+	p.submit()
+}
+
+func (p *enteringPacket) submit() {
+	if p.door.ended() {
+		p.UDPPacket.Drop()
 		return
 	}
-	d.Tunnel.HandleUDPPacket(&enteringPacket{UDPPacket: packet, flow: flow, door: d}, flow)
+	if run := p.door.run; run != nil {
+		if !run.udp.start() {
+			p.UDPPacket.Drop()
+			return
+		}
+		defer run.udp.active.Done()
+	}
+	p.door.Tunnel.HandleUDPPacket(p, p.flow)
 }
 
 // enteringPacket is tried once more when it is dropped unread: by a suspended
@@ -210,24 +232,37 @@ type enteringPacket struct {
 	read, retried atomic.Bool
 }
 
+// mihomo keys its process-wide NAT by LocalAddr().String().
+func (p *enteringPacket) LocalAddr() net.Addr {
+	addr := p.UDPPacket.LocalAddr()
+	if run := p.door.run; run != nil {
+		return N.NewCustomAddr(C.TUN.String(), run.udp.prefix+addr.String(), addr)
+	}
+	return addr
+}
+
+func (p *enteringPacket) WriteBack(b []byte, addr net.Addr) (int, error) {
+	if run := p.door.run; run != nil {
+		if p.door.ended() || !run.udp.start() {
+			return 0, errSessionEnded
+		}
+		defer run.udp.active.Done()
+	}
+	return p.UDPPacket.WriteBack(b, addr)
+}
+
 func (p *enteringPacket) Data() []byte {
 	p.read.Store(true)
 	return p.UDPPacket.Data()
 }
 
 func (p *enteringPacket) Drop() {
-	if p.read.Load() || p.retried.Swap(true) {
+	if p.door.ended() || p.read.Load() || p.retried.Swap(true) {
 		p.UDPPacket.Drop()
 		return
 	}
 	time.AfterFunc(reentryWait, func() {
-		if !mihomoGate.pass(func() {
-			if p.door.ended() {
-				p.UDPPacket.Drop()
-				return
-			}
-			p.door.Tunnel.HandleUDPPacket(p, p.flow)
-		}) {
+		if !mihomoGate.pass(p.submit) {
 			p.UDPPacket.Drop()
 		}
 	})

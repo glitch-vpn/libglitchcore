@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
@@ -121,6 +122,13 @@ func (d *directAppAddressBlocks) DialContext(ctx context.Context, metadata *C.Me
 }
 
 func (d *directAppAddressBlocks) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
+	// The address check can query DNS before the DIRECT adapter is entered.
+	if source, ok := metadata.RawSrcAddr.(mihomoUDPSource); ok {
+		if !source.owner.start() {
+			return outbound.NewReject().ListenPacketContext(ctx, metadata)
+		}
+		defer source.owner.active.Done()
+	}
 	addresses, err := d.checkedAddresses(ctx, metadata)
 	if err != nil {
 		return nil, err

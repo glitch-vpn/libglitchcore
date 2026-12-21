@@ -5,6 +5,7 @@ package core
 import (
 	"net/netip"
 	"os"
+	"strconv"
 
 	"github.com/metacubex/mihomo/adapter/inbound"
 	"github.com/metacubex/mihomo/component/dialer"
@@ -27,9 +28,10 @@ func init() { _ = os.Setenv("SKIP_SYSTEM_IPV6_CHECK", "true") }
 // would: every query for port 53 goes to its resolver, every other flow to its
 // rules, sniffer and process lookup.
 func newMihomoFlows(run *mihomoRun) sessionFlows {
+	run.udp.prefix = "tun-" + strconv.FormatUint(mihomoUDPSequence.Add(1), 10) + "/"
 	// Only an option of its mux, which a TUN has none of, makes it fail.
 	handler, _ := sing.NewListenerHandler(sing.ListenerConfig{
-		Tunnel:    mihomoDoor{Tunnel: mihomoTunnel.Tunnel, session: run.session},
+		Tunnel:    mihomoDoor{Tunnel: mihomoTunnel.Tunnel, run: run},
 		Type:      C.TUN,
 		Additions: []inbound.Addition{inbound.WithInName("DEFAULT-TUN"), inbound.WithSpecialRules("")},
 	})

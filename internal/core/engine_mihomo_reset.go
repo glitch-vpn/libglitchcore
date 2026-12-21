@@ -56,10 +56,13 @@ func (r *mihomoRun) resetConnections() {
 	mihomoConfigMu.Lock()
 	defer mihomoConfigMu.Unlock()
 	if r.session.over.Load() || mihomoRuns != r {
+		closeMihomoOutbounds(cfg.Proxies, cfg.Providers)
 		return
 	}
 	mihomoGate.shut()
 	defer mihomoGate.open()
+	r.dns.pause()
+	defer r.dns.resume()
 	mihomoTunnel.OnSuspend()
 	closeMihomoOutbounds(r.config.Proxies, r.config.Providers)
 	r.flows.end(toServerBefore(r.parsed))
