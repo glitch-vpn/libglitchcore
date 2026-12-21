@@ -567,15 +567,31 @@ var stopRunningEngine = func(engineID string) {
 	if ctl == nil {
 		return
 	}
-	if running := ctl.activeEngineID(); running != "" {
-		engineID = running
+	runFFICall(func() int32 {
+		return ctl.stopOwnedSession(engineID)
+	})
+}
+
+// turn keeps a handover from changing the engine between selecting the
+// session and ending it.
+func (ctl *CoreController) stopOwnedSession(engineID string) int32 {
+	ctl.turn.Lock()
+	defer ctl.turn.Unlock()
+	if current := ctl.current.Load(); current != nil {
+		engineID = current.engine
+	} else if !ctl.engaged(engineID) {
+		for id := range engineRegistry {
+			if ctl.engaged(id) {
+				engineID = id
+				break
+			}
+		}
 	}
-	if ctl.engineIsRunning(engineID) != glitchCoreResultSuccess {
-		return
+	if !ctl.engaged(engineID) {
+		return glitchCoreResultError
 	}
-	if resp := stopEngine(engineID); !resp.OK {
-		logfmt.Errorf("[service] %s", resp.Error)
-	}
+	noteReplaceStop()
+	return ctl.stopSessionLocked(engineID)
 }
 
 // hideTraffic turns off what describes the tunnel's traffic, and drops what

@@ -1426,3 +1426,59 @@ func TestShutdownDisarmsTheGraceAndDoesNotArmAgain(t *testing.T) {
 	}
 	expectNoEngineStop(t, stopped, grace+400*time.Millisecond)
 }
+
+type engineThatSwapsOnStatus struct {
+	Engine
+	swap func()
+}
+
+func (e engineThatSwapsOnStatus) IsRunning(*CoreController) int32 {
+	e.swap()
+	return glitchCoreResultError
+}
+
+func TestServiceOwnerStopDoesNotProbeTheOldEngine(t *testing.T) {
+	for _, expiry := range []string{"another user", "app pipe gone"} {
+		t.Run(expiry, func(t *testing.T) {
+			user := madeUpUserSID(t, "1001")
+			service := servedService(t, user)
+			ctl := &CoreController{}
+			replaceController(t, ctl)
+			t.Cleanup(ctl.closeCurrent)
+			ctl.standIn("xray", 0)
+			probed := false
+			original, installed := engineRegistry["xray"]
+			engineRegistry["xray"] = engineThatSwapsOnStatus{swap: func() {
+				probed = true
+				ctl.standIn("mihomo", 1).tookOver = true
+				ctl.sessionGen.Store(1)
+			}}
+			t.Cleanup(func() {
+				if installed {
+					engineRegistry["xray"] = original
+				} else {
+					delete(engineRegistry, "xray")
+				}
+			})
+			start := &engineSessionStart{engineID: "xray", starter: user}
+			service.access.sessionStart.Store(start)
+
+			switch expiry {
+			case "another user":
+				service.access.changeServedUser(madeUpUserSID(t, "1002"), service.onServedUserChange)
+			case "app pipe gone":
+				service.access.appPipes.user = user
+				service.access.appPipes.session = start
+				service.access.stopSessionIfAppGone(0, user, start)
+			}
+
+			if probed {
+				t.Error("selecting an engine for the stop probed its status")
+			}
+			if service.access.sessionStart.Load() != nil {
+				t.Error("the expired owner was kept")
+			}
+			waitFor(t, "the owned session to close", func() bool { return ctl.current.Load() == nil })
+		})
+	}
+}
