@@ -134,9 +134,10 @@ func TestProbeCloseLeavesASessionsSocketsOpen(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	for range 5 {
-		inst, _ := dialingInstance(t, grpcLinkFormat)
+		inst, _ := startedInstance(t, grpcLinkFormat)
+		closeProbe := dialInBackground(t, inst)
 		time.Sleep(50 * time.Millisecond)
-		if err := Close(inst); err != nil {
+		if err := closeProbe(); err != nil {
 			t.Fatal(err)
 		}
 	}
