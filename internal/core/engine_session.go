@@ -364,10 +364,14 @@ func (x *CoreController) finishStart(s *engineSession, err error) {
 
 // stopSession is every engine's stop handler.
 func (x *CoreController) stopSession(engine string) int32 {
-	label := engineDisplayName(engine)
 	noteReplaceStop()
 	x.turn.Lock()
 	defer x.turn.Unlock()
+	return x.stopSessionLocked(engine)
+}
+
+func (x *CoreController) stopSessionLocked(engine string) int32 {
+	label := engineDisplayName(engine)
 	current := x.current.Load()
 	changing := x.change != nil
 	// Either engine of a change is the session's, for a caller that has not
