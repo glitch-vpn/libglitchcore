@@ -32,6 +32,9 @@ jobs:
           fi
 
       - name: Run tests
+        env:
+          # The same rounds as CI: the full run outlasts the 5-minute test timeout.
+          GLITCH_TEST_SHORT_SESSION_CHANGES: '1'
         run: make test
 
       - name: Build FFI libraries
