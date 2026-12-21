@@ -11,7 +11,7 @@ import (
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/resolver"
-	mihomoCfg "github.com/metacubex/mihomo/config"
+	mihomoConfig "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/sing/common/buf"
@@ -35,11 +35,11 @@ type mihomoDNSWork struct {
 	retire  sync.Once
 }
 
-func (r *mihomoRun) admitDNS(cfg *mihomoCfg.Config) *mihomoDNSWork {
+func (r *mihomoRun) admitDNS(config *mihomoConfig.Config) *mihomoDNSWork {
 	d := &r.dns
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.paused || r.session.over.Load() || r.life.Err() != nil || (cfg != nil && cfg != r.config) {
+	if d.paused || r.session.over.Load() || r.life.Err() != nil || (config != nil && config != r.config) {
 		return nil
 	}
 	if d.active == nil {
@@ -107,8 +107,8 @@ func (r *mihomoRun) relayDNS(query *buf.Buffer, destination metadata.Socksaddr, 
 
 // A resolver can refresh or retry after its caller has returned. A proxy
 // name alone would select the next configuration's exit at dial time.
-func (r *mihomoRun) bindDNS(cfg *mihomoCfg.Config) error {
-	d := cfg.DNS
+func (r *mihomoRun) bindDNS(config *mihomoConfig.Config) error {
+	d := config.DNS
 	if d == nil {
 		return nil
 	}
@@ -128,12 +128,12 @@ func (r *mihomoRun) bindDNS(cfg *mihomoCfg.Config) error {
 				if name == "" {
 					proxy = directDNS(d)
 				} else {
-					proxy = cfg.Proxies[name]
+					proxy = config.Proxies[name]
 				}
 				if proxy == nil {
 					return errors.New("unknown DNS proxy")
 				}
-				exits[name] = &mihomoDNSExit{ProxyAdapter: proxy, run: r, config: cfg}
+				exits[name] = &mihomoDNSExit{ProxyAdapter: proxy, run: r, config: config}
 			}
 			server.ProxyAdapter = exits[name]
 		}
@@ -149,7 +149,7 @@ type mihomoDirectDNS struct {
 	bootstrap func() resolver.Resolver
 }
 
-func directDNS(d *mihomoCfg.DNS) *mihomoDirectDNS {
+func directDNS(d *mihomoConfig.DNS) *mihomoDirectDNS {
 	return &mihomoDirectDNS{
 		Direct: outbound.NewDirect(),
 		bootstrap: sync.OnceValue(func() resolver.Resolver {
@@ -205,7 +205,7 @@ func (c connectedDNS) WriteTo(b []byte, _ net.Addr) (int, error) {
 type mihomoDNSExit struct {
 	C.ProxyAdapter
 	run    *mihomoRun
-	config *mihomoCfg.Config
+	config *mihomoConfig.Config
 }
 
 func (e *mihomoDNSExit) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {

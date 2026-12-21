@@ -18,7 +18,9 @@ const sessionSwapIDOption = "swapId"
 
 var validSwapID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 
-func sessionSwapAsked(req EngineStartRequest) bool { return boolOpt(req.Opts[sessionSwapOption]) }
+func sessionSwapAsked(request EngineStartRequest) bool {
+	return boolOpt(request.Opts[sessionSwapOption])
+}
 
 // What became of a change, the payload of SessionSwapEvent. Each change that
 // was begun is ended by one switched or one failed, before the next begins; a
@@ -136,24 +138,24 @@ type changingEngine interface {
 // means that nothing was touched and the tunnel cannot stand through this
 // change: the caller stops the session and starts the next. Any other answer
 // comes with its events.
-func (x *CoreController) changeSession(id string, req EngineStartRequest) int32 {
+func (x *CoreController) changeSession(id string, request EngineStartRequest) int32 {
 	engine, ok := engineRegistry[id].(changingEngine)
 	current := x.current.Load()
-	if !ok || current == nil || req.TunFD > 0 {
+	if !ok || current == nil || request.TunFD > 0 {
 		return glitchCoreResultReplace
 	}
-	o, err := optsFromRequest(req, id)
+	o, err := optsFromRequest(request, id)
 	reason := "invalid opts"
 	var next *engineSession
 	if err == nil {
 		next = &engineSession{x: x, engine: id, opts: o, tookOver: true}
 		reason = "invalid config"
-		next.links, err = engine.links(req.Config)
+		next.links, err = engine.links(request.Config)
 	}
-	change := &sessionChange{id: req.Opts[sessionSwapIDOption], engine: id, geoAssetsDir: o.geoAssetsDir}
+	change := &sessionChange{id: request.Opts[sessionSwapIDOption], engine: id, geoAssetsDir: o.geoAssetsDir}
 	if err != nil {
 		change.invalid = fmt.Sprintf("[%s] %s: %s", engineDisplayName(id), reason, logfmt.Scrub(err.Error()))
-	} else if change.ownTraffic, err = ownTrafficFromRequest(req); err != nil {
+	} else if change.ownTraffic, err = ownTrafficFromRequest(request); err != nil {
 		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
 	}
 	return x.beginChange(change, next, engine)

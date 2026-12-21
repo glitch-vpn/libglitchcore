@@ -681,11 +681,11 @@ func TestBalancerStrategy(t *testing.T) {
 // The core's tunnel feeds mihomo, which must never open a device of its own.
 func TestBuildConfig_OpensNoTunOfMihomosOwn(t *testing.T) {
 	link := "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@1.2.3.4:443?type=tcp&security=none"
-	cfg, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"1.1.1.1"}}}}, Options{}, routing.Profile{})
+	config, err := BuildConfig([]string{link}, Inbound{Tun: &TunInbound{DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"1.1.1.1"}}}}, Options{}, routing.Profile{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.General.Tun.Enable {
+	if config.General.Tun.Enable {
 		t.Fatal("mihomo's own TUN is on")
 	}
 }

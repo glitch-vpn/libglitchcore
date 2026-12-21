@@ -547,8 +547,8 @@ type stagingTestEngine struct {
 	start func(EngineStartRequest) int32
 }
 
-func (e stagingTestEngine) Start(_ *CoreController, req EngineStartRequest) int32 {
-	return e.start(req)
+func (e stagingTestEngine) Start(_ *CoreController, request EngineStartRequest) int32 {
+	return e.start(request)
 }
 
 func TestServiceHome_StagesThroughRegistrationBeforeAnotherStartCanSweep(t *testing.T) {
@@ -561,13 +561,13 @@ func TestServiceHome_StagesThroughRegistrationBeforeAnotherStartCanSweep(t *test
 
 	const id = "staging-test"
 	called := false
-	engineRegistry[id] = stagingTestEngine{start: func(req EngineStartRequest) int32 {
+	engineRegistry[id] = stagingTestEngine{start: func(request EngineStartRequest) int32 {
 		called = true
 		if access.sessionCommands.TryLock() {
 			access.sessionCommands.Unlock()
 			t.Error("a second command could sweep while this start was being registered")
 		}
-		if _, err := os.Stat(req.Opts["geoAssetsDir"]); err != nil {
+		if _, err := os.Stat(request.Opts["geoAssetsDir"]); err != nil {
 			t.Errorf("the staged folder is missing: %v", err)
 		}
 		return glitchCoreResultError

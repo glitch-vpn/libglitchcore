@@ -15,7 +15,7 @@ import (
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/component/resolver"
-	mihomoCfg "github.com/metacubex/mihomo/config"
+	mihomoConfig "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 )
@@ -70,7 +70,7 @@ func udpTestRun(t *testing.T, target string, attempts *atomic.Int32) *mihomoRun 
 	r := newMihomoRun(&engineSession{})
 	r.home = mihomoHomeDir
 	var err error
-	r.raw, err = mihomoCfg.UnmarshalRawConfig([]byte("mode: rule\nlog-level: silent\nproxy-groups: [{name: choice, type: select, proxies: [DIRECT]}]\nrules: ['MATCH," + target + "']"))
+	r.raw, err = mihomoConfig.UnmarshalRawConfig([]byte("mode: rule\nlog-level: silent\nproxy-groups: [{name: choice, type: select, proxies: [DIRECT]}]\nrules: ['MATCH," + target + "']"))
 	if err != nil {
 		t.Fatal(err)
 	}
