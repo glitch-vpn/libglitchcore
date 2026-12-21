@@ -160,6 +160,10 @@ func normalizedVersion(v string) string {
 }
 
 func (x *CoreController) emitStatus(code int32, message string) {
+	x.sendStatus(code, message, false)
+}
+
+func (x *CoreController) sendStatus(code int32, message string, enqueue bool) {
 	if phase, ok := tunnelPhaseOf(code); ok {
 		x.enginePhase.Store(int32(phase))
 	}
@@ -169,7 +173,7 @@ func (x *CoreController) emitStatus(code int32, message string) {
 	if code == StatsError {
 		message = logfmt.Scrub(message)
 	}
-	postStatus(code, message)
+	deliverStatus(code, message, enqueue)
 }
 
 func (x *CoreController) emitEngineError(label, reason string, err error) {
@@ -177,6 +181,10 @@ func (x *CoreController) emitEngineError(label, reason string, err error) {
 }
 
 func postStatus(code int32, message string) {
+	deliverStatus(code, message, false)
+}
+
+func deliverStatus(code int32, message string, enqueue bool) {
 	if !statusCallbackRegistered.Load() {
 		return
 	}
@@ -185,7 +193,7 @@ func postStatus(code int32, message string) {
 	if callback == nil {
 		return
 	}
-	if deferredStatus.offer(statusEvent{callback, code, message}, inFFICall.Load() != 0 || code == OwnTrafficEvent || code == PingResultEvent) {
+	if deferredStatus.offer(statusEvent{callback, code, message}, enqueue || inFFICall.Load() != 0 || code == OwnTrafficEvent || code == PingResultEvent) {
 		return
 	}
 	callback(code, message)
