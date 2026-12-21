@@ -15,10 +15,11 @@ type engineSession struct {
 	x      *CoreController
 	engine string
 	// mark is the generation (sessionGen) the session was started under.
-	mark  int64
-	links []string
-	opts  engineOpts
-	run   engineRun
+	mark        int64
+	links       []string
+	opts        engineOpts
+	run         engineRun
+	platformTun bool
 	// tookOver: the session took the place of a running one. A stop that names
 	// the other engine was asked by a caller not told yet, and means this one.
 	tookOver bool

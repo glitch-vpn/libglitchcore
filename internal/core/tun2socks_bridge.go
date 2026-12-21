@@ -26,13 +26,14 @@ import (
 // Windows ("duplicate name" / device-installation-mutex). The bridge hands
 // each flow to the engine in process, so the TUN path opens no listener.
 type tun2socksParams struct {
-	proxy       t2sproxy.Proxy
-	forceProxy  t2sproxy.Proxy // always tunnels: where process->proxy flows go (may be nil)
-	forceDirect t2sproxy.Proxy // meets the blocks, then goes direct: where process->direct flows go (may be nil)
-	tunFd       int            // fd path (non-Windows): a copy this start owns
-	dnsServer   string
-	logLevel    string
-	routing     routing.Profile
+	mtu, udpTimeoutSec int
+	proxy              t2sproxy.Proxy
+	forceProxy         t2sproxy.Proxy // always tunnels: where process->proxy flows go (may be nil)
+	forceDirect        t2sproxy.Proxy // meets the blocks, then goes direct: where process->direct flows go (may be nil)
+	tunFd              int            // fd path (non-Windows): a copy this start owns
+	dnsServer          string
+	logLevel           string
+	routing            routing.Profile
 }
 
 // tun2socks builds its proxy from Key.Proxy before it creates the stack, so
@@ -77,7 +78,13 @@ func (x *CoreController) startTun2socks(p tun2socksParams) error {
 	}
 
 	logLevel := capTun2socksLogLevel(p.logLevel)
-	mtu, udpTimeoutSec := currentTun2SocksConfig()
+	mtu, udpTimeoutSec := p.mtu, p.udpTimeoutSec
+	if mtu == 0 {
+		mtu = defaultTunMTU
+	}
+	if udpTimeoutSec == 0 {
+		udpTimeoutSec = defaultTunUDPTimeoutSec
+	}
 	if runtime.GOOS == "windows" {
 		release, err := desktopAdapterGate.claim(desktopAdapterWait)
 		if err != nil {

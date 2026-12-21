@@ -266,6 +266,7 @@ type changeRig struct {
 	sniffing bool
 	events   *sessionEvents
 	port     atomic.Int32
+	requests atomic.Uint64
 }
 
 // sessionEvents are the events a client hears of sessions, in order: a
@@ -395,6 +396,7 @@ func (r *changeRig) request(server string) EngineStartRequest {
 		DNSConfig: &dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"127.0.0.1:1"}},
 		Opts: map[string]string{
 			sessionSwapOption:   "1",
+			sessionSwapIDOption: strconv.FormatUint(r.requests.Add(1), 10),
 			"geoAssetsDir":      r.home,
 			"resolveExternalIp": "0",
 			"probeUrl":          "http://127.0.0.1:1/probe",

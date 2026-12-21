@@ -47,11 +47,13 @@ func (x *CoreController) openXrayTunLayer(fdCopy *tunCopy, run *xrayRun) error {
 		}
 	}
 	return x.startTun2socks(tun2socksParams{
-		proxy:       appProxy,
-		forceProxy:  forceProxy,
-		forceDirect: forceDirect,
-		tunFd:       fdCopy.take(),
-		dnsServer:   o.dnsServer,
+		mtu:           o.tunMTU,
+		udpTimeoutSec: o.tunUDPTimeoutSec,
+		proxy:         appProxy,
+		forceProxy:    forceProxy,
+		forceDirect:   forceDirect,
+		tunFd:         fdCopy.take(),
+		dnsServer:     o.dnsServer,
 		// Master switch off (default) holds tun2socks silent, whatever the connect logLevel.
 		logLevel: xrayconfig.Tun2socksLogLevel(o.logLevel, atomic.LoadInt32(&statusVerbosity) >= 0),
 		routing:  o.routing,

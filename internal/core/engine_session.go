@@ -175,12 +175,24 @@ var (
 	engineStopGate  = func(engine string, stopGen int64) {}
 )
 
+// watch installs the engine before finishStart publishes Connected. A parked
+// session keeps its original start until the change settles. Caller holds turn.
+func (x *CoreController) connected(s *engineSession) bool {
+	return s != nil && s.mark == x.sessionGen.Load() && s.connectedAtUnixMs.Load() != 0
+}
+
 // replyAlreadyRunning answers a start of the session already running.
 func (x *CoreController) replyAlreadyRunning(s *engineSession) int32 {
 	label := engineDisplayName(s.engine)
 	endReplaceHold("the session is up already")
 	x.turn.Lock()
 	defer x.turn.Unlock()
+	if x.current.Load() != s || x.sessionGen.Load() != s.mark {
+		return glitchCoreResultError
+	}
+	if !x.connected(s) {
+		return glitchCoreResultSuccess
+	}
 	x.emitStatus(EngineAlreadyRunning, fmt.Sprintf("[%s] Already running", label))
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", label))
@@ -211,7 +223,7 @@ func (x *CoreController) startSession(engine string, req EngineStartRequest, lin
 		}
 		return x.replyAlreadyRunning(current)
 	}
-	s := &engineSession{x: x, engine: engine, opts: o}
+	s := &engineSession{x: x, engine: engine, opts: o, platformTun: req.TunFD > 0}
 	if s.links, err = links(req.Config); err != nil {
 		x.emitEngineError(label, "invalid config", err)
 		return glitchCoreResultError
@@ -292,6 +304,7 @@ func (x *CoreController) watch(s *engineSession, w sessionWatches) {
 // closeCurrentLocked is the second half of the current session's end: its
 // tunnel, then its engine. The caller holds coreMutex.
 func (x *CoreController) closeCurrentLocked() {
+	x.closePendingChange()
 	s := x.current.Load()
 	if s == nil {
 		return
@@ -330,10 +343,13 @@ func (x *CoreController) reportFailedStart(s *engineSession, err error) {
 	}
 	message := startFailureText(engineDisplayName(s.engine), err)
 	logfmt.Errorf("%s", message)
+	x.turn.Lock()
 	if x.sessionGen.CompareAndSwap(s.mark, s.mark+1) {
 		InvalidateOwnTraffic()
 		x.emitStatus(EngineError, message)
+		x.emitPendingSessionSnapshot("")
 	}
+	x.turn.Unlock()
 	x.endProxySession()
 }
 
@@ -358,9 +374,14 @@ func (x *CoreController) finishStart(s *engineSession, err error) {
 		log.Printf("[%s] stopped during startup; not publishing connected state", label)
 		return
 	}
+	if x.current.Load() != s {
+		return
+	}
+	x.clearSessionChanges()
 	s.connectedAtUnixMs.Store(time.Now().UnixMilli())
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected", label))
+	x.emitPendingSessionSnapshot(s.engine)
 }
 
 // stopSession is every engine's stop handler.
@@ -384,7 +405,7 @@ func (x *CoreController) stopSessionLocked(engine string) int32 {
 		x.emitStatus(EngineStopRejectedNotRunning, fmt.Sprintf("[%s] Stop rejected: not running", label))
 		return glitchCoreResultError
 	}
-	x.change = nil
+	x.clearSessionChanges()
 	x.stopStats()
 	stopGen := x.endCurrentSession()
 	x.emitStatus(EngineDisconnecting, fmt.Sprintf("[%s] Disconnecting", label))
@@ -408,6 +429,8 @@ func (x *CoreController) stopSessionLocked(engine string) int32 {
 func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
+	x.turn.Lock()
+	defer x.turn.Unlock()
 	later := x.current.Load()
 	if later != nil && later.mark >= stopGen || x.starts.any(func(start engineStart) bool { return start.mark >= stopGen }) {
 		log.Printf("[%s] a start after this stop owns an engine; not reporting disconnected", label)
@@ -418,6 +441,7 @@ func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 		text += ": TUN still open"
 	}
 	x.emitStatus(EngineDisconnected, text)
+	x.emitPendingSessionSnapshot("")
 }
 
 // tunStillOpen: a stop gave up waiting for the tunnel to close, so a reader

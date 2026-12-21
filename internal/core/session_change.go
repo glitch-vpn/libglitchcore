@@ -1,8 +1,11 @@
 package core
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"runtime"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
@@ -11,6 +14,9 @@ import (
 // sessionSwapOption asks EngineStart to put the session in the place of the
 // running one, whose tunnel stands through it.
 const sessionSwapOption = "swap"
+const sessionSwapIDOption = "swapId"
+
+var validSwapID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 
 func sessionSwapAsked(req EngineStartRequest) bool { return boolOpt(req.Opts[sessionSwapOption]) }
 
@@ -23,33 +29,98 @@ const (
 	swapFailed    = "failed"
 
 	// swapFailedStart: the new session did not start; text says why.
-	swapFailedStart = "start"
+	swapFailedStart     = "start"
+	swapFailedRestore   = "restore"
+	swapFailedInterface = "interface"
 	// swapSuperseded: another change was asked for.
 	swapSuperseded = "superseded"
 )
 
 type sessionSwapEvent struct {
-	Phase  string `json:"phase"`
-	Engine string `json:"engine"`
-	From   string `json:"from"`
-	Reason string `json:"reason,omitempty"`
-	Text   string `json:"text,omitempty"`
+	ID       string `json:"id"`
+	Instance string `json:"instance"`
+	Revision uint64 `json:"revision"`
+	Phase    string `json:"phase"`
+	Engine   string `json:"engine"`
+	From     string `json:"from"`
+	Reason   string `json:"reason,omitempty"`
+	Text     string `json:"text,omitempty"`
 }
 
 // sessionChange is one request to change the session, from then until it is
 // carried out, fails, or another or a stop takes its place.
 type sessionChange struct {
-	engine, from string
-	geoAssetsDir string
-	ownTraffic   *owntraffic.Policy
-	invalid      string
+	id, engine, from string
+	opening          sessionSwapEvent
+	closing          chan struct{} // Stop cancels the rollback's wait for the TUN.
+	done             chan struct{} // Stop or a newer change invalidates the guard.
+	geoAssetsDir     string
+	ownTraffic       *owntraffic.Policy
+	invalid          string
 }
 
 func (c *sessionChange) event(phase, reason, text string) sessionSwapEvent {
-	return sessionSwapEvent{Phase: phase, Engine: c.engine, From: c.from, Reason: reason, Text: text}
+	return sessionSwapEvent{ID: c.id, Phase: phase, Engine: c.engine, From: c.from, Reason: reason, Text: text}
+}
+
+// All transitions and replay share turn. Replaying an opening preserves its revision.
+func (x *CoreController) swapSource() string {
+	if x.swapInstance == "" {
+		x.swapInstance = rand.Text()
+	}
+	return x.swapInstance
+}
+
+func (x *CoreController) clearSessionChanges() {
+	if x.change != nil {
+		close(x.change.done)
+		if x.change.closing != nil {
+			close(x.change.closing)
+		}
+	}
+	x.change = nil
+	x.lastSwap = nil
+	x.swapRevision++
+}
+
+type sessionSnapshot struct {
+	Instance string            `json:"instance"`
+	Revision uint64            `json:"revision"`
+	Engine   string            `json:"engine"`
+	Open     *sessionSwapEvent `json:"open,omitempty"`
+	Last     *sessionSwapEvent `json:"last,omitempty"`
+}
+
+// The caller holds turn.
+func (x *CoreController) emitPendingSessionSnapshot(engine string) {
+	if x.snapshotPending {
+		if engine != "" {
+			x.reemitSessionState(x.current.Load())
+		}
+		x.emitSessionSnapshot(engine)
+	}
+}
+
+func (x *CoreController) emitSessionSnapshot(engine string) {
+	x.snapshotPending = false
+	snapshot := sessionSnapshot{Instance: x.swapSource(), Revision: x.swapRevision, Engine: engine, Last: x.lastSwap}
+	if x.change != nil {
+		snapshot.Open = &x.change.opening
+	}
+	payload, _ := json.Marshal(snapshot)
+	x.emitStatus(SessionSnapshotEvent, string(payload))
 }
 
 func (x *CoreController) emitSessionSwap(event sessionSwapEvent) {
+	if event.Revision == 0 {
+		x.swapRevision++
+		event.Instance, event.Revision = x.swapSource(), x.swapRevision
+		if event.Phase == swapSwitching {
+			x.change.opening = event
+		} else {
+			x.lastSwap = &event
+		}
+	}
 	payload, _ := json.Marshal(event)
 	x.emitStatus(SessionSwapEvent, string(payload))
 }
@@ -79,7 +150,7 @@ func (x *CoreController) changeSession(id string, req EngineStartRequest) int32 
 		reason = "invalid config"
 		next.links, err = engine.links(req.Config)
 	}
-	change := &sessionChange{engine: id, geoAssetsDir: o.geoAssetsDir}
+	change := &sessionChange{id: req.Opts[sessionSwapIDOption], engine: id, geoAssetsDir: o.geoAssetsDir}
 	if err != nil {
 		change.invalid = fmt.Sprintf("[%s] %s: %s", engineDisplayName(id), reason, logfmt.Scrub(err.Error()))
 	} else if change.ownTraffic, err = ownTrafficFromRequest(req); err != nil {
@@ -88,8 +159,8 @@ func (x *CoreController) changeSession(id string, req EngineStartRequest) int32 
 	return x.beginChange(change, next, engine)
 }
 
-func (x *CoreController) refuseChange(engine, message string) int32 {
-	return x.beginChange(&sessionChange{engine: engine, invalid: message}, nil, nil)
+func (x *CoreController) refuseChange(engine, id, message string) int32 {
+	return x.beginChange(&sessionChange{id: id, engine: engine, invalid: message}, nil, nil)
 }
 
 // keepsTunnel: both sessions want the tunnel that stands.
@@ -101,14 +172,21 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 	x.turn.Lock()
 	defer x.turn.Unlock()
 	s := x.current.Load()
-	if s == nil || s.mark != x.sessionGen.Load() || s.opts.proxyPort > 0 ||
+	if !sessionSwapSupported || !validSwapID.MatchString(change.id) || !x.connected(s) || s.opts.proxyPort > 0 ||
+		x.change != nil && x.change.closing != nil ||
+		runtime.GOOS != "windows" && change.engine == "xray" && !s.platformTun ||
 		next != nil && !keepsTunnel(s.opts, next.opts) {
 		return glitchCoreResultReplace
 	}
+	if next != nil {
+		next.platformTun = s.platformTun
+	}
 	change.from = s.engine
 	if x.change != nil {
+		close(x.change.done)
 		x.emitSessionSwap(x.change.event(swapFailed, swapSuperseded, ""))
 	}
+	change.done = make(chan struct{})
 	x.change = change
 	x.emitSessionSwap(change.event(swapSwitching, "", ""))
 	if change.invalid != "" && s.parkedTraffic.Load() == nil {
@@ -139,3 +217,22 @@ func (x *CoreController) failChange(change *sessionChange, message string) {
 
 // Tests can hold a change at each step.
 var sessionChangeStep = func(step string) {}
+
+// The Android JNI bridge installs the platform check at library initialization.
+var confirmSessionGuard func(string) bool
+
+func closeForChange(run engineRun) {
+	if waiting, ok := run.(interface{ closeAndWait() }); ok {
+		waiting.closeAndWait()
+		return
+	}
+	run.close()
+}
+
+// The caller holds coreMutex.
+func (x *CoreController) closePendingChange() {
+	if pending := x.pendingChange; pending != nil {
+		x.pendingChange = nil
+		closeForChange(pending.run)
+	}
+}

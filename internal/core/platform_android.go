@@ -29,3 +29,7 @@ import "C"
 func platformInit(_ string) {
 	C.relax_fdsan()
 }
+
+func SetAndroidSessionGuard(confirm func(string) bool) {
+	confirmSessionGuard = confirm
+}

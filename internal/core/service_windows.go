@@ -307,7 +307,7 @@ type pipeResponse struct {
 	OK    bool        `json:"ok"`
 	Error string      `json:"error,omitempty"`
 	Data  interface{} `json:"data,omitempty"`
-	// keepsSession: the command was answered and left the session as it was.
+	// keepsSession: the command does not change ownership of the session.
 	keepsSession bool
 }
 
@@ -559,9 +559,8 @@ func (s *glitchService) stopSessionOfAnotherUser() {
 	stopRunningEngine(start.engineID)
 }
 
-// stopRunningEngine stops the session engineID was recorded for, whichever
-// engine has it: a change of session is recorded as it is asked for, and may
-// have failed.
+// stopRunningEngine stops the owned session, whichever engine runs it after
+// a handover.
 var stopRunningEngine = func(engineID string) {
 	ctl := globalController.Load()
 	if ctl == nil {
@@ -961,11 +960,11 @@ func startEngine(ctl *CoreController, raw json.RawMessage) pipeResponse {
 	}
 	if refusal := stageGeoAssets(ctl, &req); refusal != "" {
 		if sessionSwapAsked(req) {
-			return sessionChangeResponse(ctl.refuseChange(payload.EngineID, refusal))
+			return sessionChangeResponse(ctl.refuseChange(payload.EngineID, req.Opts[sessionSwapIDOption], refusal))
 		}
 		return pipeResponse{OK: false, Error: refusal}
 	}
-	applyTun2SocksConfig(payload.MTU, payload.UDPTimeoutSec)
+	req.tunMTU, req.tunUDPTimeoutSec = payload.MTU, payload.UDPTimeoutSec
 	// In the service build useServiceIPC is false, so engineStart runs
 	// locally and dispatches to the engine's own Handle*Start.
 	result := runFFICall(func() int32 {
@@ -983,7 +982,7 @@ func startEngine(ctl *CoreController, raw json.RawMessage) pipeResponse {
 // sessionChangeResponse carries the result of a start with sessionSwapOption,
 // whose events say the rest.
 func sessionChangeResponse(result int32) pipeResponse {
-	return pipeResponse{OK: true, Data: map[string]int32{"result": result}, keepsSession: result != glitchCoreResultSuccess}
+	return pipeResponse{OK: true, Data: map[string]int32{"result": result}, keepsSession: true}
 }
 
 func stopEngine(engineID string) pipeResponse {
@@ -1030,7 +1029,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 	action := strings.ToLower(strings.TrimSpace(cmd.Action))
 	switch action {
 	case "ping":
-		return pipeResponse{OK: true, Data: map[string]any{"message": "pong", "sessionSwap": sessionSwapSupported}}
+		return pipeResponse{OK: true, Data: map[string]any{"message": "pong", "sessionSwap": sessionSwapSupported, "sessionSwapId": sessionSwapSupported}}
 	case "engine_start":
 		response := startEngine(ctl, cmd.Payload)
 		if !response.OK {
@@ -1051,6 +1050,9 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		}
 		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid payload: %v", err)}
+		}
+		if payload.EngineID == "" {
+			return pipeResponse{OK: true, Data: map[string]string{"engineId": ctl.activeEngineID()}}
 		}
 		running := ctl.engineIsRunning(payload.EngineID) == glitchCoreResultSuccess
 		return pipeResponse{OK: true, Data: map[string]bool{"running": running}}
@@ -1098,7 +1100,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		return pipeResponse{OK: true}
 	case "replay_session":
 		ctl.replaySession()
-		return pipeResponse{OK: true}
+		return pipeResponse{OK: true, Data: map[string]bool{"sessionSnapshot": true}}
 	case "replay_traffic_block":
 		ctl.replayTrafficBlock()
 		return pipeResponse{OK: true}

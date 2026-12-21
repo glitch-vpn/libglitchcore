@@ -4,15 +4,18 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	tun "github.com/metacubex/sing-tun"
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
@@ -85,6 +88,104 @@ func atStep(t *testing.T, step string, do func()) {
 var changeSteps gateHook
 
 func init() { sessionChangeStep = func(step string) { changeSteps.call(step, 0) } }
+
+func TestSessionChange_AndroidGuardKeepsTrafficHeld(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		rollback bool
+		outcome  string
+	}{
+		{name: "permit candidate", outcome: "permit"},
+		{name: "refuse candidate", outcome: "refuse"},
+		{name: "permit rollback", rollback: true, outcome: "permit"},
+		{name: "refuse rollback", rollback: true, outcome: "refuse"},
+		{name: "stop before confirmation", outcome: "stop"},
+		{name: "supersede confirmation", outcome: "supersede"},
+		{name: "confirmation times out", outcome: "timeout"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			r := newChangeRig(t, "xray")
+			r.events.forget()
+			request := r.request("B")
+			if scenario.rollback {
+				request.Opts["routingTiers"] = `[{"direct":["geosite:no-such-list"]}]`
+			}
+			if scenario.outcome == "timeout" {
+				wait := sessionGuardWait
+				sessionGuardWait = 150 * time.Millisecond
+				t.Cleanup(func() { sessionGuardWait = wait })
+			}
+
+			standing := r.x.tunnel
+			first := request.Opts[sessionSwapIDOption]
+			checking := make(chan struct{})
+			release := make(chan bool, 1)
+			t.Cleanup(func() { close(release) })
+			confirmSessionGuard = func(id string) bool {
+				if id != first {
+					return true
+				}
+				close(checking)
+				return <-release
+			}
+			t.Cleanup(func() { confirmSessionGuard = nil })
+			if result := r.x.engineStart("xray", request); result != glitchCoreResultSuccess {
+				t.Fatalf("change = %d", result)
+			}
+			select {
+			case <-checking:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the guard was never called")
+			}
+			standing.flows.mu.Lock()
+			held := standing.flows.current == nil && standing.flows.ready != nil
+			standing.flows.mu.Unlock()
+			if !held {
+				t.Fatal("traffic escaped while the guard was pending")
+			}
+			r.requireEvents(t, "switching xray>xray")
+
+			switch scenario.outcome {
+			case "permit":
+				release <- true
+				if scenario.rollback {
+					r.events.waitFor(t, swapFailed, 1)
+					r.requireEvents(t, "switching xray>xray", "failed xray>xray start")
+					r.requireCarries(t, "A")
+				} else {
+					r.events.waitFor(t, swapSwitched, 1)
+					r.requireCarries(t, "B")
+				}
+			case "refuse", "timeout":
+				if scenario.outcome == "refuse" {
+					release <- false
+				}
+				r.events.waitFor(t, "502", 1)
+				r.requireEvents(t, "switching xray>xray", "failed xray>xray interface", "502")
+				r.requireNothingLeft(t)
+				if scenario.outcome == "timeout" {
+					release <- true
+				}
+			case "stop":
+				if result := r.x.engineStop("xray"); result != glitchCoreResultSuccess {
+					t.Fatalf("stop = %d", result)
+				}
+				r.events.waitFor(t, "504", 1)
+				r.requireEvents(t, "switching xray>xray", "503", "504")
+				r.requireNothingLeft(t)
+				release <- true
+			case "supersede":
+				if result := r.x.engineStart("xray", r.request("A")); result != glitchCoreResultSuccess {
+					t.Fatalf("newer change = %d", result)
+				}
+				r.events.waitFor(t, swapSwitched, 1)
+				r.requireEvents(t, "switching xray>xray", "failed xray>xray superseded", "switching xray>xray", r.server("A"), "switched xray>xray")
+				r.requireCarries(t, "A")
+				release <- true
+			}
+		})
+	}
+}
 
 func TestSessionChange_TellsItsStepsInOrder(t *testing.T) {
 	for _, pair := range changePairs {
@@ -394,6 +495,295 @@ func TestSessionChange_TheStatsTurnWithTheSwitch(t *testing.T) {
 			if wrong.Load() != 0 {
 				t.Errorf("%d readings were the other session's", wrong.Load())
 			}
+		})
+	}
+}
+
+func TestSessionChange_XrayNeedsAPlatformTunnelOutsideWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows xray supports the core-owned adapter")
+	}
+	x := &CoreController{}
+	x.standIn("mihomo", 0).connectedAtUnixMs.Store(1)
+	life := recordLifecycle(t)
+	request := EngineStartRequest{Opts: map[string]string{sessionSwapOption: "1", sessionSwapIDOption: "linux"}}
+	if got := x.engineStart("xray", request); got != glitchCoreResultReplace {
+		t.Fatalf("changing to xray on the core-owned adapter returned %d", got)
+	}
+	if x.activeEngineID() != "mihomo" || len(life.snapshot()) != 0 || x.change != nil {
+		t.Fatal("the refusal changed the running session")
+	}
+}
+
+func TestSessionReplay_WaitsForTheLifecycleToSettle(t *testing.T) {
+	x := new(CoreController)
+	s := x.standIn("xray", 0)
+	type event struct {
+		code   int32
+		engine string
+	}
+	events := make(chan event, 10)
+	setStatusSink(func(code int32, raw string) {
+		switch code {
+		case EngineConnected, EngineError, EngineDisconnecting, EngineDisconnected:
+			events <- event{code: code}
+		case SessionSnapshotEvent:
+			var snapshot sessionSnapshot
+			if err := json.Unmarshal([]byte(raw), &snapshot); err != nil || snapshot.Instance == "" {
+				t.Errorf("malformed snapshot: %s, %v", raw, err)
+			}
+			events <- event{code: code, engine: snapshot.Engine}
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	t.Cleanup(x.closeCurrent)
+	want := func(code int32, engine string) {
+		t.Helper()
+		select {
+		case got := <-events:
+			if got != (event{code: code, engine: engine}) {
+				t.Fatalf("event = %+v, want %d engine %q", got, code, engine)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing event %d engine %q", code, engine)
+		}
+	}
+	x.replaySession()
+	x.finishStart(s, nil)
+	want(EngineConnected, "")
+	want(SessionSnapshotEvent, "xray")
+	x.coreMutex.Lock()
+	x.stopSession("xray")
+	x.replaySession()
+	x.coreMutex.Unlock()
+	want(EngineDisconnecting, "")
+	want(EngineDisconnected, "")
+	want(SessionSnapshotEvent, "")
+
+	start := engineStart{engine: "xray", mark: x.sessionGen.Load()}
+	x.starts.begin(start)
+	defer x.starts.end(start)
+	x.replaySession()
+	x.coreMutex.Lock()
+	x.reportFailedStart(&engineSession{engine: "xray", mark: start.mark}, errors.New("test failed start"))
+	x.coreMutex.Unlock()
+	want(EngineError, "")
+	want(SessionSnapshotEvent, "")
+	if len(events) != 0 {
+		t.Fatal("replay emitted an extra lifecycle or snapshot event")
+	}
+}
+
+func TestSessionChange_RequiresConnected(t *testing.T) {
+	x := &CoreController{}
+	s := x.standIn("xray", 0)
+	life := recordLifecycle(t)
+	if got := x.refuseChange("xray", "early", "invalid"); got != glitchCoreResultReplace {
+		t.Fatalf("change before Connected returned %d", got)
+	}
+	x.replaySession()
+	x.replyAlreadyRunning(s)
+	s.connectedAtUnixMs.Store(1)
+	for _, id := range []string{"", "two words", strings.Repeat("a", 65)} {
+		if got := x.refuseChange("xray", id, "invalid"); got != glitchCoreResultReplace {
+			t.Fatalf("change with id %q returned %d", id, got)
+		}
+	}
+	x.coreMutex.Lock()
+	x.stopSession("xray")
+	x.replaySession()
+	x.replyAlreadyRunning(s)
+	x.coreMutex.Unlock()
+	life.waitFor(t, EngineDisconnected, 1)
+	if got := life.snapshot(); !slices.Equal(got, []int32{EngineDisconnecting, EngineDisconnected}) {
+		t.Fatalf("lifecycle during start and stop: %v", got)
+	}
+}
+
+func TestSessionChange_Identity(t *testing.T) {
+	r := newChangeRig(t, "xray")
+	events := make(chan sessionSwapEvent, 8)
+	snapshots := make(chan sessionSnapshot, 3)
+	setStatusSink(func(code int32, raw string) {
+		switch code {
+		case SessionSwapEvent:
+			var event sessionSwapEvent
+			if err := json.Unmarshal([]byte(raw), &event); err != nil {
+				t.Error(err)
+			}
+			events <- event
+		case SessionSnapshotEvent:
+			var snapshot sessionSnapshot
+			if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+				t.Error(err)
+			}
+			snapshots <- snapshot
+		}
+		r.events.take(code, raw)
+	})
+	first, second := r.request("A"), r.request("B")
+	atStep(t, "prepared", func() {
+		if got := r.x.engineStart("xray", second); got != glitchCoreResultSuccess {
+			t.Errorf("second change returned %d", got)
+		}
+		r.x.replaySession()
+	})
+	if got := r.x.engineStart("xray", first); got != glitchCoreResultSuccess {
+		t.Fatalf("first change returned %d", got)
+	}
+	r.events.waitFor(t, swapSwitched, 1)
+	r.x.replaySession()
+	waitFor(t, "two replay snapshots", func() bool { return len(snapshots) >= 2 })
+	if len(events) != 5 {
+		t.Fatalf("got %d swap events, want 5", len(events))
+	}
+	a, superseded, b, replay, switched := <-events, <-events, <-events, <-events, <-events
+	if a.ID != first.Opts[sessionSwapIDOption] || superseded.ID != a.ID || superseded.Reason != swapSuperseded ||
+		b.ID != second.Opts[sessionSwapIDOption] || b != replay || switched.ID != b.ID || switched.Phase != swapSwitched ||
+		!(a.Revision < superseded.Revision && superseded.Revision < b.Revision && b.Revision < switched.Revision) {
+		t.Fatalf("changes: %+v %+v %+v %+v %+v", a, superseded, b, replay, switched)
+	}
+	during, after := <-snapshots, <-snapshots
+	if during.Engine != "xray" || during.Open == nil || *during.Open != b || during.Last == nil || *during.Last != superseded ||
+		during.Instance == "" || during.Instance != b.Instance || during.Revision != b.Revision ||
+		after.Engine != "xray" || after.Open != nil || after.Last == nil || *after.Last != switched ||
+		after.Instance != during.Instance || after.Revision != switched.Revision {
+		t.Fatalf("replay: %+v then %+v", during, after)
+	}
+}
+
+func TestSessionChange_RestoreFailure(t *testing.T) {
+	r := newChangeRig(t, "xray")
+	r.events.forget()
+	atStep(t, "stopped", func() {
+		r.x.current.Load().links = []string{"nonsense://old"}
+	})
+	request := r.request("B")
+	request.Config = "nonsense://new"
+	if got := r.x.engineStart("xray", request); got != glitchCoreResultSuccess {
+		t.Fatalf("change returned %d", got)
+	}
+	r.events.waitFor(t, "502", 1)
+	r.requireNothingLeft(t)
+	if r.x.activeEngineID() != "" || r.x.statsTicker != nil {
+		t.Fatal("the ended engine or its stats still run")
+	}
+	snapshots := make(chan sessionSnapshot, 1)
+	setStatusSink(func(code int32, raw string) {
+		if code == SessionSnapshotEvent {
+			var snapshot sessionSnapshot
+			if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+				t.Error(err)
+			}
+			snapshots <- snapshot
+		}
+		r.events.take(code, raw)
+	})
+	if r.x.replaySession() {
+		t.Fatal("the failed restoration was replayed as a running session")
+	}
+	waitFor(t, "empty replay", func() bool { return len(snapshots) != 0 })
+	snapshot := <-snapshots
+	if snapshot.Engine != "" || snapshot.Open != nil || snapshot.Last == nil ||
+		snapshot.Last.ID != request.Opts[sessionSwapIDOption] || snapshot.Last.Reason != swapFailedRestore {
+		t.Fatalf("replay after a failed restoration: %+v", snapshot)
+	}
+	r.requireEvents(t, "switching xray>xray", "failed xray>xray restore", "502")
+}
+
+type heldReaderTun struct {
+	tun.Tun
+	closing chan struct{}
+	release chan struct{}
+}
+
+func (t heldReaderTun) Close() error {
+	close(t.closing)
+	<-t.release
+	return t.Tun.Close()
+}
+
+func TestSessionChange_RestoreFailureWithHeldReader(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stop=%t", stop), func(t *testing.T) {
+			r := newChangeRig(t, "xray")
+			r.events.forget()
+			snapshots := make(chan sessionSnapshot, 1)
+			setStatusSink(func(code int32, raw string) {
+				if code == SessionSnapshotEvent {
+					var snapshot sessionSnapshot
+					if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+						t.Error(err)
+					}
+					snapshots <- snapshot
+				}
+				r.events.take(code, raw)
+			})
+			previous := tunnelCloseWait
+			tunnelCloseWait = 20 * time.Millisecond
+			t.Cleanup(func() { tunnelCloseWait = previous })
+
+			closing, release := make(chan struct{}), make(chan struct{})
+			releaseReader := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseReader)
+			atStep(t, "stopped", func() {
+				r.x.current.Load().links = []string{"nonsense://old"}
+				r.x.tunnel.device = heldReaderTun{Tun: r.x.tunnel.device, closing: closing, release: release}
+			})
+			request := r.request("B")
+			request.Config = "nonsense://new"
+			if got := r.x.engineStart("xray", request); got != glitchCoreResultSuccess {
+				t.Fatalf("change returned %d", got)
+			}
+			select {
+			case <-closing:
+			case <-time.After(5 * time.Second):
+				t.Fatal("rollback did not try closing the TUN")
+			}
+			r.x.replaySession()
+			r.requireEvents(t, "switching xray>xray")
+			if len(snapshots) != 0 {
+				t.Fatal("replay claimed a settled state while the reader was held")
+			}
+
+			if stop {
+				answered := make(chan int32, 1)
+				go func() { answered <- r.x.engineStop("xray") }()
+				select {
+				case got := <-answered:
+					if got != glitchCoreResultSuccess {
+						t.Fatalf("stop returned %d", got)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("Stop was blocked by rollback")
+				}
+				r.events.waitFor(t, "504", 1)
+				r.requireEvents(t, "switching xray>xray", "503", "504")
+			} else {
+				time.Sleep(5 * tunnelCloseWait)
+				r.requireEvents(t, "switching xray>xray")
+			}
+
+			releaseReader()
+			select {
+			case <-r.x.tunClosed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the tunnel did not close")
+			}
+			if !stop {
+				r.events.waitFor(t, "502", 1)
+				r.requireEvents(t, "switching xray>xray", "failed xray>xray restore", "502")
+			}
+			select {
+			case snapshot := <-snapshots:
+				if snapshot.Engine != "" || snapshot.Open != nil || stop && snapshot.Last != nil ||
+					!stop && (snapshot.Last == nil || snapshot.Last.Reason != swapFailedRestore) {
+					t.Fatalf("replay after teardown: %+v", snapshot)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing settled replay after teardown")
+			}
+			r.requireNothingLeft(t)
 		})
 	}
 }

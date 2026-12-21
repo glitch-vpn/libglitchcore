@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ type EngineStartRequest struct {
 	LogLevel  int               `json:"logLevel"`
 	Opts      map[string]string `json:"opts,omitempty"`
 	DNSConfig *dnsconfig.Config `json:"dnsConfig,omitempty"`
+
+	// The Windows service receives these settings alongside the JSON request.
+	tunMTU, tunUDPTimeoutSec int
 }
 
 func ownTrafficFromRequest(req EngineStartRequest) (*owntraffic.Policy, error) {
@@ -80,7 +84,8 @@ type engineOpts struct {
 	logLevel         int
 	strategy         string // balancer strategy ("" = engine default)
 	proxyPort        int    // >0 = loopback proxy mode, no TUN
-	tunMTU           int    // what SetTun2SocksConfig said when the session was asked for
+	tunMTU           int
+	tunUDPTimeoutSec int
 	// fake-IP->domain mapping is never disabled (fake-ip can't route without it).
 	sniffing bool
 	probeURL string
@@ -130,7 +135,13 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		}
 	}
 	managedServerDNS := managedCapable && policy != nil
-	tunMTU, _ := currentTun2SocksConfig()
+	tunMTU, tunUDPTimeoutSec := currentTun2SocksConfig()
+	if validTunMTU(req.tunMTU) {
+		tunMTU = req.tunMTU
+	}
+	if validTunUDPTimeout(req.tunUDPTimeoutSec) {
+		tunUDPTimeoutSec = req.tunUDPTimeoutSec
+	}
 	return engineOpts{
 		managedServerDNS: managedServerDNS,
 		routing:          prof,
@@ -140,6 +151,7 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		strategy:         o["balancerStrategy"],
 		proxyPort:        proxyPortFromOpts(o),
 		tunMTU:           tunMTU,
+		tunUDPTimeoutSec: tunUDPTimeoutSec,
 		sniffing:         sniffing,
 		probeURL:         probeURLOpt(o["probeUrl"]),
 		liveness:         livenessTimingsFromOpts(o),
@@ -362,6 +374,14 @@ func (x *CoreController) requestSessionChange(id string, req EngineStartRequest)
 	if proxyPortFromOpts(req.Opts) > 0 {
 		return glitchCoreResultReplace
 	}
+	if ownTrafficEnabled() {
+		policy, err := ownTrafficFromRequest(req)
+		// The DLL owns a separate broker whose policy is installed by a fresh
+		// start. A service swap cannot change both brokers together.
+		if err == nil && (policy != nil || appTraffic.hasSession()) {
+			return glitchCoreResultReplace
+		}
+	}
 	result, err := serviceSessionChange(id, req)
 	if err != nil {
 		logfmt.Errorf("[Engine] service change to %q failed: %v", id, err)
@@ -369,11 +389,6 @@ func (x *CoreController) requestSessionChange(id string, req EngineStartRequest)
 			return glitchCoreResultServiceUnavailable
 		}
 		return glitchCoreResultError
-	}
-	if policy, err := ownTrafficFromRequest(req); err == nil && result == glitchCoreResultSuccess {
-		if err := installOwnTrafficPolicy(policy); err != nil {
-			logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))
-		}
 	}
 	return result
 }
@@ -422,6 +437,20 @@ func (x *CoreController) activeEngineID() string {
 	if s := x.current.Load(); s != nil {
 		return s.engine
 	}
+	if id := x.localRunningEngineID(); id != "" {
+		return id
+	}
+	if !useServiceIPC {
+		return ""
+	}
+	id, supported, err := serviceActiveEngineID()
+	if err != nil {
+		logfmt.Warnf("[Engine] service status failed: %v", err)
+		return ""
+	}
+	if supported {
+		return id
+	}
 	for id := range engineRegistry {
 		if x.engineIsRunning(id) == glitchCoreResultSuccess {
 			return id
@@ -442,7 +471,10 @@ func coreCapabilities() string {
 		features = append(features, "ownTrafficV1")
 	}
 	if sessionSwapSupported {
-		features = append(features, "sessionSwap")
+		features = append(features, "sessionSwap", "sessionSwapId")
+		if runtime.GOOS == "android" {
+			features = append(features, "androidSessionGuard")
+		}
 	}
 	if hotspotSupported {
 		features = append(features, "hotspotSharing")

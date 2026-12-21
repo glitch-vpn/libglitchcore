@@ -3,6 +3,7 @@
 package core
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
@@ -39,6 +40,7 @@ func (x *CoreController) runChange(change *sessionChange, next *engineSession, e
 		current.over.Store(true)
 	}
 	x.turn.Unlock()
+	x.closePendingChange()
 
 	if stopping {
 		sessionChangeStep("stopping")
@@ -61,10 +63,8 @@ func (x *CoreController) runChange(change *sessionChange, next *engineSession, e
 		if err == nil {
 			next.run = run
 			sessionChangeStep("prepared")
-			if x.finishChange(change, current, next, "") {
+			if x.completeChange(change, current, next, "") {
 				sessionChangeStep("switched")
-			} else {
-				closeForChange(run)
 			}
 			return
 		}
@@ -74,36 +74,125 @@ func (x *CoreController) runChange(change *sessionChange, next *engineSession, e
 	if !x.changeStands(change) {
 		return
 	}
-	restored := &engineSession{x: x, engine: current.engine, links: current.links, opts: current.opts, tookOver: true}
+	restored := &engineSession{x: x, engine: current.engine, links: current.links, opts: current.opts, tookOver: true, platformTun: current.platformTun}
 	run, err := engineRegistry[current.engine].(changingEngine).startOnTunnel(x, restored)
 	if err != nil {
-		x.turn.Lock()
-		defer x.turn.Unlock()
-		if x.change == change {
-			logfmt.Errorf("Could not restart %s: %s", current.engine, logfmt.Scrub(err.Error()))
-			x.failChange(change, failure)
-			finishReplaceStart(current.mark, "the change of session failed")
-		}
+		x.retireFailedChange(change, current, swapFailedRestore, startFailureText(engineDisplayName(current.engine), err))
 		return
 	}
 	restored.run = run
-	if !x.finishChange(change, current, restored, failure) {
-		closeForChange(run)
+	x.completeChange(change, current, restored, failure)
+}
+
+func (x *CoreController) completeChange(change *sessionChange, current, next *engineSession, failure string) bool {
+	if !x.confirmChange(change, next) {
+		x.retireFailedChange(change, current, swapFailedInterface, "The Android VPN interface could not be verified")
+		return false
 	}
+	if !x.finishChange(change, current, next, failure) {
+		closeForChange(next.run)
+		return false
+	}
+	return true
+}
+
+var (
+	sessionGuardWait = 3 * time.Second
+	// An overtaken check can still be inside Android when the new one starts.
+	sessionGuardChecks = make(chan struct{}, 2)
+)
+
+// Only the pending engine is shared while Android checks the standing interface.
+// A stop or newer change can close that engine and proceed while JNI is blocked.
+func (x *CoreController) confirmChange(change *sessionChange, next *engineSession) bool {
+	confirm := confirmSessionGuard
+	if confirm == nil {
+		if runtime.GOOS != "android" {
+			return true
+		}
+		closeForChange(next.run)
+		return false
+	}
+	if !x.changeStands(change) {
+		closeForChange(next.run)
+		return false
+	}
+	select {
+	case sessionGuardChecks <- struct{}{}:
+	default:
+		closeForChange(next.run)
+		return false
+	}
+	x.pendingChange = next
+	x.coreMutex.Unlock()
+	deadline := time.Now().Add(sessionGuardWait)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	result := make(chan bool, 1)
+	go func() {
+		allowed := confirm(change.id)
+		<-sessionGuardChecks
+		result <- allowed
+	}()
+	allowed := false
+	select {
+	case allowed = <-result:
+	case <-timer.C:
+	case <-change.done:
+	}
+	x.coreMutex.Lock()
+	if x.pendingChange != next {
+		return false
+	}
+	if !allowed || !time.Now().Before(deadline) {
+		x.closePendingChange()
+		return false
+	}
+	x.pendingChange = nil
+	return true
+}
+
+// The caller holds coreMutex. A rollback can report failure only once the
+// reader exits. Stop can still end the session and report an open TUN.
+func (x *CoreController) retireFailedChange(change *sessionChange, current *engineSession, reason, message string) {
+	x.turn.Lock()
+	if x.change != change {
+		x.turn.Unlock()
+		return
+	}
+	change.closing = make(chan struct{})
+	done := x.beginTunnelClose()
+	x.turn.Unlock()
+
+	if done != nil {
+		select {
+		case <-done:
+		case <-change.closing:
+			return
+		}
+	}
+
+	x.turn.Lock()
+	defer x.turn.Unlock()
+	if x.change != change {
+		return
+	}
+	logfmt.Errorf("Could not continue the session: %s", message)
+	x.change = nil
+	x.stopStats()
+	x.endCurrentSession()
+	x.closeCurrentLocked()
+	x.endProxySession()
+	finishReplaceStart(current.mark, "the change of session failed")
+	x.emitSessionSwap(change.event(swapFailed, reason, message))
+	x.emitStatus(EngineError, message)
+	x.emitPendingSessionSnapshot("")
 }
 
 func (x *CoreController) changeStands(change *sessionChange) bool {
 	x.turn.Lock()
 	defer x.turn.Unlock()
 	return x.change == change
-}
-
-func closeForChange(run engineRun) {
-	if waiting, ok := run.(interface{ closeAndWait() }); ok {
-		waiting.closeAndWait()
-		return
-	}
-	run.close()
 }
 
 func (x *CoreController) finishChange(change *sessionChange, current, next *engineSession, failure string) bool {
@@ -132,10 +221,14 @@ func (x *CoreController) finishChange(change *sessionChange, current, next *engi
 		next.restoreIPResolveState(current)
 	}
 	x.current.Store(next)
+	if failure == "" {
+		changeOwnTraffic(change.ownTraffic)
+	} else {
+		InvalidateOwnTraffic()
+	}
 	x.tunnel.flows.use(run.feed())
 	if failure == "" {
 		x.change = nil
-		changeOwnTraffic(change.ownTraffic)
 		next.reemitServer()
 		x.emitSessionSwap(change.event(swapSwitched, "", ""))
 	} else {

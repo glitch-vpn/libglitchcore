@@ -242,9 +242,10 @@ func (h *xrayTunHandler) writeReplies(key xrayUDPKey, flow *xrayUDPFlow, back SN
 			if sender := xraySender(datagram.UDP); sender.IsValid() && sender != netip.AddrPortFrom(key.dst.Addr().Unmap(), key.dst.Port()) {
 				continue
 			}
-			reply := sbuf.NewSize(int(datagram.Len()))
-			_, _ = reply.Write(datagram.Bytes())
-			_ = back.WritePacket(reply, from)
+			if !flow.writeReply(back, from, datagram) {
+				buf.ReleaseMulti(mb)
+				return
+			}
 		}
 		buf.ReleaseMulti(mb)
 		if err != nil {
@@ -254,12 +255,26 @@ func (h *xrayTunHandler) writeReplies(key xrayUDPKey, flow *xrayUDPFlow, back SN
 	}
 }
 
+// ReadMultiBuffer may finish after close. Only delivery to the TUN shares
+// the lock with close, so a blocked upstream reader does not hold the swap.
+func (f *xrayUDPFlow) writeReply(back SN.PacketWriter, from SM.Socksaddr, datagram *buf.Buffer) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed || f.handler.session.over.Load() {
+		return false
+	}
+	reply := sbuf.NewSize(int(datagram.Len()))
+	_, _ = reply.Write(datagram.Bytes())
+	_ = back.WritePacket(reply, from)
+	return true
+}
+
 func (h *xrayTunHandler) dropUDPFlow(flow *xrayUDPFlow) {
 	h.udpMu.Lock()
 	if h.udpFlows[flow.key] == flow {
 		delete(h.udpFlows, flow.key)
 	}
 	h.udpMu.Unlock()
-	h.flows.forget(flow)
 	flow.close()
+	h.flows.forget(flow)
 }

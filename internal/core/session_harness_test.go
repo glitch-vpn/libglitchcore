@@ -52,6 +52,29 @@ func TestTunPacketSize_TakesUpTo16000(t *testing.T) {
 	}
 }
 
+func TestTunSettingsStayWithTheRequest(t *testing.T) {
+	t.Setenv("GLITCH_TUN2SOCKS_MTU", "1500")
+	t.Setenv("GLITCH_TUN2SOCKS_UDP_TIMEOUT_SEC", "30")
+	first, err := optsFromRequest(EngineStartRequest{tunMTU: 1400, tunUDPTimeoutSec: 45}, "xray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := optsFromRequest(EngineStartRequest{tunMTU: 9000, tunUDPTimeoutSec: 60}, "xray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := optsFromRequest(EngineStartRequest{}, "xray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.tunMTU != 1400 || first.tunUDPTimeoutSec != 45 ||
+		second.tunMTU != 9000 || second.tunUDPTimeoutSec != 60 ||
+		local.tunMTU != 1500 || local.tunUDPTimeoutSec != 30 {
+		t.Fatalf("first: %d/%d, second: %d/%d, local: %d/%d", first.tunMTU, first.tunUDPTimeoutSec,
+			second.tunMTU, second.tunUDPTimeoutSec, local.tunMTU, local.tunUDPTimeoutSec)
+	}
+}
+
 // startOnly is a start with no request around it, as its goroutine runs it.
 func startOnly(x *CoreController, engine string, links []string, tun *tunCopy, opts engineOpts, mark int64) error {
 	opts.tunMTU, _ = currentTun2SocksConfig()
