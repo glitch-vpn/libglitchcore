@@ -233,14 +233,16 @@ func TestSessionChange_TellsItsStepsInOrder(t *testing.T) {
 func TestSessionChange_ThatCannotStartLeavesTheSession(t *testing.T) {
 	for _, pair := range changePairs {
 		for name, spoil := range map[string]func(*EngineStartRequest){
-			"options":  func(req *EngineStartRequest) { req.Opts["routingTiers"] = "null" },
-			"server":   func(req *EngineStartRequest) { req.Config = "nonsense://x" },
-			"geo list": func(req *EngineStartRequest) { req.Opts["routingTiers"] = `[{"direct":["geosite:no-such-list"]}]` },
-			"geo folder": func(req *EngineStartRequest) {
-				req.Opts["geoAssetsDir"] = req.Opts["geoAssetsDir"] + "-missing"
-				req.Opts["routingTiers"] = `[{"direct":["geoip:ru"]}]`
+			"options": func(request *EngineStartRequest) { request.Opts["routingTiers"] = "null" },
+			"server":  func(request *EngineStartRequest) { request.Config = "nonsense://x" },
+			"geo list": func(request *EngineStartRequest) {
+				request.Opts["routingTiers"] = `[{"direct":["geosite:no-such-list"]}]`
 			},
-			"empty config": func(req *EngineStartRequest) { req.Config = "" },
+			"geo folder": func(request *EngineStartRequest) {
+				request.Opts["geoAssetsDir"] = request.Opts["geoAssetsDir"] + "-missing"
+				request.Opts["routingTiers"] = `[{"direct":["geoip:ru"]}]`
+			},
+			"empty config": func(request *EngineStartRequest) { request.Config = "" },
 		} {
 			t.Run(pair[0]+" to "+pair[1]+"/"+name, func(t *testing.T) {
 				r := newChangeRig(t, pair[0], pair[1])
@@ -415,10 +417,10 @@ func TestSessionChange_ThatNeedsAnotherTunnelAsksForAReplace(t *testing.T) {
 	r.events.forget()
 	session := r.x.current.Load()
 	for name, change := range map[string]func(*EngineStartRequest){
-		"IPv6 off":             func(req *EngineStartRequest) { req.Opts["disableIPv6"] = "1" },
-		"local networks":       func(req *EngineStartRequest) { req.Opts["localNetworksDirect"] = "1" },
-		"a proxy":              func(req *EngineStartRequest) { req.Opts["proxyPort"] = "1080" },
-		"a new interface's fd": func(req *EngineStartRequest) { req.TunFD = 99 },
+		"IPv6 off":             func(request *EngineStartRequest) { request.Opts["disableIPv6"] = "1" },
+		"local networks":       func(request *EngineStartRequest) { request.Opts["localNetworksDirect"] = "1" },
+		"a proxy":              func(request *EngineStartRequest) { request.Opts["proxyPort"] = "1080" },
+		"a new interface's fd": func(request *EngineStartRequest) { request.TunFD = 99 },
 	} {
 		request := r.request("B")
 		change(&request)

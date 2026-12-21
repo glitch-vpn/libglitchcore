@@ -210,14 +210,14 @@ func (x *CoreController) replyAlreadyRunning(s *engineSession) int32 {
 
 // startSession is every engine's start handler. links reads the request's
 // config, and launch is the engine's own start (runStart).
-func (x *CoreController) startSession(engine string, req EngineStartRequest, links func(config string) ([]string, error), launch func(s *engineSession, tun *tunCopy) error) int32 {
+func (x *CoreController) startSession(engine string, request EngineStartRequest, links func(config string) ([]string, error), launch func(s *engineSession, tun *tunCopy) error) int32 {
 	label := engineDisplayName(engine)
 	current := x.current.Load()
 	if current != nil && current.engine != engine {
 		x.emitStatus(EngineConflictOtherCore, fmt.Sprintf("[%s] Start rejected: another engine is running", label))
 		return glitchCoreResultError
 	}
-	o, err := optsFromRequest(req, engine)
+	o, err := optsFromRequest(request, engine)
 	if err != nil {
 		x.emitEngineError(label, "invalid opts", err)
 		return glitchCoreResultError
@@ -231,12 +231,12 @@ func (x *CoreController) startSession(engine string, req EngineStartRequest, lin
 		}
 		return x.replyAlreadyRunning(current)
 	}
-	s := &engineSession{x: x, engine: engine, opts: o, platformTun: req.TunFD > 0}
-	if s.links, err = links(req.Config); err != nil {
+	s := &engineSession{x: x, engine: engine, opts: o, platformTun: request.TunFD > 0}
+	if s.links, err = links(request.Config); err != nil {
 		x.emitEngineError(label, "invalid config", err)
 		return glitchCoreResultError
 	}
-	mark, tun, done, err := x.beginStart(engineStart{engine: engine, geoAssetsDir: o.geoAssetsDir}, req.TunFD)
+	mark, tun, done, err := x.beginStart(engineStart{engine: engine, geoAssetsDir: o.geoAssetsDir}, request.TunFD)
 	if err != nil {
 		x.emitStatus(EngineError, startFailureText(label, err))
 		return glitchCoreResultError

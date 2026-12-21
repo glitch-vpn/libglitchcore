@@ -18,11 +18,11 @@ import (
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 )
 
-// openFlows dials one flow through each outbound of cfg for the run's user.
-func openFlows(t *testing.T, cfg *mihomoCfg.Config) map[string]C.Conn {
+// openFlows dials one flow through each outbound of config for the run's user.
+func openFlows(t *testing.T, config *mihomoCfg.Config) map[string]C.Conn {
 	t.Helper()
 	flows := map[string]C.Conn{}
-	for name, proxy := range cfg.Proxies {
+	for name, proxy := range config.Proxies {
 		flow, err := proxy.DialContext(t.Context(), &C.Metadata{NetWork: C.TCP, Type: C.TUN, SrcIP: netip.MustParseAddr("198.18.0.1"), DstIP: netip.MustParseAddr("203.0.113.7"), DstPort: 443})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -81,8 +81,8 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	mihomoTestHome(t)
 	t.Cleanup(mihomoTeardown)
 	run := runningMihomo(t, mihomoTeardownConfig)
-	cfg := run.config
-	flows := openFlows(t, cfg)
+	config := run.config
+	flows := openFlows(t, config)
 
 	run.resetConnections()
 
@@ -93,7 +93,7 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 		}
 		_ = flow.Close()
 	}
-	if _, err := cfg.Proxies["rt-a"].DialContext(t.Context(), &C.Metadata{Type: C.TUN, SrcIP: netip.MustParseAddr("198.18.0.1")}); !errors.Is(err, errSessionEnded) {
+	if _, err := config.Proxies["rt-a"].DialContext(t.Context(), &C.Metadata{Type: C.TUN, SrcIP: netip.MustParseAddr("198.18.0.1")}); !errors.Is(err, errSessionEnded) {
 		t.Errorf("a dial the reset overtook = %v, want it refused", err)
 	}
 }
@@ -119,8 +119,8 @@ func TestMihomoResetParseErrorDoesNotSuspend(t *testing.T) {
 	mihomoTunnel.OnRunning()
 	t.Cleanup(func() { mihomoTunnel.OnRunning() })
 	run := runningMihomo(t, "rules: [NO-SUCH-RULE]")
-	cfg := run.config
-	flows := openFlows(t, cfg)
+	config := run.config
+	flows := openFlows(t, config)
 
 	run.resetConnections()
 

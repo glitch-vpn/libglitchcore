@@ -219,10 +219,10 @@ func serviceEngineStart(id string, req EngineStartRequest) error {
 	return err
 }
 
-func callEngineStart(id string, req EngineStartRequest, expectedProcess uint32) (serviceResponse, error) {
+func callEngineStart(id string, request EngineStartRequest, expectedProcess uint32) (serviceResponse, error) {
 	version := serviceProcessVersion.Load()
 	mtu, udpTimeoutSec := currentTun2SocksConfig()
-	reqJSON, err := json.Marshal(req)
+	reqJSON, err := json.Marshal(request)
 	if err != nil {
 		return serviceResponse{}, fmt.Errorf("marshal engine request: %w", err)
 	}
@@ -233,7 +233,7 @@ func callEngineStart(id string, req EngineStartRequest, expectedProcess uint32) 
 		"udpTimeoutSec": udpTimeoutSec,
 	})
 	if err == nil {
-		observeServiceProcess(resp.processID, version, !sessionSwapAsked(req))
+		observeServiceProcess(resp.processID, version, !sessionSwapAsked(request))
 	}
 	return resp, err
 }
@@ -241,7 +241,7 @@ func callEngineStart(id string, req EngineStartRequest, expectedProcess uint32) 
 // serviceSessionChange is a start with sessionSwapOption, and its result. A
 // service that does not know the option would answer it as a start over a
 // running session, "already running", so it is asked first.
-func serviceSessionChange(id string, req EngineStartRequest) (int32, error) {
+func serviceSessionChange(id string, request EngineStartRequest) (int32, error) {
 	pong, err := callServiceWithin(serviceAnswerLimit, "ping", nil)
 	if err != nil {
 		return 0, err
@@ -252,7 +252,7 @@ func serviceSessionChange(id string, req EngineStartRequest) (int32, error) {
 	if err := json.Unmarshal(pong.Data, &service); err != nil || !service.SessionSwapID {
 		return glitchCoreResultReplace, nil
 	}
-	resp, err := callEngineStart(id, req, pong.processID)
+	resp, err := callEngineStart(id, request, pong.processID)
 	if err != nil {
 		return 0, err
 	}

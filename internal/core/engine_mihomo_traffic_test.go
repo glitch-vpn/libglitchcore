@@ -15,9 +15,9 @@ import (
 func TestMihomoTraffic_CountsWhatTheServersCarried(t *testing.T) {
 	run := newMihomoRun(&engineSession{})
 	run.exit = []string{"proxy-0"}
-	cfg := everyLeaf()
-	run.followOutbounds(cfg)
-	for name, flow := range openFlows(t, cfg) {
+	config := everyLeaf()
+	run.followOutbounds(config)
+	for name, flow := range openFlows(t, config) {
 		n := map[string]int{"proxy-0": 100, "rt-a": 10, "rg-b-0": 1}[name]
 		if n == 0 {
 			n = 5000
@@ -28,7 +28,7 @@ func TestMihomoTraffic_CountsWhatTheServersCarried(t *testing.T) {
 		_ = flow.Close()
 	}
 	for _, own := range []*C.Metadata{{Type: C.INNER, SrcIP: netip.MustParseAddr("198.18.0.1")}, {Type: C.HTTP}} {
-		probe, err := cfg.Proxies["proxy-0"].DialContext(t.Context(), own)
+		probe, err := config.Proxies["proxy-0"].DialContext(t.Context(), own)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,9 +52,9 @@ func TestMihomoFlows_OfTwoSessionsDoNotMix(t *testing.T) {
 	open := func() (*mihomoRun, map[string]C.Conn) {
 		run := newMihomoRun(&engineSession{})
 		run.exit = []string{"proxy-0"}
-		cfg := everyLeaf()
-		run.followOutbounds(cfg)
-		return run, openFlows(t, cfg)
+		config := everyLeaf()
+		run.followOutbounds(config)
+		return run, openFlows(t, config)
 	}
 	older, olderFlows := open()
 	newer, newerFlows := open()

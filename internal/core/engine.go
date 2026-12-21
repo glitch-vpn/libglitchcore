@@ -367,22 +367,22 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 // requestSessionChange asks the process that has the session. The paths the app
 // borrows live until the change is made, so nothing of them is touched here: a
 // client hears of it as the service's own go.
-func (x *CoreController) requestSessionChange(id string, req EngineStartRequest) int32 {
+func (x *CoreController) requestSessionChange(id string, request EngineStartRequest) int32 {
 	if !useServiceIPC || x.anyLocalEngineRunning() {
-		return x.changeSession(id, req)
+		return x.changeSession(id, request)
 	}
-	if proxyPortFromOpts(req.Opts) > 0 {
+	if proxyPortFromOpts(request.Opts) > 0 {
 		return glitchCoreResultReplace
 	}
 	if ownTrafficEnabled() {
-		policy, err := ownTrafficFromRequest(req)
+		policy, err := ownTrafficFromRequest(request)
 		// The DLL owns a separate broker whose policy is installed by a fresh
 		// start. A service swap cannot change both brokers together.
 		if err == nil && (policy != nil || appTraffic.hasSession()) {
 			return glitchCoreResultReplace
 		}
 	}
-	result, err := serviceSessionChange(id, req)
+	result, err := serviceSessionChange(id, request)
 	if err != nil {
 		logfmt.Errorf("[Engine] service change to %q failed: %v", id, err)
 		if errors.Is(err, errServiceUnavailable) {

@@ -110,11 +110,11 @@ func TestMihomoDNSBindsOnlyTheAppliedConfig(t *testing.T) {
 	old, first := dnsTestConfig()
 	next, second := dnsTestConfig()
 	run.config = old
-	for _, cfg := range []*config.Config{old, next} {
-		if err := run.bindDNS(cfg); err != nil {
+	for _, mihomoConfig := range []*config.Config{old, next} {
+		if err := run.bindDNS(mihomoConfig); err != nil {
 			t.Fatal(err)
 		}
-		d := cfg.DNS
+		d := mihomoConfig.DNS
 		if d.NameServer[0].ProxyAdapter == nil || d.NameServer[0].ProxyAdapter != d.NameServerPolicy[0].NameServers[0].ProxyAdapter {
 			t.Fatal("resolver and policy did not share their session exit")
 		}
@@ -122,8 +122,8 @@ func TestMihomoDNSBindsOnlyTheAppliedConfig(t *testing.T) {
 			t.Fatal("bootstrap resolver is not bound to a direct transport")
 		}
 	}
-	dial := func(cfg *config.Config) {
-		_, _ = cfg.DNS.NameServer[0].ProxyAdapter.ListenPacketContext(t.Context(), &C.Metadata{Type: C.INNER})
+	dial := func(mihomoConfig *config.Config) {
+		_, _ = mihomoConfig.DNS.NameServer[0].ProxyAdapter.ListenPacketContext(t.Context(), &C.Metadata{Type: C.INNER})
 	}
 	dial(old)
 	dial(next)
@@ -262,14 +262,14 @@ func (s *dnsTestSocket) Close() error {
 func TestMihomoDNSPauseClosesOpenResolverSocket(t *testing.T) {
 	run := newMihomoRun(&engineSession{})
 	defer run.endLife()
-	cfg, exit := dnsTestConfig()
-	run.config = cfg
+	mihomoConfig, exit := dnsTestConfig()
+	run.config = mihomoConfig
 	socket := &dnsTestSocket{}
 	exit.socket = socket
-	if err := run.bindDNS(cfg); err != nil {
+	if err := run.bindDNS(mihomoConfig); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := cfg.DNS.NameServer[0].ProxyAdapter.ListenPacketContext(t.Context(), &C.Metadata{Type: C.INNER})
+	conn, err := mihomoConfig.DNS.NameServer[0].ProxyAdapter.ListenPacketContext(t.Context(), &C.Metadata{Type: C.INNER})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,14 +306,14 @@ func TestMihomoDNSDirectTCPUsesTheConfiguredBootstrap(t *testing.T) {
 	run := newMihomoRun(&engineSession{})
 	defer run.endLife()
 	defer run.dns.pause()
-	cfg, _ := dnsTestConfig()
-	cfg.DNS.DefaultNameserver = []dns.NameServer{{Net: "udp", Addr: bootstrap.LocalAddr().String()}}
-	cfg.DNS.NameServer = []dns.NameServer{{Net: "tls", Addr: net.JoinHostPort("resolver.example", port)}}
-	run.config = cfg
-	if err := run.bindDNS(cfg); err != nil {
+	mihomoConfig, _ := dnsTestConfig()
+	mihomoConfig.DNS.DefaultNameserver = []dns.NameServer{{Net: "udp", Addr: bootstrap.LocalAddr().String()}}
+	mihomoConfig.DNS.NameServer = []dns.NameServer{{Net: "tls", Addr: net.JoinHostPort("resolver.example", port)}}
+	run.config = mihomoConfig
+	if err := run.bindDNS(mihomoConfig); err != nil {
 		t.Fatal(err)
 	}
-	target := cfg.DNS.NameServer[0]
+	target := mihomoConfig.DNS.NameServer[0]
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	conn, err := mihomoTunnel.NewDNSDialer(nil, target.ProxyAdapter, "").DialContext(ctx, "tcp", target.Addr)
@@ -339,12 +339,12 @@ func TestMihomoDNSDirectUDPOnlyAcceptsTheResolver(t *testing.T) {
 	run := newMihomoRun(&engineSession{})
 	defer run.endLife()
 	defer run.dns.pause()
-	cfg, _ := dnsTestConfig()
-	run.config = cfg
-	if err := run.bindDNS(cfg); err != nil {
+	mihomoConfig, _ := dnsTestConfig()
+	run.config = mihomoConfig
+	if err := run.bindDNS(mihomoConfig); err != nil {
 		t.Fatal(err)
 	}
-	exit := cfg.DNS.DefaultNameserver[0].ProxyAdapter
+	exit := mihomoConfig.DNS.DefaultNameserver[0].ProxyAdapter
 	conn, err := mihomoTunnel.NewDNSDialer(nil, exit, "").DialContext(t.Context(), "udp", server.LocalAddr().String())
 	if err != nil {
 		t.Fatal(err)

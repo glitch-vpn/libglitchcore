@@ -223,9 +223,9 @@ func (s *engineSession) triggerIPResolve(reason string) {
 	log.Printf("[ipresolve] external IP fetch scheduled (%s)", reason)
 	go func() {
 		defer s.ipFetchWG.Done()
-		for cfg, gen, more := s.nextIPFetch(true); more; cfg, gen, more = s.nextIPFetch(false) {
+		for config, gen, more := s.nextIPFetch(true); more; config, gen, more = s.nextIPFetch(false) {
 			s.echoRoundStarting(gen)
-			s.setExternalIPState(gen, fetchExternalIPs(cfg, s.knownIPv6State(), func(outcome echoV6Outcome) { s.echoFinishedV6(gen, outcome) }))
+			s.setExternalIPState(gen, fetchExternalIPs(config, s.knownIPv6State(), func(outcome echoV6Outcome) { s.echoFinishedV6(gen, outcome) }))
 		}
 	}()
 }
@@ -233,14 +233,14 @@ func (s *engineSession) triggerIPResolve(reason string) {
 // nextIPFetch is what the next round of the running fetch goes by: the round
 // the goroutine was started for, or one asked for meanwhile. more false ends
 // the goroutine.
-func (s *engineSession) nextIPFetch(first bool) (cfg ipResolveConfig, gen int64, more bool) {
+func (s *engineSession) nextIPFetch(first bool) (config ipResolveConfig, gen int64, more bool) {
 	s.ipFetchMu.Lock()
 	defer s.ipFetchMu.Unlock()
-	cfg, _ = s.ipResolve.Load().(ipResolveConfig)
-	more = cfg.enabled && (first || s.ipFetchAgain)
+	config, _ = s.ipResolve.Load().(ipResolveConfig)
+	more = config.enabled && (first || s.ipFetchAgain)
 	s.ipFetchAgain = false
 	s.ipFetchBusy = more
-	return cfg, s.ipGen.Load(), more
+	return config, s.ipGen.Load(), more
 }
 
 // answeredV6, when set, is the IPv6 outcome this session already has for its
