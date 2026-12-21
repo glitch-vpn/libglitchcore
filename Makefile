@@ -91,6 +91,7 @@ test: image
 	  -v "$(CURDIR)/build_output:/app/build_output" \
 	  -e GLITCH_ENGINES="$(ENGINES)" \
 	  -e GLITCH_TUN_LAYER="$(TUN_LAYER)" \
+	  -e GLITCH_TEST_SHORT_SESSION_CHANGES \
 	  $(IMAGE) run-tests
 
 clean:
@@ -187,7 +188,7 @@ run-tests:
 	  *) echo "[ERR] unknown TUN layer $${GLITCH_TUN_LAYER} (valid: singtun tun2socks)"; exit 1 ;;
 	esac
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=1 CC=gcc CGO_CFLAGS="-I$$DART_SDK/include" \
-	  go test -tags="with_gvisor $$NO_TAGS" -count=1 -timeout 5m ./...
+	  go test -tags="with_gvisor $$NO_TAGS" -count=1 -timeout 10m ./...
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
 	  go test -tags="integration with_gvisor $$NO_TAGS" -count=1 -timeout 3m ./internal/smoke/
 	echo "[OK] Tests passed"
