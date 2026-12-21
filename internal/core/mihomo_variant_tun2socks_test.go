@@ -19,3 +19,8 @@ func TestMihomoUsesTheBridgeWithTheTun2socksTag(t *testing.T) {
 		t.Fatal("a proxy-mode session takes the bridge")
 	}
 }
+
+func TestMihomoBridgeResetsDirectNameIPv6(t *testing.T) {
+	current := mihomoDirectNameIPv6Session(t, true)
+	checkMihomoDirectNameIPv6Reset(t, current, bridgeStackSession(t, current))
+}

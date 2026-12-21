@@ -69,7 +69,7 @@ type ipResolveConfig struct {
 	directInterface     string // fixed interface of a bridge, when set
 	hasRouting          bool
 	processRouting      bool
-	answerIsDirect      func(netip.Addr) (direct, known bool)
+	answerIsDirect      func(netip.AddrPort) (direct, known bool)
 }
 
 func (c ipResolveConfig) context() context.Context {

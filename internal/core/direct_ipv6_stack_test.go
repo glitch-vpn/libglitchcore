@@ -43,3 +43,10 @@ func TestTunStacks_ResetDirectIPv6WhenTheNetworkHasNone(t *testing.T) {
 		})
 	}
 }
+
+func TestMihomoTunnelResetsDirectNameIPv6(t *testing.T) {
+	current := mihomoDirectNameIPv6Session(t, false)
+	setSingTunAdmission(current.x.admitTCPFlow)
+	t.Cleanup(func() { setSingTunAdmission(nil) })
+	checkMihomoDirectNameIPv6Reset(t, current, tunnelSYNSession(t))
+}

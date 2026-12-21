@@ -297,6 +297,8 @@ type mihomoRun struct {
 	// tunFlows takes the flows of the core's tunnel, where that feeds mihomo.
 	tunFlows sessionFlows
 
+	ipv6Answers directIPv6Answers
+
 	// home is the geo folder the session's configs are read with, and parsed how
 	// many were; guarded by mihomoParseMu.
 	home   string
@@ -488,6 +490,7 @@ func (r *mihomoRun) begin(t *tunnel) {
 func (r *mihomoRun) apply(force bool) {
 	r.guardUDP()
 	applyMihomoConfig(r.config, r.inbound, r.bridge != nil, r.session.opts.routing, force)
+	r.observeIPv6Answers()
 	r.resolvers = []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
 }
 
@@ -532,6 +535,7 @@ func (r *mihomoRun) watches() sessionWatches {
 			routing:             o.routing,
 			directInterface:     r.inbound.Interface,
 			hasRouting:          true,
+			answerIsDirect:      r.directIPv6AnswerLookup(),
 		},
 		link: livenessParams{
 			engine:  "mihomo",
