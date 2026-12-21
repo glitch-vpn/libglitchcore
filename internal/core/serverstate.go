@@ -44,13 +44,25 @@ func (x *CoreController) replaySession() bool {
 	s := x.current.Load()
 	if s == nil {
 		x.replayOwnTraffic()
-		return x.anyLocalEngineRunning()
+		running := x.anyLocalEngineRunning()
+		// A Windows client replays the service after checking for a local proxy.
+		if running {
+			x.snapshotPending = true
+		} else if !useServiceIPC {
+			x.emitSessionSnapshot("")
+		}
+		return running
+	}
+	if !x.connected(s) || x.change != nil && x.change.closing != nil {
+		x.snapshotPending = true
+		return true
 	}
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", engineDisplayName(s.engine)))
 	x.reemitSessionState(s)
 	if x.change != nil {
-		x.emitSessionSwap(x.change.event(swapSwitching, "", ""))
+		x.emitSessionSwap(x.change.opening)
 	}
+	x.emitSessionSnapshot(s.engine)
 	x.startStats(time.Second)
 	return true
 }

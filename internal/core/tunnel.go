@@ -88,9 +88,22 @@ func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 // closeTunnel ends the tunnel, opened or only claimed. It gives up waiting on a
 // Close that hangs, which then carries on and holds the adapter's gate.
 func (x *CoreController) closeTunnel() {
+	done := x.beginTunnelClose()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+		log.Println("[tun] tunnel closed")
+	case <-time.After(tunnelCloseWait):
+		log.Println("[tun] tunnel close timed out; it carries on")
+	}
+}
+
+func (x *CoreController) beginTunnelClose() <-chan struct{} {
 	t := x.tunnel
 	if t == nil {
-		return
+		return nil
 	}
 	x.tunnel = nil
 	setSingTunAdmission(nil)
@@ -100,12 +113,7 @@ func (x *CoreController) closeTunnel() {
 		t.close()
 		close(done)
 	}()
-	select {
-	case <-done:
-		log.Println("[tun] tunnel closed")
-	case <-time.After(tunnelCloseWait):
-		log.Println("[tun] tunnel close timed out; it carries on")
-	}
+	return done
 }
 
 // open puts the tunnel up with its flows going to session. After an error the

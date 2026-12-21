@@ -63,7 +63,10 @@ func (r *xrayRun) buildFlows() error {
 // newXrayTunHandler builds the inbounds a session's flows enter by.
 func newXrayTunHandler(s *engineSession, inst *xrayCore.Instance, sniffing session.SniffingRequest) (*xrayTunHandler, error) {
 	profile := s.opts.routing
-	_, udpTimeoutSec := currentTun2SocksConfig()
+	udpTimeoutSec := s.opts.tunUDPTimeoutSec
+	if udpTimeoutSec == 0 {
+		udpTimeoutSec = defaultTunUDPTimeoutSec
+	}
 	h := &xrayTunHandler{session: s, udpTimeout: time.Duration(udpTimeoutSec) * time.Second}
 	var err error
 	newInbound := func(tag string) (*xrayInbound, error) { return newXrayInbound(inst, tag, sniffing) }

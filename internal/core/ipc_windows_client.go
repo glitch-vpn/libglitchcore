@@ -42,10 +42,36 @@ const (
 // serviceProcess is the process that took this client's last subscription or
 // engine start, or before either the one that said an engine runs. It is 0
 // before the first and once ServiceGone was said for it.
-var serviceProcess atomic.Uint32
+var (
+	serviceProcess        atomic.Uint32
+	serviceProcessVersion atomic.Uint64
+	serviceProcessMu      sync.Mutex
+)
 
 func useServiceProcess(processID uint32) {
-	if last := serviceProcess.Swap(processID); last != 0 && last != processID {
+	serviceProcessMu.Lock()
+	last := serviceProcess.Swap(processID)
+	if last != processID {
+		serviceProcessVersion.Add(1)
+	}
+	serviceProcessMu.Unlock()
+	if last != 0 && last != processID {
+		emitServiceGone()
+	}
+}
+
+// A fresh start owns the session even before the next subscription.
+// Other command replies can only discover a process when none is tracked.
+func observeServiceProcess(processID uint32, version uint64, freshStart bool) {
+	serviceProcessMu.Lock()
+	last := serviceProcess.Load()
+	changed := processID != 0 && processID != last && serviceProcessVersion.Load() == version && (last == 0 || freshStart)
+	if changed {
+		serviceProcess.Store(processID)
+		serviceProcessVersion.Add(1)
+	}
+	serviceProcessMu.Unlock()
+	if changed && last != 0 {
 		emitServiceGone()
 	}
 }
@@ -53,7 +79,9 @@ func useServiceProcess(processID uint32) {
 func reportServiceProcessGone(lookUp func() (uint32, error)) {
 	// Read before the look-up, so a start in a newer process is not compared
 	// with an older answer.
-	last := serviceProcess.Load()
+	serviceProcessMu.Lock()
+	last, version := serviceProcess.Load(), serviceProcessVersion.Load()
+	serviceProcessMu.Unlock()
 	if last == 0 {
 		return
 	}
@@ -61,7 +89,13 @@ func reportServiceProcessGone(lookUp func() (uint32, error)) {
 	if err != nil && !errors.Is(err, errServiceNotRunning) && !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return
 	}
-	if current != last && serviceProcess.CompareAndSwap(last, 0) {
+	serviceProcessMu.Lock()
+	gone := current != last && serviceProcessVersion.Load() == version && serviceProcess.CompareAndSwap(last, 0)
+	if gone {
+		serviceProcessVersion.Add(1)
+	}
+	serviceProcessMu.Unlock()
+	if gone {
 		emitServiceGone()
 	}
 }
@@ -172,24 +206,25 @@ func relayServiceEvents(conn net.Conn, invalidate, subscribed func()) bool {
 // service, which dispatches via its own registry (tun2socks config rides along,
 // separate process).
 func serviceEngineStart(id string, req EngineStartRequest) error {
-	_, err := callEngineStart(id, req)
+	_, err := callEngineStart(id, req, 0)
 	return err
 }
 
-func callEngineStart(id string, req EngineStartRequest) (serviceResponse, error) {
+func callEngineStart(id string, req EngineStartRequest, expectedProcess uint32) (serviceResponse, error) {
+	version := serviceProcessVersion.Load()
 	mtu, udpTimeoutSec := currentTun2SocksConfig()
 	reqJSON, err := json.Marshal(req)
 	if err != nil {
 		return serviceResponse{}, fmt.Errorf("marshal engine request: %w", err)
 	}
-	resp, err := callService("engine_start", map[string]any{
+	resp, err := callServiceForProcess(0, expectedProcess, "engine_start", map[string]any{
 		"engineId":      id,
 		"request":       string(reqJSON),
 		"mtu":           mtu,
 		"udpTimeoutSec": udpTimeoutSec,
 	})
 	if err == nil {
-		useServiceProcess(resp.processID)
+		observeServiceProcess(resp.processID, version, !sessionSwapAsked(req))
 	}
 	return resp, err
 }
@@ -203,20 +238,27 @@ func serviceSessionChange(id string, req EngineStartRequest) (int32, error) {
 		return 0, err
 	}
 	var service struct {
-		SessionSwap bool `json:"sessionSwap"`
+		SessionSwapID bool `json:"sessionSwapId"`
 	}
-	if err := json.Unmarshal(pong.Data, &service); err != nil || !service.SessionSwap {
+	if err := json.Unmarshal(pong.Data, &service); err != nil || !service.SessionSwapID {
 		return glitchCoreResultReplace, nil
 	}
-	resp, err := callEngineStart(id, req)
+	resp, err := callEngineStart(id, req, pong.processID)
 	if err != nil {
 		return 0, err
 	}
 	var answer struct {
-		Result int32 `json:"result"`
+		Result *int32 `json:"result"`
 	}
-	err = json.Unmarshal(resp.Data, &answer)
-	return answer.Result, err
+	if err := json.Unmarshal(resp.Data, &answer); err != nil || answer.Result == nil {
+		return 0, fmt.Errorf("%w: invalid session change acknowledgement", errServiceUnavailable)
+	}
+	switch *answer.Result {
+	case glitchCoreResultSuccess, glitchCoreResultError, glitchCoreResultReplace:
+		return *answer.Result, nil
+	default:
+		return 0, fmt.Errorf("%w: invalid session change result %d", errServiceUnavailable, *answer.Result)
+	}
 }
 
 func serviceEngineStop(id string) error {
@@ -224,7 +266,29 @@ func serviceEngineStop(id string) error {
 	return err
 }
 
+func serviceActiveEngineID() (id string, supported bool, err error) {
+	version := serviceProcessVersion.Load()
+	resp, err := callServiceWithin(serviceAnswerLimit, "engine_status", map[string]any{"engineId": ""})
+	if err != nil {
+		return "", false, err
+	}
+	var payload struct {
+		EngineID *string `json:"engineId"`
+	}
+	if err := json.Unmarshal(resp.Data, &payload); err != nil {
+		return "", false, err
+	}
+	if payload.EngineID == nil {
+		return "", false, nil
+	}
+	if *payload.EngineID != "" {
+		observeServiceProcess(resp.processID, version, false)
+	}
+	return *payload.EngineID, true, nil
+}
+
 func serviceEngineStatus(id string) (bool, error) {
+	version := serviceProcessVersion.Load()
 	resp, err := callServiceWithin(serviceAnswerLimit, "engine_status", map[string]any{"engineId": id})
 	if err != nil {
 		return false, err
@@ -238,7 +302,7 @@ func serviceEngineStatus(id string) (bool, error) {
 		}
 	}
 	if payload.Running {
-		serviceProcess.CompareAndSwap(0, resp.processID)
+		observeServiceProcess(resp.processID, version, false)
 	}
 	return payload.Running, nil
 }
@@ -269,8 +333,26 @@ func serviceStopStats() error {
 }
 
 func serviceReplaySession() error {
-	_, err := callService("replay_session", nil)
-	return err
+	resp, err := callServiceWithin(serviceAnswerLimit, "replay_session", nil)
+	if err != nil {
+		return err
+	}
+	if len(resp.Data) == 0 {
+		if subscribed := serviceProcess.Load(); subscribed == 0 || subscribed == resp.processID {
+			postStatus(SessionSnapshotEvent, `{"legacy":true}`)
+		}
+		return nil
+	}
+	var data struct {
+		SessionSnapshot bool `json:"sessionSnapshot"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		return err
+	}
+	if !data.SessionSnapshot {
+		return errors.New("invalid session replay acknowledgement")
+	}
+	return nil
 }
 
 // hotspotPrepareTimeout bounds the wait for the service's repair of ICS.

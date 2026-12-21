@@ -76,13 +76,15 @@ func (x *CoreController) mihomoStartBridge(s *engineSession, b *bridgeSetup, dns
 	}
 	app, forceProxy, forceDirect := mihomoBridgeProxies(s, b)
 	if err := x.startTun2socks(tun2socksParams{
-		proxy:       app,
-		forceProxy:  forceProxy,
-		forceDirect: forceDirect,
-		tunFd:       tunFd,
-		dnsServer:   dnsServer,
-		logLevel:    "warning",
-		routing:     s.opts.routing,
+		mtu:           s.opts.tunMTU,
+		udpTimeoutSec: s.opts.tunUDPTimeoutSec,
+		proxy:         app,
+		forceProxy:    forceProxy,
+		forceDirect:   forceDirect,
+		tunFd:         tunFd,
+		dnsServer:     dnsServer,
+		logLevel:      "warning",
+		routing:       s.opts.routing,
 	}); err != nil {
 		x.stopTun2socks()
 		return err

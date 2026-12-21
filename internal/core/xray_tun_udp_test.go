@@ -4,6 +4,7 @@ package core
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
@@ -17,11 +18,82 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv6"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
+	sbuf "github.com/metacubex/sing/common/buf"
+	SM "github.com/metacubex/sing/common/metadata"
+	xbuf "github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/transport"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
+
+type heldXrayReply struct {
+	waiting, release chan struct{}
+}
+
+func (r heldXrayReply) ReadMultiBuffer() (xbuf.MultiBuffer, error) {
+	datagram := xbuf.New()
+	_, _ = datagram.Write([]byte("reply"))
+	close(r.waiting)
+	<-r.release
+	return xbuf.MultiBuffer{datagram}, io.EOF
+}
+
+type recordedXrayReply struct{ sent chan struct{} }
+
+func (w recordedXrayReply) WritePacket(packet *sbuf.Buffer, _ SM.Socksaddr) error {
+	packet.Release()
+	close(w.sent)
+	return nil
+}
+
+func TestXrayUDP_DoesNotDeliverAHeldReplyAfterClose(t *testing.T) {
+	reader := heldXrayReply{waiting: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(reader.release) })
+	t.Cleanup(release)
+	handler := &xrayTunHandler{session: newTestSession()}
+	flow := &xrayUDPFlow{
+		handler: handler,
+		key:     xrayUDPKey{dst: netip.MustParseAddrPort("198.51.100.1:53")},
+		idle:    time.NewTimer(time.Hour),
+		done:    make(chan struct{}),
+		link:    &transport.Link{Reader: reader},
+		cancel:  func() {},
+	}
+	if !handler.flows.add(flow) {
+		t.Fatal("the flow was refused before it started")
+	}
+	t.Cleanup(func() { flow.idle.Stop() })
+	back := recordedXrayReply{sent: make(chan struct{})}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		handler.writeReplies(flow.key, flow, back)
+	}()
+	<-reader.waiting
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		handler.flows.end(everyFlow)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("closing the flow waited on the upstream reader")
+	}
+	release()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("the reply goroutine did not retire")
+	}
+	select {
+	case <-back.sent:
+		t.Fatal("the retired flow delivered a datagram")
+	default:
+	}
+}
 
 // stalledSocks accepts and never answers: a proxy that is slow to handshake.
 func stalledSocks(t *testing.T) int {

@@ -14,6 +14,8 @@ func serviceSessionChange(id string, req EngineStartRequest) (int32, error) { re
 
 func serviceEngineStop(id string) error { return nil }
 
+func serviceActiveEngineID() (string, bool, error) { return "", false, nil }
+
 func serviceEngineStatus(id string) (bool, error) { return false, nil }
 
 func serviceSetVerbosity(level int) error { return nil }

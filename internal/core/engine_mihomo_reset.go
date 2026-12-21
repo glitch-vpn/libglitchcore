@@ -46,6 +46,9 @@ func (r *mihomoRun) resetConnections() {
 		time.Sleep(parseLockPoll)
 	}
 	defer mihomoParseMu.Unlock()
+	if r.session.over.Load() {
+		return
+	}
 	cfg, err := r.parse()
 	if err != nil {
 		logfmt.Warnf("[mihomo] cannot rebuild server connections: %v", err)

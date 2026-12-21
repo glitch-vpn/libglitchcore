@@ -83,6 +83,8 @@ const (
 	// JSON sessionSwapEvent: the steps of a change of session under a standing
 	// tunnel.
 	SessionSwapEvent = 510
+	// SessionSnapshotEvent closes the authoritative replay, even when no session runs.
+	SessionSnapshotEvent = 511
 
 	// JSON hotspotSharingEvent: what the shared connection of a Windows
 	// hotspot is, and whether its clients are blocked.
@@ -99,8 +101,10 @@ const (
 // CoreController runs one session at a time (current). The tunnel's fields are
 // typed by packages a build may exclude, so they come embedded.
 type CoreController struct {
-	// coreMutex is held for the whole run of a start, a change and a stop.
+	// coreMutex serializes starts, changes and stops.
 	coreMutex sync.Mutex
+	// pendingChange owns the prepared engine while Android checks the TUN with coreMutex released.
+	pendingChange *engineSession
 	// current is the session whose engine is up, nil for none; written under
 	// coreMutex.
 	current atomic.Pointer[engineSession]
@@ -117,7 +121,11 @@ type CoreController struct {
 	// after coreMutex and before statsMu and mihomoConfigMu.
 	turn sync.Mutex
 	// change is the change of session under way; guarded by turn.
-	change *sessionChange
+	change          *sessionChange
+	swapInstance    string
+	swapRevision    uint64
+	snapshotPending bool
+	lastSwap        *sessionSwapEvent
 
 	statsMu     sync.Mutex
 	statsTicker *time.Ticker
@@ -204,26 +212,36 @@ func applyStatusVerbosity(level int) {
 	atomic.StoreInt32(&statusVerbosity, int32(level))
 }
 
+var tunConfigMu sync.Mutex
+
+func validTunMTU(mtu int) bool { return mtu >= minTunMTU && mtu <= maxTunMTU }
+
+func validTunUDPTimeout(seconds int) bool { return seconds >= 5 && seconds <= 300 }
+
 func applyTun2SocksConfig(mtu int, udpTimeoutSec int) {
-	if mtu >= minTunMTU && mtu <= maxTunMTU {
+	tunConfigMu.Lock()
+	defer tunConfigMu.Unlock()
+	if validTunMTU(mtu) {
 		_ = os.Setenv("GLITCH_TUN2SOCKS_MTU", strconv.Itoa(mtu))
 	}
-	if udpTimeoutSec >= 5 && udpTimeoutSec <= 300 {
+	if validTunUDPTimeout(udpTimeoutSec) {
 		_ = os.Setenv("GLITCH_TUN2SOCKS_UDP_TIMEOUT_SEC", strconv.Itoa(udpTimeoutSec))
 	}
 }
 
 func currentTun2SocksConfig() (int, int) {
+	tunConfigMu.Lock()
+	defer tunConfigMu.Unlock()
 	mtu := defaultTunMTU
 	if s := os.Getenv("GLITCH_TUN2SOCKS_MTU"); s != "" {
-		if v, err := strconv.Atoi(s); err == nil && v >= minTunMTU && v <= maxTunMTU {
+		if v, err := strconv.Atoi(s); err == nil && validTunMTU(v) {
 			mtu = v
 		}
 	}
 
 	udpTimeoutSec := defaultTunUDPTimeoutSec
 	if s := os.Getenv("GLITCH_TUN2SOCKS_UDP_TIMEOUT_SEC"); s != "" {
-		if v, err := strconv.Atoi(s); err == nil && v >= 5 && v <= 300 {
+		if v, err := strconv.Atoi(s); err == nil && validTunUDPTimeout(v) {
 			udpTimeoutSec = v
 		}
 	}

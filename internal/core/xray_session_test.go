@@ -78,7 +78,7 @@ func TestReplaySession_ReportsConnectedOnlyForAnEngineThatIsUp(t *testing.T) {
 		t.Fatalf("lifecycle %v: connected reported for a start that has not come up", life.snapshot())
 	}
 
-	x.standIn("xray", x.sessionGen.Load())
+	x.standIn("xray", x.sessionGen.Load()).connectedAtUnixMs.Store(1)
 	if !x.replaySession() || life.count(EngineConnected) != 1 {
 		t.Fatalf("lifecycle %v: want connected for the engine that is up", life.snapshot())
 	}

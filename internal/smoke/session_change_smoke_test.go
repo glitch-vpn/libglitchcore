@@ -22,7 +22,7 @@ func TestSmoke_AChangeOverAProxySessionAsksForAReplace(t *testing.T) {
 	if err := json.Unmarshal([]byte(core.Capabilities()), &capabilities); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("sessionSwap = %v", slices.Contains(capabilities.Features, "sessionSwap"))
+	t.Logf("sessionSwapId = %v", slices.Contains(capabilities.Features, "sessionSwapId"))
 
 	core.Initialize()
 	ev := captureEvents(t)
@@ -33,7 +33,7 @@ func TestSmoke_AChangeOverAProxySessionAsksForAReplace(t *testing.T) {
 
 	result := core.EngineStart(engine, core.EngineStartRequest{
 		Config: "socks5://127.0.0.1:9#second",
-		Opts:   map[string]string{"swap": "1", "geoAssetsDir": smokeAssetDir},
+		Opts:   map[string]string{"swap": "1", "swapId": "proxy", "geoAssetsDir": smokeAssetDir},
 	})
 	if result != core.ResultReplace {
 		t.Errorf("the change was answered %d, want %d", result, core.ResultReplace)

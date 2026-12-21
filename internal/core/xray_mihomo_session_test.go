@@ -25,7 +25,7 @@ func TestReplaySession_PrefersTheEngineThatIsUp(t *testing.T) {
 	start := engineStart{engine: "xray"}
 	x.starts.begin(start)
 	t.Cleanup(func() { x.starts.end(start) })
-	x.standIn("mihomo", x.sessionGen.Load())
+	x.standIn("mihomo", x.sessionGen.Load()).connectedAtUnixMs.Store(1)
 
 	const replays = 50
 	for range replays {

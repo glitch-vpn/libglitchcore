@@ -130,7 +130,8 @@ func startTunRigWithUDPTimeout(t *testing.T, inst tunInstance, prof routing.Prof
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := &engineSession{opts: engineOpts{routing: prof}}
+	_, udpTimeoutSec := currentTun2SocksConfig()
+	owner := &engineSession{opts: engineOpts{routing: prof, tunUDPTimeoutSec: udpTimeoutSec}}
 	h, err := newXrayTunHandler(owner, inst.Instance, sniffing)
 	if err != nil {
 		t.Fatal(err)

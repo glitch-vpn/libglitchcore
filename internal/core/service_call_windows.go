@@ -167,6 +167,10 @@ func callService(action string, payload map[string]any) (serviceResponse, error)
 // callServiceWithin waits for the pipe and then for the answer up to limit
 // each; with limit 0, five seconds for the pipe and without end for the answer.
 func callServiceWithin(limit time.Duration, action string, payload map[string]any) (serviceResponse, error) {
+	return callServiceForProcess(limit, 0, action, payload)
+}
+
+func callServiceForProcess(limit time.Duration, expectedProcess uint32, action string, payload map[string]any) (serviceResponse, error) {
 	dialLimit := 5 * time.Second
 	if limit > 0 {
 		dialLimit = limit
@@ -176,6 +180,9 @@ func callServiceWithin(limit time.Duration, action string, payload map[string]an
 		return serviceResponse{}, fmt.Errorf("%w: dial command pipe: %w", errServiceUnavailable, err)
 	}
 	defer conn.Close()
+	if expectedProcess != 0 && processID != expectedProcess {
+		return serviceResponse{}, fmt.Errorf("%w: the service changed before %s", errServiceUnavailable, action)
+	}
 	if limit > 0 {
 		_ = conn.SetDeadline(time.Now().Add(limit))
 	}

@@ -12,8 +12,8 @@ type sessionFlow = io.Closer
 type flowBook struct {
 	mu   sync.Mutex
 	open map[sessionFlow]struct{}
-	// refuses are what the session no longer carries: each end adds its own.
-	refuses []func(sessionFlow) bool
+	// refuses includes every flow a previous end retired.
+	refuses func(sessionFlow) bool
 	done    chan struct{}
 }
 
@@ -22,10 +22,8 @@ type flowBook struct {
 func (b *flowBook) add(flow sessionFlow) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, refuses := range b.refuses {
-		if refuses(flow) {
-			return false
-		}
+	if b.refuses != nil && b.refuses(flow) {
+		return false
 	}
 	if b.open == nil {
 		b.open = map[sessionFlow]struct{}{}
@@ -44,11 +42,11 @@ func (b *flowBook) forget(flow sessionFlow) {
 	}
 }
 
-// end closes the open flows that refuses picks, and refuses such ones from now
-// on.
+// end closes the open flows that refuses picks. Each call must include every
+// flow the book has already retired.
 func (b *flowBook) end(refuses func(sessionFlow) bool) {
 	b.mu.Lock()
-	b.refuses = append(b.refuses, refuses)
+	b.refuses = refuses
 	var ended []sessionFlow
 	for flow := range b.open {
 		if refuses(flow) {
