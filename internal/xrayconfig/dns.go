@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	mdns "github.com/miekg/dns"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
@@ -155,7 +156,8 @@ func interceptAppQueries(cfg *xrayConf.Config, dns dnsconfig.Config, prof Routin
 	if dns.FakeIP() || dns.DisableIPv6 {
 		addressTypes = "1,28"
 	}
-	dnsSettings := json.RawMessage(`{"network":"tcp","address":"127.0.0.1","port":53,"rules":[{"action":"hijack","qType":"` + addressTypes + `"},{"action":"direct"}]}`)
+	canary := `{"action":"return","domain":["full:` + dnsconfig.FirefoxCanary + `"],"rCode":` + strconv.Itoa(mdns.RcodeNameError) + `}`
+	dnsSettings := json.RawMessage(`{"network":"tcp","address":"127.0.0.1","port":53,"rules":[` + canary + `,{"action":"hijack","qType":"` + addressTypes + `"},{"action":"direct"}]}`)
 	ensureOutbound(cfg, dnsOutboundTag, xrayConf.OutboundDetourConfig{
 		Protocol:      "dns",
 		Tag:           dnsOutboundTag,

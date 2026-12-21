@@ -25,6 +25,75 @@ import (
 
 const recordResolverHost = "127.0.0.3"
 
+func TestDNSRecordsFirefoxCanary(t *testing.T) {
+	skipWhereMihomoRaces(t)
+	const canary = dnsconfig.FirefoxCanary
+	neighbors := []string{"sub." + canary, canary + "work"}
+	mixed := strings.ToUpper(canary[:3]) + canary[3:]
+	prof := routing.Profile{Mode: routing.ModeProxyAll}
+	check := func(t *testing.T, ask recordAsker, name string, qtype uint16) {
+		t.Helper()
+		xray, mihomo, xTravel, mTravel := ask.both(t, name, qtype)
+		if xray.Rcode != D.RcodeNameError || len(xray.Answer) != 0 || xTravel != "" {
+			t.Errorf("xray %s: %s via %q, want local NXDOMAIN", D.Type(qtype), dnsSummary(xray), xTravel)
+		}
+		if mihomo.Rcode != D.RcodeNameError || len(mihomo.Answer) != 0 || mTravel != "" {
+			t.Errorf("mihomo %s: %s via %q, want local NXDOMAIN", D.Type(qtype), dnsSummary(mihomo), mTravel)
+		}
+	}
+
+	t.Run("fake-ip", func(t *testing.T) {
+		ask := newRecordAsker(t, prof, dnsconfig.Config{Mode: dnsconfig.ModeFakeIP})
+		for _, qtype := range []uint16{D.TypeA, D.TypeAAAA, D.TypeHTTPS} {
+			check(t, ask, canary, qtype)
+		}
+		check(t, ask, mixed, D.TypeA)
+		for _, name := range neighbors {
+			ask.fakeA(t, name)
+		}
+	})
+
+	t.Run("hosts", func(t *testing.T) {
+		ask := newRecordAsker(t, prof, dnsconfig.Config{
+			Mode:  dnsconfig.ModeFakeIP,
+			Hosts: map[string][]string{canary: {"192.0.2.8"}},
+		})
+		check(t, ask, canary, D.TypeA)
+	})
+
+	t.Run("fake-ip filter", func(t *testing.T) {
+		ask := newRecordAsker(t, prof, dnsconfig.Config{
+			Mode:         dnsconfig.ModeFakeIP,
+			FakeIPFilter: []string{canary},
+		})
+		check(t, ask, canary, D.TypeA)
+	})
+
+	t.Run("block rule", func(t *testing.T) {
+		blocked := routing.Profile{Mode: routing.ModeProxyAll, Tiers: []routing.Tier{{
+			Block: []string{"domain:" + canary},
+		}}}
+		ask := newRecordAsker(t, blocked, dnsconfig.Config{Mode: dnsconfig.ModeNormal})
+		check(t, ask, canary, D.TypeA)
+		check(t, ask, canary, D.TypeTXT)
+	})
+
+	t.Run("normal", func(t *testing.T) {
+		ask := newRecordAsker(t, prof, dnsconfig.Config{Mode: dnsconfig.ModeNormal})
+		for _, qtype := range []uint16{D.TypeA, D.TypeAAAA, D.TypeHTTPS} {
+			check(t, ask, mixed, qtype)
+		}
+		for _, name := range neighbors {
+			xray, mihomo, xTravel, mTravel := ask.both(t, name, D.TypeA)
+			want := netip.MustParseAddr("203.0.113.10")
+			if xTravel != "proxy:"+recordResolverHost || mTravel != "proxy:"+recordResolverHost ||
+				aRecord(t, xray) != want || aRecord(t, mihomo) != want {
+				t.Errorf("%s: xray %s via %q, mihomo %s via %q, want upstream A %s", name, dnsSummary(xray), xTravel, dnsSummary(mihomo), mTravel, want)
+			}
+		}
+	})
+}
+
 func TestDNSRecordsFollowTheName(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	prof := routing.Profile{Mode: routing.ModeProxyAll, Tiers: []routing.Tier{{
@@ -56,19 +125,24 @@ func TestDNSRecordsFollowTheName(t *testing.T) {
 		ask.same(t, "proxied.test", D.TypeSVCB, "")
 		ask.same(t, "outside.test", D.TypeSVCB, "proxy:"+recordResolverHost)
 
-		xray, mihomo, xTravel, mTravel := ask.both(t, "proxied.test", D.TypeA)
-		if xTravel != "" || mTravel != "" {
-			t.Fatalf("fake-ip A reached xray %q mihomo %q, want neither resolver", xTravel, mTravel)
-		}
-		xIP, mIP := aRecord(t, xray), aRecord(t, mihomo)
-		if !netip.MustParsePrefix("198.19.0.0/16").Contains(xIP) {
-			t.Fatalf("xray fake A %s, want 198.19.0.0/16", xIP)
-		}
-		if !netip.MustParsePrefix("198.18.0.0/16").Contains(mIP) {
-			t.Fatalf("mihomo fake A %s, want 198.18.0.0/16", mIP)
-		}
-		t.Logf("fake addresses differ by pool: xray %s, mihomo %s", xIP, mIP)
+		ask.fakeA(t, "proxied.test")
 	})
+}
+
+func (a recordAsker) fakeA(t *testing.T, name string) {
+	t.Helper()
+	xray, mihomo, xTravel, mTravel := a.both(t, name, D.TypeA)
+	if xTravel != "" || mTravel != "" {
+		t.Fatalf("fake-ip A reached xray %q mihomo %q, want neither resolver", xTravel, mTravel)
+	}
+	xIP, mIP := aRecord(t, xray), aRecord(t, mihomo)
+	if !netip.MustParsePrefix("198.19.0.0/16").Contains(xIP) {
+		t.Fatalf("xray fake A %s, want 198.19.0.0/16", xIP)
+	}
+	if !netip.MustParsePrefix("198.18.0.0/16").Contains(mIP) {
+		t.Fatalf("mihomo fake A %s, want 198.18.0.0/16", mIP)
+	}
+	t.Logf("%s fake addresses differ by pool: xray %s, mihomo %s", name, xIP, mIP)
 }
 
 type recordAsker struct {
@@ -233,7 +307,7 @@ func askXray(t *testing.T, app xrayEntry, proxied, fromDevice chan string, name 
 	t.Helper()
 	drainStrings(proxied)
 	drainStrings(fromDevice)
-	resolver := &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}
+	resolver := &net.UDPAddr{IP: net.IPv4(198, 18, 0, 2), Port: 53}
 	pc, err := app.DialUDP(addrPortOf(resolver))
 	if err != nil {
 		t.Fatalf("DialUDP: %v", err)
@@ -343,7 +417,7 @@ func dnsSummary(m *D.Msg) string {
 
 func aRecord(t *testing.T, m *D.Msg) netip.Addr {
 	t.Helper()
-	if m == nil || len(m.Answer) != 1 {
+	if m == nil || m.Rcode != D.RcodeSuccess || len(m.Answer) != 1 {
 		t.Fatalf("want one A, got %s", dnsSummary(m))
 	}
 	a, ok := m.Answer[0].(*D.A)
