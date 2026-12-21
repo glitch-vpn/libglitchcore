@@ -804,6 +804,10 @@ func TestSessionChange_RestoreFailureWithHeldReader(t *testing.T) {
 			if len(snapshots) != 0 {
 				t.Fatal("replay claimed a settled state while the reader was held")
 			}
+			if got := r.x.engineStart("xray", EngineStartRequest{}); got != glitchCoreResultError {
+				t.Fatalf("start during rollback teardown = %d, want refusal", got)
+			}
+			r.requireEvents(t, "switching xray>xray")
 
 			if stop {
 				answered := make(chan int32, 1)
