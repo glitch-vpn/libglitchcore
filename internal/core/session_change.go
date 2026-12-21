@@ -219,7 +219,10 @@ func (x *CoreController) failChange(change *sessionChange, message string) {
 var sessionChangeStep = func(step string) {}
 
 // The Android JNI bridge installs the platform check at library initialization.
-var confirmSessionGuard func(string) bool
+var (
+	confirmSessionGuard func(string) bool
+	finishSessionGuard  func(string)
+)
 
 func closeForChange(run engineRun) {
 	if waiting, ok := run.(interface{ closeAndWait() }); ok {
