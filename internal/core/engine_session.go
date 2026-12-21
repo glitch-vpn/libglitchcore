@@ -122,9 +122,16 @@ func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, t
 	if tun, err = copyRequestTun(tunFd); err != nil {
 		return 0, nil, nil, err
 	}
+	x.turn.Lock()
+	// Keep a terminal failure replayable until a fresh start is accepted.
+	// Even a start that fails before Connected must report its own outcome.
+	if x.current.Load() == nil && x.lastSwap != nil {
+		x.clearSessionChanges()
+	}
 	mark = x.sessionGen.Load()
 	start.mark = mark
 	x.starts.begin(start)
+	x.turn.Unlock()
 	noteReplaceStart(mark)
 	return mark, tun, func() {
 		tun.release()

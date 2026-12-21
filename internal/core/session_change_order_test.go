@@ -727,6 +727,24 @@ func TestSessionChange_RestoreFailure(t *testing.T) {
 		t.Errorf("502 payload = %q, want %q", got, wantStatus)
 	}
 	r.requireEvents(t, "switching xray>xray", "failed xray>xray restore", "502")
+
+	// A new start can itself fail before Connected. Its pending replay must
+	// no longer describe the session that lost its tunnel.
+	links := func(string) ([]string, error) { return nil, nil }
+	launch := func(*engineSession, *tunCopy) error {
+		r.x.replaySession()
+		return errors.New("fresh start failed")
+	}
+	if got := r.x.startSession("xray", EngineStartRequest{}, links, launch); got != glitchCoreResultSuccess {
+		t.Fatalf("fresh start returned %d", got)
+	}
+	waitFor(t, "replay after fresh start failed", func() bool { return len(snapshots) != 0 })
+	next := <-snapshots
+	if next.Instance != snapshot.Instance || next.Revision <= snapshot.Revision ||
+		next.Engine != "" || next.Last != nil || next.Open != nil {
+		t.Fatalf("fresh start inherited an earlier change: %+v", next)
+	}
+	r.requireNothingLeft(t)
 }
 
 type heldReaderTun struct {
