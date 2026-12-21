@@ -176,12 +176,15 @@ func TestSessionReplay_IndicatesOnlyConfirmedLegacyService(t *testing.T) {
 	for _, test := range []struct {
 		name, answer          string
 		wantLegacy, wantError bool
+		retire, reusePID      bool
 	}{
-		{"legacy", `{"ok":true}`, true, false},
-		{"snapshot may still be in flight", `{"ok":true,"data":{"sessionSnapshot":true}}`, false, false},
-		{"malformed acknowledgement", `{"ok":true,"data":{"sessionSnapshot":"true"}}`, false, true},
-		{"unrecognized acknowledgement", `{"ok":true,"data":{}}`, false, true},
-		{"no answer", "", false, true},
+		{name: "legacy", answer: `{"ok":true}`, wantLegacy: true},
+		{name: "retired legacy", answer: `{"ok":true}`, retire: true},
+		{name: "reused legacy PID", answer: `{"ok":true}`, retire: true, reusePID: true},
+		{name: "snapshot may still be in flight", answer: `{"ok":true,"data":{"sessionSnapshot":true}}`},
+		{name: "malformed acknowledgement", answer: `{"ok":true,"data":{"sessionSnapshot":"true"}}`, wantError: true},
+		{name: "unrecognized acknowledgement", answer: `{"ok":true,"data":{}}`, wantError: true},
+		{name: "no answer", wantError: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			previous := dialServiceCommand
@@ -209,12 +212,25 @@ func TestSessionReplay_IndicatesOnlyConfirmedLegacyService(t *testing.T) {
 					if command.Action != "replay_session" {
 						t.Errorf("asked for %q", command.Action)
 					}
+					if test.retire {
+						reportServiceProcessGone(func() (uint32, error) { return 0, errServiceNotRunning })
+						if test.reusePID {
+							observeServiceProcess(1, serviceProcessVersion.Load(), false)
+						}
+					}
 					_, _ = io.WriteString(server, test.answer)
 				}()
 				return client, 1, nil
 			}
 			if err := serviceReplaySession(); (err != nil) != test.wantError {
 				t.Fatalf("replay error = %v, want error: %v", err, test.wantError)
+			}
+			drained := make(chan struct{})
+			deferredStatus.offer(statusEvent{callback: func(int32, string) { close(drained) }}, true)
+			select {
+			case <-drained:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the IPC status queue did not drain")
 			}
 			select {
 			case event := <-events:

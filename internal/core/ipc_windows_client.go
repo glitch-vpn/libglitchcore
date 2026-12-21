@@ -342,13 +342,18 @@ func serviceStopStats() error {
 }
 
 func serviceReplaySession() error {
+	version := serviceProcessVersion.Load()
 	resp, err := callServiceWithin(serviceAnswerLimit, "replay_session", nil)
 	if err != nil {
 		return err
 	}
 	if len(resp.Data) == 0 {
-		if subscribed := serviceProcess.Load(); subscribed == 0 || subscribed == resp.processID {
-			postStatus(SessionSnapshotEvent, `{"legacy":true}`)
+		serviceProcessMu.Lock()
+		defer serviceProcessMu.Unlock()
+		subscribed := serviceProcess.Load()
+		if serviceProcessVersion.Load() == version &&
+			(subscribed == 0 || subscribed == resp.processID) {
+			deliverStatus(SessionSnapshotEvent, `{"legacy":true}`, true)
 		}
 		return nil
 	}
