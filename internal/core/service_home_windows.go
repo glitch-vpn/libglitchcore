@@ -400,6 +400,26 @@ func copyWithoutFollowing(src, dst string) error {
 	return target.Close()
 }
 
+// geoFoldersInUse includes an ended session until its engine closes and
+// every worker until it returns, even if another change took its place.
+func (x *CoreController) geoFoldersInUse() (running string, all []string) {
+	x.turn.Lock()
+	defer x.turn.Unlock()
+	// A fresh start publishes current before removing itself from starts.
+	x.starts.mu.Lock()
+	for start := range x.starts.inFlight {
+		all = append(all, start.geoAssetsDir)
+	}
+	x.starts.mu.Unlock()
+	if current := x.current.Load(); current != nil {
+		all = append(all, current.opts.geoAssetsDir)
+		if current.mark == x.sessionGen.Load() {
+			running = current.opts.geoAssetsDir
+		}
+	}
+	return running, all
+}
+
 // stageGeoAssets rewrites a start request to run in the service's own folder,
 // and answers the reply a refused request gets. The cause goes nowhere: a log
 // line reaches the caller's event pipe as the reply does, and either would

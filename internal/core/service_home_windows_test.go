@@ -494,3 +494,88 @@ func TestServiceHome_CreatedObjectOwnerIsWhatAFolderGets(t *testing.T) {
 		t.Fatalf("a created folder is owned by %s, the token's default owner is %s", got, want)
 	}
 }
+
+func TestServiceHome_KeepsFoldersUntilTheWorkersAndCurrentSessionReturn(t *testing.T) {
+	testServiceHome(t)
+	caller := t.TempDir()
+	writePlaceholderGeoFiles(t, caller)
+	stage := func(ctl *CoreController) string {
+		t.Helper()
+		request := EngineStartRequest{Opts: map[string]string{"geoAssetsDir": caller}}
+		if refusal := stageGeoAssets(ctl, &request); refusal != "" {
+			t.Fatalf("staging was refused: %s", refusal)
+		}
+		return request.Opts["geoAssetsDir"]
+	}
+	ctl := &CoreController{}
+	previous := stage(ctl)
+	current := ctl.standIn("xray", 0)
+	current.opts.geoAssetsDir = previous
+
+	startFolder := stage(ctl)
+	mark, _, done, err := ctl.beginStart(engineStart{engine: "xray", geoAssetsDir: startFolder}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeFolder := stage(ctl)
+	// A superseded worker can still be reading lists after the next change
+	// has replaced its request.
+	superseded := engineStart{mark: mark, geoAssetsDir: changeFolder}
+	ctl.starts.begin(superseded)
+	ctl.sessionGen.Add(1)
+
+	stage(ctl)
+	for _, folder := range []string{previous, startFolder, changeFolder} {
+		if _, err := os.Stat(filepath.Join(folder, geoAssetFileNames[0])); err != nil {
+			t.Errorf("a sweep removed an asset still in use: %v", err)
+		}
+	}
+
+	ctl.starts.end(superseded)
+	done()
+	ctl.closeCurrent()
+	stage(ctl)
+	for _, folder := range []string{previous, startFolder, changeFolder} {
+		if _, err := os.Stat(folder); !os.IsNotExist(err) {
+			t.Errorf("a sweep left the released folder %q: %v", folder, err)
+		}
+	}
+}
+
+type stagingTestEngine struct {
+	Engine
+	start func(EngineStartRequest) int32
+}
+
+func (e stagingTestEngine) Start(_ *CoreController, req EngineStartRequest) int32 {
+	return e.start(req)
+}
+
+func TestServiceHome_StagesThroughRegistrationBeforeAnotherStartCanSweep(t *testing.T) {
+	testServiceHome(t)
+	ctl := &CoreController{}
+	replaceController(t, ctl)
+	user := madeUpUserSID(t, "1001")
+	caller := pipeCaller{user: user}
+	access := servedAccess(t, user)
+
+	const id = "staging-test"
+	called := false
+	engineRegistry[id] = stagingTestEngine{start: func(req EngineStartRequest) int32 {
+		called = true
+		if access.sessionCommands.TryLock() {
+			access.sessionCommands.Unlock()
+			t.Error("a second command could sweep while this start was being registered")
+		}
+		if _, err := os.Stat(req.Opts["geoAssetsDir"]); err != nil {
+			t.Errorf("the staged folder is missing: %v", err)
+		}
+		return glitchCoreResultError
+	}}
+	t.Cleanup(func() { delete(engineRegistry, id) })
+
+	command := pipeCommand{Action: "engine_start", Payload: json.RawMessage(`{"engineId":"staging-test","request":"{}"}`)}
+	if !access.runAdmitted(caller, func() { access.dispatch(command, caller) }) || !called {
+		t.Fatal("the engine did not receive the staged request")
+	}
+}

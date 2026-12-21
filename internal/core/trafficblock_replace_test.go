@@ -86,7 +86,7 @@ func askReplaceHold(t *testing.T, seconds int) {
 // requestStart is a start taken but not finished.
 func requestStart(t *testing.T, x *CoreController, engine string) (finish func(err error)) {
 	t.Helper()
-	mark, _, done, err := x.beginStart(engine, 0)
+	mark, _, done, err := x.beginStart(engineStart{engine: engine}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

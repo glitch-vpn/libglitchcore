@@ -931,10 +931,7 @@ func handleCommandConnection(ctx context.Context, conn net.Conn, access *pipeAcc
 				resp = pipeResponse{OK: false, Error: trafficHiddenReply}
 				return
 			}
-			resp = dispatchCommand(cmd)
-			if resp.OK && !resp.keepsSession {
-				access.noteSession(cmd, *caller)
-			}
+			resp = access.dispatch(cmd, *caller)
 		}) {
 			refuse(caller)
 			return
@@ -1022,8 +1019,8 @@ func turnsTrafficOn(cmd pipeCommand) bool {
 }
 
 // dispatchCommand runs under pipeAccess's read lock (runAdmitted), which a
-// change of served user waits for: every case returns promptly and never waits
-// on another command.
+// change of served user waits for. Session commands also hold sessionCommands
+// so staging, registration and the ownership record stay in order.
 func dispatchCommand(cmd pipeCommand) pipeResponse {
 	ctl := globalController.Load()
 	if ctl == nil {

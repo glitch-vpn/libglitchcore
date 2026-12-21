@@ -22,8 +22,9 @@ func TestReplaySession_PrefersTheEngineThatIsUp(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	x := newMihomoSessionController(t)
 	life := recordLifecycle(t)
-	x.starts.begin(engineStart{"xray", 0})
-	t.Cleanup(func() { x.starts.end(engineStart{"xray", 0}) })
+	start := engineStart{engine: "xray"}
+	x.starts.begin(start)
+	t.Cleanup(func() { x.starts.end(start) })
 	x.standIn("mihomo", x.sessionGen.Load())
 
 	const replays = 50

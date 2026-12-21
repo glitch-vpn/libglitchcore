@@ -63,6 +63,8 @@ type pipeAccess struct {
 	trafficHidden bool
 	sessionStart  atomic.Pointer[engineSessionStart] // nil when no session runs
 	appPipes      appEventPipes                      // the served user's event subscriptions
+	// Covers staging assets, registering a start or stop, and recording its owner.
+	sessionCommands sync.Mutex // after mu
 }
 
 // engineSessionStart is the session a successful engine_start began, and the
@@ -95,6 +97,20 @@ func (a *pipeAccess) noteSession(cmd pipeCommand, caller pipeCaller) {
 			a.disarmAppPipeGrace()
 		}
 	}
+}
+
+// The caller holds the admission lock for this command.
+func (a *pipeAccess) dispatch(cmd pipeCommand, caller pipeCaller) pipeResponse {
+	switch strings.ToLower(strings.TrimSpace(cmd.Action)) {
+	case "engine_start", "engine_stop":
+		a.sessionCommands.Lock()
+		defer a.sessionCommands.Unlock()
+	}
+	resp := dispatchCommand(cmd)
+	if resp.OK && !resp.keepsSession {
+		a.noteSession(cmd, caller)
+	}
+	return resp
 }
 
 func newPipeAccess() *pipeAccess {
