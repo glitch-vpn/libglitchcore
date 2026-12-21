@@ -11,6 +11,10 @@ import (
 
 const sessionSwapSupported = true
 
+// This 502 follows a terminal 510 on Android, but may reach a different
+// Dart owner. Only the 510 and its replay carry the reason and request ID.
+const androidTerminalSwapStatus = `{"androidTerminalSwap":true}`
+
 func sameTunnel(current, next engineOpts) bool { return tunnelSpecOf(current) == tunnelSpecOf(next) }
 
 type tunnelRun interface {
@@ -184,7 +188,15 @@ func (x *CoreController) retireFailedChange(change *sessionChange, current *engi
 	x.closeCurrentLocked()
 	x.endProxySession()
 	finishReplaceStart(current.mark, "the change of session failed")
+	// Android only enqueues the matching descriptor's release here. Its
+	// permission and UID check may still be blocked on a different thread.
+	if finishSessionGuard != nil {
+		finishSessionGuard(change.id)
+	}
 	x.emitSessionSwap(change.event(swapFailed, reason, message))
+	if runtime.GOOS == "android" {
+		message = androidTerminalSwapStatus
+	}
 	x.emitStatus(EngineError, message)
 	x.emitPendingSessionSnapshot("")
 }

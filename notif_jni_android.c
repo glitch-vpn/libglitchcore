@@ -1,6 +1,6 @@
 // Android-only (compiled solely for GOOS=android via the _android.c filename
-// suffix). JNI wrappers for the notification stats read (nativeEngineTraffic)
-// and the network beneath the tunnel (nativeEngineUnderlyingNetwork).
+// suffix). JNI wrappers for notification stats, the underlying network and
+// same-tunnel session changes.
 //
 // This lives in a .c file rather than a Go cgo preamble so that <jni.h> never
 // reaches the cgo-generated C header (libglitchcore.h): a //export function's
@@ -46,6 +46,7 @@ static pthread_mutex_t guardMutex = PTHREAD_MUTEX_INITIALIZER;
 static JavaVM *guardVM;
 static jclass guardClass;
 static jmethodID guardMethod;
+static jmethodID finishGuardMethod;
 
 static int clearException(JNIEnv *env) {
     if (!(*env)->ExceptionCheck(env)) {
@@ -70,6 +71,11 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeBindSessionGuard(JNIEnv *env, j
     if (clearException(env) || !method) {
         return JNI_FALSE;
     }
+    jmethodID finish = (*env)->GetStaticMethodID(env, local, "finishSessionGuard",
+                                               "(Ljava/lang/String;)V");
+    if (clearException(env) || !finish) {
+        return JNI_FALSE;
+    }
     jclass global = (*env)->NewGlobalRef(env, local);
     if (clearException(env) || !global) {
         return JNI_FALSE;
@@ -79,6 +85,7 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeBindSessionGuard(JNIEnv *env, j
         guardVM = vm;
         guardClass = global;
         guardMethod = method;
+        finishGuardMethod = finish;
         global = NULL;
     }
     pthread_mutex_unlock(&guardMutex);
@@ -88,11 +95,11 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeBindSessionGuard(JNIEnv *env, j
     return JNI_TRUE;
 }
 
-int confirmAndroidSessionGuard(const char *swapId) {
+static int callSessionGuard(const char *swapId, int terminal) {
     pthread_mutex_lock(&guardMutex);
     JavaVM *vm = guardVM;
     jclass klass = guardClass;
-    jmethodID method = guardMethod;
+    jmethodID method = terminal ? finishGuardMethod : guardMethod;
     pthread_mutex_unlock(&guardMutex);
     if (!klass) {
         return 0;
@@ -109,7 +116,11 @@ int confirmAndroidSessionGuard(const char *swapId) {
     jboolean allowed = JNI_FALSE;
     jstring id = (*env)->NewStringUTF(env, swapId);
     if (!clearException(env) && id) {
-        allowed = (*env)->CallStaticBooleanMethod(env, klass, method, id);
+        if (terminal) {
+            (*env)->CallStaticVoidMethod(env, klass, method, id);
+        } else {
+            allowed = (*env)->CallStaticBooleanMethod(env, klass, method, id);
+        }
         if (clearException(env)) {
             allowed = JNI_FALSE;
         }
@@ -119,4 +130,12 @@ int confirmAndroidSessionGuard(const char *swapId) {
         (*vm)->DetachCurrentThread(vm);
     }
     return allowed == JNI_TRUE;
+}
+
+int confirmAndroidSessionGuard(const char *swapId) {
+    return callSessionGuard(swapId, 0);
+}
+
+void finishAndroidSessionGuard(const char *swapId) {
+    callSessionGuard(swapId, 1);
 }

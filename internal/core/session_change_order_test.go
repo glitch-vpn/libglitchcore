@@ -128,7 +128,15 @@ func TestSessionChange_AndroidGuardKeepsTrafficHeld(t *testing.T) {
 				close(checking)
 				return <-release
 			}
-			t.Cleanup(func() { confirmSessionGuard = nil })
+			terminal := make(chan string, 1)
+			finishSessionGuard = func(id string) {
+				r.requireEvents(t, "switching xray>xray")
+				terminal <- id
+			}
+			t.Cleanup(func() {
+				confirmSessionGuard = nil
+				finishSessionGuard = nil
+			})
 			if result := r.x.engineStart("xray", request); result != glitchCoreResultSuccess {
 				t.Fatalf("change = %d", result)
 			}
@@ -163,6 +171,14 @@ func TestSessionChange_AndroidGuardKeepsTrafficHeld(t *testing.T) {
 				r.events.waitFor(t, "502", 1)
 				r.requireEvents(t, "switching xray>xray", "failed xray>xray interface", "502")
 				r.requireNothingLeft(t)
+				select {
+				case id := <-terminal:
+					if id != first {
+						t.Fatalf("terminal cleanup was for %q, want %q", id, first)
+					}
+				default:
+					t.Fatal("terminal failure did not schedule platform cleanup")
+				}
 				if scenario.outcome == "timeout" {
 					release <- true
 				}
@@ -182,6 +198,11 @@ func TestSessionChange_AndroidGuardKeepsTrafficHeld(t *testing.T) {
 				r.requireEvents(t, "switching xray>xray", "failed xray>xray superseded", "switching xray>xray", r.server("A"), "switched xray>xray")
 				r.requireCarries(t, "A")
 				release <- true
+			}
+			select {
+			case id := <-terminal:
+				t.Errorf("unexpected terminal cleanup for %q", id)
+			default:
 			}
 		})
 	}
@@ -655,6 +676,13 @@ func TestSessionChange_Identity(t *testing.T) {
 func TestSessionChange_RestoreFailure(t *testing.T) {
 	r := newChangeRig(t, "xray")
 	r.events.forget()
+	errorStatus := make(chan string, 1)
+	setStatusSink(func(code int32, raw string) {
+		if code == EngineError {
+			errorStatus <- raw
+		}
+		r.events.take(code, raw)
+	})
 	atStep(t, "stopped", func() {
 		r.x.current.Load().links = []string{"nonsense://old"}
 	})
@@ -687,6 +715,16 @@ func TestSessionChange_RestoreFailure(t *testing.T) {
 	if snapshot.Engine != "" || snapshot.Open != nil || snapshot.Last == nil ||
 		snapshot.Last.ID != request.Opts[sessionSwapIDOption] || snapshot.Last.Reason != swapFailedRestore {
 		t.Fatalf("replay after a failed restoration: %+v", snapshot)
+	}
+	wantStatus := snapshot.Last.Text
+	if wantStatus == "" {
+		t.Fatal("the terminal replay lost the restore error")
+	}
+	if runtime.GOOS == "android" {
+		wantStatus = androidTerminalSwapStatus
+	}
+	if got := <-errorStatus; got != wantStatus {
+		t.Errorf("502 payload = %q, want %q", got, wantStatus)
 	}
 	r.requireEvents(t, "switching xray>xray", "failed xray>xray restore", "502")
 }
@@ -732,6 +770,9 @@ func TestSessionChange_RestoreFailureWithHeldReader(t *testing.T) {
 			})
 			request := r.request("B")
 			request.Config = "nonsense://new"
+			terminal := make(chan string, 1)
+			finishSessionGuard = func(id string) { terminal <- id }
+			t.Cleanup(func() { finishSessionGuard = nil })
 			if got := r.x.engineStart("xray", request); got != glitchCoreResultSuccess {
 				t.Fatalf("change returned %d", got)
 			}
@@ -763,6 +804,9 @@ func TestSessionChange_RestoreFailureWithHeldReader(t *testing.T) {
 				time.Sleep(5 * tunnelCloseWait)
 				r.requireEvents(t, "switching xray>xray")
 			}
+			if len(terminal) != 0 {
+				t.Fatal("platform cleanup ran before the reader closed")
+			}
 
 			releaseReader()
 			select {
@@ -784,6 +828,18 @@ func TestSessionChange_RestoreFailureWithHeldReader(t *testing.T) {
 				t.Fatal("missing settled replay after teardown")
 			}
 			r.requireNothingLeft(t)
+			if !stop {
+				select {
+				case id := <-terminal:
+					if id != request.Opts[sessionSwapIDOption] {
+						t.Fatalf("platform cleanup was for %q", id)
+					}
+				default:
+					t.Fatal("failed rollback did not schedule platform cleanup")
+				}
+			} else if len(terminal) != 0 {
+				t.Fatal("platform cleanup duplicated the explicit Stop")
+			}
 		})
 	}
 }
