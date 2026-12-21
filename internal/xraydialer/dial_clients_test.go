@@ -38,23 +38,21 @@ func holdListener(t *testing.T) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var mu sync.Mutex
 	var held []net.Conn
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			mu.Lock()
 			held = append(held, conn)
-			mu.Unlock()
 		}
 	}()
 	t.Cleanup(func() {
 		_ = ln.Close()
-		mu.Lock()
-		defer mu.Unlock()
+		<-done
 		for _, conn := range held {
 			_ = conn.Close()
 		}
@@ -80,6 +78,11 @@ func startedInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *inte
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if _, open := probeSockets.Load(inst); open {
+			_ = Close(inst)
+		}
+	})
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -90,23 +93,21 @@ func startedInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *inte
 	return inst, streams[0]
 }
 
-func dialInBackground(inst *xrayCore.Instance) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if conn, _ := DialTCP(ctx, inst, "", "127.0.0.1:9"); conn != nil {
-			_ = conn.Close()
-		}
-	}()
-}
-
-// dialingInstance starts a probe instance and dials through it, so the
-// transport it uses opens a client.
-func dialingInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *internet.MemoryStreamConfig) {
+// dialInBackground keeps the dispatch available until the test closes the
+// probe. Close its sockets first to unblock transport setup and then join it.
+func dialInBackground(t *testing.T, inst *xrayCore.Instance) func() error {
 	t.Helper()
-	inst, stream := startedInstance(t, linkFormat)
-	dialInBackground(inst)
-	return inst, stream
+	stop := startTestDispatch(t, t.Context(), inst, "tcp:127.0.0.1:9", "")
+	closeAndWait := func() error {
+		var err error
+		if _, open := probeSockets.Load(inst); open {
+			err = Close(inst)
+		}
+		stop()
+		return err
+	}
+	t.Cleanup(func() { _ = closeAndWait() })
+	return closeAndWait
 }
 
 func hasGRPCClient(stream *internet.MemoryStreamConfig) *connectivity.State {
@@ -146,11 +147,11 @@ func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
 // A dial has to show up in the linked maps. A renamed xray symbol still
 // links and leaves a map empty, so vet and the build do not catch it.
 func TestLinkedMapsSeeDials(t *testing.T) {
-	t.Parallel()
-	grpcInst, grpcStream := dialingInstance(t, grpcLinkFormat)
-	defer Close(grpcInst)
-	xhttpInst, xhttpStream := dialingInstance(t, xhttpLinkFormat)
-	defer Close(xhttpInst)
+	// Instance construction rewrites Xray's global system dialer state.
+	grpcInst, grpcStream := startedInstance(t, grpcLinkFormat)
+	xhttpInst, xhttpStream := startedInstance(t, xhttpLinkFormat)
+	dialInBackground(t, grpcInst)
+	dialInBackground(t, xhttpInst)
 	waitFor(t, "a gRPC client in the linked map", 3*time.Second, func() bool { return hasGRPCClient(grpcStream) != nil })
 	waitFor(t, "an XHTTP client in the linked map", 3*time.Second, func() bool { return hasXHTTPClient(xhttpStream) })
 }
@@ -159,18 +160,18 @@ func TestLinkedMapsSeeDials(t *testing.T) {
 // attention, builds a client that is refused and then closed, not one that
 // redials for ever.
 func TestLateClientOfAClosedInstanceIsClosed(t *testing.T) {
-	t.Parallel()
 	inst, stream := startedInstance(t, grpcLinkFormat)
 	globalDialerAccess.Lock()
-	dialInBackground(inst)
+	dialInBackground(t, inst)
 	time.Sleep(200 * time.Millisecond)
 	// Close without handing the stream settings to the sweep.
 	sockets, _ := probeSockets.LoadAndDelete(inst)
 	sockets.(*InstanceSockets).Close()
-	if err := inst.Close(); err != nil {
+	err := inst.Close()
+	globalDialerAccess.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
-	globalDialerAccess.Unlock()
 	waitFor(t, "the late client to reach the map", 3*time.Second, func() bool { return hasGRPCClient(stream) != nil })
 	waitFor(t, "the late client to be closed", 4*time.Second, func() bool { return hasGRPCClient(stream) == nil })
 	time.Sleep(2 * time.Second)
@@ -244,9 +245,8 @@ func TestLinkedMutexesGuardXraysMaps(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			inst, stream := startedInstance(t, c.format)
-			defer Close(inst)
 			c.mutex.Lock()
-			dialInBackground(inst)
+			dialInBackground(t, inst)
 			time.Sleep(300 * time.Millisecond)
 			during := c.has(stream)
 			c.mutex.Unlock()
@@ -265,15 +265,16 @@ func TestLinkedMutexesGuardXraysMaps(t *testing.T) {
 // The sweep takes the clients of a closed instance and leaves another
 // instance's alone.
 func TestSweepTakesAClosedInstancesClientsOnly(t *testing.T) {
-	t.Parallel()
 	for _, linkFormat := range []string{grpcLinkFormat, xhttpLinkFormat} {
-		live, liveStream := dialingInstance(t, linkFormat)
-		closed, closedStream := dialingInstance(t, linkFormat)
+		live, liveStream := startedInstance(t, linkFormat)
+		closed, closedStream := startedInstance(t, linkFormat)
+		closeLive := dialInBackground(t, live)
+		closeClosed := dialInBackground(t, closed)
 		has := func(stream *internet.MemoryStreamConfig) bool {
 			return hasGRPCClient(stream) != nil || hasXHTTPClient(stream)
 		}
 		waitFor(t, "both instances to open a client", 3*time.Second, func() bool { return has(liveStream) && has(closedStream) })
-		if err := Close(closed); err != nil {
+		if err := closeClosed(); err != nil {
 			t.Fatal(err)
 		}
 		waitFor(t, "the closed instance's client to be taken", 2*sweepTick+time.Second, func() bool { return !has(closedStream) })
@@ -283,7 +284,9 @@ func TestSweepTakesAClosedInstancesClientsOnly(t *testing.T) {
 		if linkFormat == xhttpLinkFormat && !hasXHTTPClient(liveStream) {
 			t.Fatal("the live instance's XHTTP client is gone")
 		}
-		_ = Close(live)
+		if err := closeLive(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -352,9 +355,7 @@ func TestClosedClientRefusesAStream(t *testing.T) {
 // A handler that wraps another, as the managed mux's does, still gives up the
 // wrapped handler's stream settings.
 func TestStreamSettingsReachWrappedHandlers(t *testing.T) {
-	t.Parallel()
-	inst, stream := dialingInstance(t, grpcLinkFormat)
-	defer Close(inst)
+	inst, stream := startedInstance(t, grpcLinkFormat)
 	manager := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
 	handlers := manager.ListHandlers(context.Background())
 	if len(handlers) != 1 {

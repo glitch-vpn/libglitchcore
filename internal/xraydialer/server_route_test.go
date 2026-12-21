@@ -63,15 +63,15 @@ func startRoutedSession(t *testing.T, res *xrayconfig.BuildResult, servers, dire
 		t.Fatal(err)
 	}
 	sockets.SetSession(inst)
-	if err := inst.Start(); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		sockets.Close()
 		_ = Close(inst)
 		sockets.WaitForHops()
 		EndSession(inst)
 	})
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
 	return inst
 }
 
@@ -177,13 +177,8 @@ func requireSockets(t *testing.T, inst *xrayCore.Instance, network string, opene
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	go func() {
-		if conn, err := Dial(ctx, inst, "", network, "flow.test:443"); err == nil {
-			_, _ = conn.Write([]byte("hello"))
-			<-ctx.Done()
-			_ = conn.Close()
-		}
-	}()
+	stop := startTestDispatch(t, ctx, inst, network+":flow.test:443", "hello")
+	defer stop()
 	missing := slices.Clone(want)
 	for len(missing) > 0 {
 		for _, socket := range opened() {
@@ -254,7 +249,6 @@ func TestEveryDirectSocketTakesTheWayOutAsItOpens(t *testing.T) {
 		opened()
 		for _, network := range []string{"tcp", "udp"} {
 			requireSockets(t, inst, network, opened, []openedSocket{{network, "198.51.100.9:443", name}})
-			time.Sleep(20 * time.Millisecond)
 			opened()
 		}
 	}
