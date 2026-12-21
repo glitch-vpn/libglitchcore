@@ -38,7 +38,9 @@ func TestServiceStartReplyCannotDisplaceANewerSubscription(t *testing.T) {
 	finished := make(chan error, 1)
 	go func() { finished <- serviceEngineStart("xray", EngineStartRequest{}) }()
 	<-requestRead
-	useServiceProcess(2)
+	if !relayServiceEvents(answeringEventPipe(), 2, serviceProcessVersion.Load(), func() {}, func() {}) {
+		t.Fatal("the new service did not subscribe")
+	}
 	close(writeReply)
 	if err := <-finished; err != nil {
 		t.Fatal(err)

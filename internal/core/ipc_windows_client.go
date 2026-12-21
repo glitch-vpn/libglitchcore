@@ -48,13 +48,11 @@ var (
 	serviceProcessMu      sync.Mutex
 )
 
-func useServiceProcess(processID uint32) {
-	serviceProcessMu.Lock()
+func setServiceProcessLocked(processID uint32) {
 	last := serviceProcess.Swap(processID)
 	if last != processID {
 		serviceProcessVersion.Add(1)
 	}
-	serviceProcessMu.Unlock()
 	if last != 0 && last != processID {
 		emitServiceGone()
 	}
@@ -64,15 +62,10 @@ func useServiceProcess(processID uint32) {
 // Other command replies can only discover a process when none is tracked.
 func observeServiceProcess(processID uint32, version uint64, freshStart bool) {
 	serviceProcessMu.Lock()
+	defer serviceProcessMu.Unlock()
 	last := serviceProcess.Load()
-	changed := processID != 0 && processID != last && serviceProcessVersion.Load() == version && (last == 0 || freshStart)
-	if changed {
-		serviceProcess.Store(processID)
-		serviceProcessVersion.Add(1)
-	}
-	serviceProcessMu.Unlock()
-	if changed && last != 0 {
-		emitServiceGone()
+	if processID != 0 && serviceProcessVersion.Load() == version && (last == 0 || freshStart) {
+		setServiceProcessLocked(processID)
 	}
 }
 
@@ -90,19 +83,15 @@ func reportServiceProcessGone(lookUp func() (uint32, error)) {
 		return
 	}
 	serviceProcessMu.Lock()
-	gone := current != last && serviceProcessVersion.Load() == version && serviceProcess.CompareAndSwap(last, 0)
-	if gone {
-		serviceProcessVersion.Add(1)
-	}
-	serviceProcessMu.Unlock()
-	if gone {
-		emitServiceGone()
+	defer serviceProcessMu.Unlock()
+	if current != last && serviceProcessVersion.Load() == version {
+		setServiceProcessLocked(0)
 	}
 }
 
 func emitServiceGone() {
 	if ctl := globalController.Load(); ctl != nil {
-		ctl.emitStatus(ServiceGone, "[service] Gone")
+		ctl.sendStatus(ServiceGone, "[service] Gone", true)
 	}
 }
 
@@ -138,13 +127,13 @@ func runServiceEventLoop(dial func() (net.Conn, uint32, error), processID func()
 		}
 		reportServiceProcessGone(processID)
 		started := time.Now()
+		version := serviceProcessVersion.Load()
 		conn, servedBy, err := dial()
 		if err != nil {
 			logfmt.Warnf("[IPC] dial event pipe failed: %v", err)
-		} else if relayServiceEvents(conn, invalidate, func() {
-			useServiceProcess(servedBy)
+		} else if relayServiceEvents(conn, servedBy, version, invalidate, func() {
 			if ctl := globalController.Load(); subscribedBefore && ctl != nil {
-				ctl.emitStatus(ServiceReattached, "[service] Reattached")
+				ctl.sendStatus(ServiceReattached, "[service] Reattached", true)
 			}
 			subscribedBefore = true
 		}) && time.Since(started) >= retryDelay {
@@ -160,7 +149,7 @@ func runServiceEventLoop(dial func() (net.Conn, uint32, error), processID func()
 
 // relayServiceEvents subscribes on conn and relays what arrives until the pipe
 // ends. It calls subscribed at the first frame, and reports whether one came.
-func relayServiceEvents(conn net.Conn, invalidate, subscribed func()) bool {
+func relayServiceEvents(conn net.Conn, servedBy uint32, version uint64, invalidate, subscribed func()) bool {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(serviceSubscribeLimit))
 	// The service reads who subscribes once a byte has arrived.
@@ -168,32 +157,52 @@ func relayServiceEvents(conn net.Conn, invalidate, subscribed func()) bool {
 		logfmt.Warnf("[IPC] event pipe write error: %v", err)
 		return false
 	}
-	defer invalidate()
+	defer func() {
+		serviceProcessMu.Lock()
+		defer serviceProcessMu.Unlock()
+		if serviceProcessVersion.Load() == version {
+			invalidate()
+		}
+	}()
 	answered := false
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	for scanner.Scan() {
 		if !answered {
-			answered = true
 			_ = conn.SetDeadline(time.Time{})
+		}
+		var evt serviceStatusEvent
+		parseErr := json.Unmarshal(scanner.Bytes(), &evt)
+		serviceProcessMu.Lock()
+		tracked, currentVersion := serviceProcess.Load(), serviceProcessVersion.Load()
+		// A command can discover the same authenticated process during this
+		// dial. More than one intervening change may have retired its PID.
+		if !answered && tracked == servedBy && currentVersion == version+1 {
+			version = currentVersion
+		}
+		if servedBy == 0 || currentVersion != version || answered && tracked != servedBy {
+			serviceProcessMu.Unlock()
+			return answered
+		}
+		if !answered {
+			setServiceProcessLocked(servedBy)
+			version = serviceProcessVersion.Load()
+			answered = true
 			subscribed()
 		}
-		line := scanner.Bytes()
-		var evt serviceStatusEvent
-		if err := json.Unmarshal(line, &evt); err != nil {
-			logfmt.Warnf("[IPC] parse event failed: %v", err)
-			continue
+		if parseErr == nil {
+			if evt.Type == ownTrafficInvalidationType {
+				invalidate()
+			} else if evt.Code != OwnTrafficEvent {
+				// The client owns leases and their generation counter.
+				if ctl := globalController.Load(); ctl != nil && relayedLogPasses(evt.Code, evt.Message) {
+					ctl.sendStatus(evt.Code, evt.Message, true)
+				}
+			}
 		}
-		if evt.Type == ownTrafficInvalidationType {
-			invalidate()
-			continue
-		}
-		// The client owns leases and their public generation counter.
-		if evt.Code == OwnTrafficEvent {
-			continue
-		}
-		if ctl := globalController.Load(); ctl != nil && relayedLogPasses(evt.Code, evt.Message) {
-			ctl.emitStatus(evt.Code, evt.Message)
+		serviceProcessMu.Unlock()
+		if parseErr != nil {
+			logfmt.Warnf("[IPC] parse event failed: %v", parseErr)
 		}
 	}
 	if err := scanner.Err(); err != nil {

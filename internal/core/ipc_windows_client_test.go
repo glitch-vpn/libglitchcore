@@ -250,9 +250,57 @@ func collectServiceCodes(t *testing.T) func() []int32 {
 	})
 	t.Cleanup(func() { setStatusSink(nil) })
 	return func() []int32 {
+		drained := make(chan struct{})
+		deferredStatus.offer(statusEvent{callback: func(int32, string) { close(drained) }}, true)
+		select {
+		case <-drained:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the IPC status queue did not drain")
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]int32(nil), codes...)
+	}
+}
+
+func TestServiceEventPipeKeepsTheFirstFrameFromAGreeingProcess(t *testing.T) {
+	codes := collectServiceCodes(t)
+	serviceProcess.Store(1)
+	version := serviceProcessVersion.Load()
+	answerServiceCommands(t, 2, `{"ok":true}`)
+	if err := serviceEngineStart("xray", EngineStartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if !relayServiceEvents(answeringEventPipe(), 2, version, func() {}, func() {}) {
+		t.Fatal("the pipe agreed with the process that took the start")
+	}
+	if got := codes(); fmt.Sprint(got) != fmt.Sprint([]int32{ServiceGone}) || serviceProcess.Load() != 2 {
+		t.Fatalf("events = %v, process = %d", got, serviceProcess.Load())
+	}
+}
+
+func TestServiceEventPipeDoesNotHoldTheProcessLockInTheStatusSink(t *testing.T) {
+	collectServiceCodes(t)
+	reentered := make(chan struct{})
+	setStatusSink(func(code int32, _ string) {
+		if code == EngineError {
+			reportServiceProcessGone(func() (uint32, error) { return 1, nil })
+			close(reentered)
+		}
+	})
+	client, server := net.Pipe()
+	_ = server.SetDeadline(time.Now().Add(5 * time.Second))
+	go func() {
+		defer server.Close()
+		if _, err := server.Read(make([]byte, 1)); err == nil {
+			_, _ = fmt.Fprintf(server, "{\"code\":%d}\n", EngineError)
+		}
+	}()
+	relayServiceEvents(client, 1, serviceProcessVersion.Load(), func() {}, func() {})
+	select {
+	case <-reentered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relayed event could not reenter service process tracking")
 	}
 }
 
@@ -399,7 +447,7 @@ func TestASilentEventPipeIsGivenUp(t *testing.T) {
 			}
 			done := make(chan bool, 1)
 			go func() {
-				done <- relayServiceEvents(client, func() {}, func() { t.Error("subscribed to a silent pipe") })
+				done <- relayServiceEvents(client, 1, serviceProcessVersion.Load(), func() {}, func() { t.Error("subscribed to a silent pipe") })
 			}()
 			select {
 			case answered := <-done:
@@ -408,6 +456,77 @@ func TestASilentEventPipeIsGivenUp(t *testing.T) {
 				}
 			case <-time.After(serviceSubscribeLimit + 3*time.Second):
 				t.Fatal("the client waits on a silent pipe")
+			}
+		})
+	}
+}
+
+func TestServiceEventPipeCannotRetakeAStartedSession(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		subscribed bool
+		reusedPID  bool
+	}{
+		{name: "delayed first frame"},
+		{name: "buffered after subscription", subscribed: true},
+		{name: "same PID after another process", subscribed: true, reusedPID: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			codes := collectServiceCodes(t)
+			serviceProcess.Store(1)
+			version := serviceProcessVersion.Load()
+			client, server := net.Pipe()
+			defer server.Close()
+			_ = server.SetDeadline(time.Now().Add(5 * time.Second))
+			subscribed := make(chan struct{})
+			done := make(chan bool, 1)
+			invalidations := 0
+			go func() {
+				done <- relayServiceEvents(client, 1, version, func() { invalidations++ }, func() { close(subscribed) })
+			}()
+			if _, err := server.Read(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			if test.subscribed {
+				if _, err := io.WriteString(server, ownTrafficInvalidationLine); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-subscribed:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the first process did not subscribe")
+				}
+			}
+			start := func(process uint32) {
+				t.Helper()
+				answerServiceCommands(t, process, `{"ok":true}`)
+				if err := serviceEngineStart("xray", EngineStartRequest{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start(2)
+			wantProcess, wantGone := uint32(2), []int32{ServiceGone}
+			if test.reusedPID {
+				start(1)
+				wantProcess, wantGone = 1, append(wantGone, ServiceGone)
+			}
+			if _, err := io.WriteString(server, fmt.Sprintf("{\"code\":%d}\n%s", EngineError, ownTrafficInvalidationLine)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case answered := <-done:
+				if answered != test.subscribed {
+					t.Errorf("answered = %v, want %v", answered, test.subscribed)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the overtaken pipe did not close")
+			}
+			wantInvalidations := 0
+			if test.subscribed {
+				wantInvalidations = 1
+			}
+			if got := codes(); fmt.Sprint(got) != fmt.Sprint(wantGone) || serviceProcess.Load() != wantProcess || invalidations != wantInvalidations {
+				t.Fatalf("events = %v, process = %d, invalidations = %d", got, serviceProcess.Load(), invalidations)
 			}
 		})
 	}
