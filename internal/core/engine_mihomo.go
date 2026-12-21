@@ -289,6 +289,8 @@ type mihomoRun struct {
 	carried mihomoTraffic
 	flows   flowBook
 	ingress flowBook
+	udp     mihomoUDP
+	dns     mihomoDNSRelay
 	life    context.Context
 	endLife context.CancelFunc
 	leave   sync.Once
@@ -453,6 +455,12 @@ func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
 	}
 	r.parsed++
 	r.followOutbounds(cfg)
+	if r.inbound.Tun != nil && r.bridge == nil {
+		if err := r.bindDNS(cfg); err != nil {
+			closeMihomoOutbounds(cfg.Proxies, cfg.Providers)
+			return nil, err
+		}
+	}
 	return cfg, nil
 }
 
@@ -478,6 +486,7 @@ func (r *mihomoRun) begin(t *tunnel) {
 
 // apply has mihomo run the config parsed last. The caller holds mihomoConfigMu.
 func (r *mihomoRun) apply(force bool) {
+	r.guardUDP()
 	applyMihomoConfig(r.config, r.inbound, r.bridge != nil, r.session.opts.routing, force)
 	r.resolvers = []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
 }
@@ -486,10 +495,13 @@ func (r *mihomoRun) traffic() (rx, tx uint64) { return r.carried.proxied() }
 
 func (r *mihomoRun) close() {
 	r.leave.Do(func() {
+		r.udp.seal()
 		r.endLife()
+		r.dns.pause()
 		r.ingress.end(everyFlow)
 		r.flows.end(everyFlow)
 		r.ingress.waitClosed()
+		r.udp.wait()
 		mihomoConfigMu.Lock()
 		switch mihomoRuns {
 		case r:

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/common/buf"
 	N "github.com/metacubex/mihomo/common/net"
 	mihomoCfg "github.com/metacubex/mihomo/config"
@@ -127,6 +128,22 @@ func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata
 }
 
 func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
+	if source, tun := metadata.RawSrcAddr.(mihomoUDPSource); tun {
+		if source.owner != &o.run.udp || !o.run.udp.start() {
+			return outbound.NewReject().ListenPacketContext(ctx, metadata)
+		}
+		defer o.run.udp.active.Done()
+		conn, err := o.listenPacket(ctx, metadata)
+		// A failed dial is retried by mihomo even after cancellation.
+		if err != nil && o.run.life.Err() != nil {
+			return outbound.NewReject().ListenPacketContext(ctx, metadata)
+		}
+		return conn, err
+	}
+	return o.listenPacket(ctx, metadata)
+}
+
+func (o *followedOutbound) listenPacket(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
 	if o.run.life.Err() != nil {
 		return nil, errSessionEnded
 	}
@@ -136,7 +153,8 @@ func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.
 	if err != nil || ofNoUser(metadata) {
 		return conn, err
 	}
-	flow := &mihomoUDPFlow{PacketConn: conn, outbound: o}
+	_, fromTunnel := metadata.RawSrcAddr.(mihomoUDPSource)
+	flow := &mihomoUDPFlow{PacketConn: conn, outbound: o, fromTunnel: fromTunnel}
 	if !o.run.flows.add(flow) {
 		_ = flow.Close()
 		return nil, errSessionEnded
@@ -224,7 +242,8 @@ func (c *mihomoTCPFlow) Upstream() any { return c.Conn }
 // outbound its first one took.
 type mihomoUDPFlow struct {
 	C.PacketConn
-	outbound *followedOutbound
+	outbound   *followedOutbound
+	fromTunnel bool
 }
 
 func (c *mihomoUDPFlow) carrier() *followedOutbound { return c.outbound }
@@ -247,9 +266,29 @@ func (c *mihomoUDPFlow) WaitReadFrom() ([]byte, func(), net.Addr, error) {
 }
 
 func (c *mihomoUDPFlow) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if c.fromTunnel {
+		if !c.outbound.run.udp.start() {
+			return 0, errSessionEnded
+		}
+		defer c.outbound.run.udp.active.Done()
+	}
 	n, err := c.PacketConn.WriteTo(b, addr)
 	c.outbound.count.sent(int64(n))
 	return n, err
+}
+
+func (c *mihomoUDPFlow) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
+	if !c.fromTunnel {
+		return c.PacketConn.ResolveUDP(ctx, metadata)
+	}
+	run := c.outbound.run
+	if !run.udp.start() {
+		return errSessionEnded
+	}
+	defer run.udp.active.Done()
+	dial, done := run.dialContext(ctx)
+	defer done()
+	return c.PacketConn.ResolveUDP(dial, metadata)
 }
 
 func (c *mihomoUDPFlow) Upstream() any { return c.PacketConn }
