@@ -129,7 +129,8 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 500–507 | Engine lifecycle | text; `[<engine>] <what>`. 504 ends with `: TUN still open` when the tunnel did not close within the stop's 5 s: an old reader can still take packets from the platform's TUN |
 | 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first) and the service has answered, so what was set on the service is to be set again |
 | 509 | ServiceGone | text `[service] Gone`; Windows client builds: the service process that took the client's last subscription or engine start is no longer the service's (not running, uninstalled, or another process id). Once for each process, within half a second of its end, and before 508 when another process took its place. A pipe that breaks, is busy or refuses access with the same process behind it says nothing. It tells nothing about a session: the caller asks `EngineIsRunning` |
-| 510 | SessionSwapEvent | `{"phase":"switching"\|"switched"\|"failed","engine","from"[,"reason":"start"\|"superseded"][,"text"]}` — the steps of a change of session under a standing tunnel, see *Changing the session*. `text` comes with `start` |
+| 510 | SessionSwapEvent | `{"id","instance","revision","phase","engine","from"[,"reason","text"]}` — see *Changing the session* |
+| 511 | SessionSnapshotEvent | `{"instance","revision","engine"[,"open","last"]}` — the session and its latest change at the end of a replay |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
 | 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
 
@@ -217,18 +218,37 @@ itself: netlink, which its monitor needs, is closed to apps on Android.
 
 ### Changing the session
 
-`EngineStart` with the opt `"swap":"1"` puts a session in the place of the
-running one, of the same engine or the other, and the tunnel stands through it
-(`session_change.go`, `session_handover.go`). It is no reconnect: not one of
-500–504 is sent, so the hotspot, the clock and the app's status do not move.
+`EngineStart` with `"swap":"1"` and a unique `swapId` in the options requests
+a new session under a standing tunnel. The ID is 1 to 64 ASCII letters, digits,
+underscores or hyphens. The library and the Windows service both advertise
+`sessionSwapId`. A missing or malformed ID or unsupported service gives 3.
 
+- Each 510 echoes the request ID as `id`. Its `revision` increases within one
+  controller `instance`. A replay repeats the opening with its original revision.
+  The owner's 511 names the running `engine` (empty for none), the `open` 510
+  if any and the `last` terminal 510 until a stop or fresh session. A client
+  matches a result by ID, even when it missed the opening. The Windows service
+  acknowledges replay with `sessionSnapshot: true`; the 511 itself is sent
+  through the event pipe. A replay during start, stop or rollback teardown sends 511 with its
+  settled state after the final lifecycle event. A successful reply without data identifies an older
+  service, so the library emits 511 with `{"legacy":true}` for legacy
+  reconciliation. An unanswered or malformed reply says nothing about whether
+  an engine runs.
 - It answers 3 (`glitchCoreResultReplace`), with nothing touched and nothing
   said, when the tunnel cannot stand: no session is up, either side is a proxy
-  session, the request brings a new `tunFd`, or `tunnelSpec` differs. The
+  session, the request brings a new `tunFd`, `tunnelSpec` differs, or xray
+  would take a core-owned adapter outside Windows. A Windows client with the
+  experimental own-traffic capability also replaces when the old or new
+  session uses a policy, so the DLL and service install it on a fresh start. The
   caller then stops and starts, with its hold (*Traffic block*). The
   tun2socks variant always answers 3 and lacks the capability `sessionSwap`. A
   Windows client asks the service whether it knows the opt (`ping`) before it
-  sends it, and answers 3 itself for one that does not.
+  sends it, and answers 3 itself for one that does not. The command must reach
+  the same process that answered the capability question.
+- A Windows event subscription is installed against the service process
+  version captured before dialing. A command that discovers the same PID
+  during the dial can confirm that subscription. Once it stands, later frames
+  go into the status queue only while that process version still owns it.
 - Every other answer begins a change: 510 `switching`, then one end, before
   the next change begins. `switched` comes after 304 and the new session's 302,
   and 303 follows once its link is up; stats (300) are the old session's before
@@ -241,17 +261,36 @@ running one, of the same engine or the other, and the tunnel stands through it
   datagrams while the old engine closes and the new one starts. The tunnel and
   its routes stand throughout. All old connections close, including direct
   ones. A later change takes over the waiting flows. If neither engine can be
-  started, the tunnel keeps holding traffic until another change succeeds or
-  the caller stops.
-- The new engine takes flows as soon as it runs. Its link state comes from
+  started, the core ends the session and closes the tunnel before sending
+  `failed` with reason `restore`, then 502. The last failure remains in 511.
+  If Stop wins while rollback waits for the reader, it sends 503 then 504,
+  marked `TUN still open` if the close is still in progress.
+- Android advertises `androidSessionGuard` with same-tunnel changes. The
+  service confirms the standing interface through JNI by `swapId` before
+  the candidate or a restored engine takes held traffic. A missing or refused
+  confirmation or its three-second deadline closes the tunnel before 510
+  `failed/interface`, then 502. Stop and newer changes invalidate the
+  confirmation while the platform call runs outside the core locks.
+  For `interface` and `restore`, JNI queues release of the matching service
+  descriptor after native teardown, before the terminal 510. This runs even
+  when no Dart isolate is attached or the permission check is still waiting.
+  Their Android 502 carries the reserved payload `{"androidTerminalSwap":true}`
+  because it can reach a different status port. The terminal 510 and 511
+  replay retain the error text. Windows 502 still carries the error text.
+- The engine's link state comes from
   liveness after the change. Delivery of the lifecycle events is serialized
   by `turn`; the sink must avoid calling start, stop or replay from them.
+- Each mihomo run owns its TUN datagram NAT keys and rejects
+  packets from other runs before routing. On close, wait for admitted network
+  operations and replies, since mihomo may never release every queued packet.
+  DNS transports belong to one parsed config and retire before it is replaced.
 - Mihomo holds one config for the process. A liveness reset suspends its
   tunnel while applying the config. The reset's `mihomoGate` holds traffic
   through that interval.
 - The service stages a change's geo files in the running session's own folder
-  when they are the same, and never removes the folder of a session that runs
-  or is about to.
+  when they are the same. Starts serialize staging through registration. A
+  sweep keeps the folders of the current session and of every start or change
+  worker still running, including one superseded while it opened its lists.
 
 ### Fake addresses
 
