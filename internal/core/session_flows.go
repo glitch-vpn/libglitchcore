@@ -42,8 +42,8 @@ func (b *flowBook) forget(flow sessionFlow) {
 	}
 }
 
-// end closes the open flows that refuses picks. Each call must include every
-// flow the book has already retired.
+// end closes the open flows selected by refuses. It must also reject flows
+// that the book has already retired.
 func (b *flowBook) end(refuses func(sessionFlow) bool) {
 	b.mu.Lock()
 	b.refuses = refuses

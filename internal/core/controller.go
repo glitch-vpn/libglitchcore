@@ -101,7 +101,8 @@ const (
 // CoreController runs one session at a time (current). The tunnel's fields are
 // typed by packages a build may exclude, so they come embedded.
 type CoreController struct {
-	// coreMutex serializes starts, changes and stops.
+	// coreMutex is held for the body of each start, change and stop.
+	// A change releases it while Android checks the prepared tunnel.
 	coreMutex sync.Mutex
 	// pendingChange owns the prepared engine while Android checks the TUN with coreMutex released.
 	pendingChange *engineSession
