@@ -32,8 +32,9 @@ type engineStarts struct {
 }
 
 type engineStart struct {
-	engine string
-	mark   int64
+	engine       string
+	mark         int64
+	geoAssetsDir string
 }
 
 // errStopSuperseded: the instance running was started after the stop was
@@ -117,12 +118,12 @@ func (x *CoreController) engaged(engine string) bool {
 // have closed that fd and its number gone to something else. done closes the
 // copy unless the engine took it, and ends the count, when the start's
 // goroutine returns.
-func (x *CoreController) beginStart(engine string, tunFd int) (mark int64, tun *tunCopy, done func(), err error) {
+func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, tun *tunCopy, done func(), err error) {
 	if tun, err = copyRequestTun(tunFd); err != nil {
 		return 0, nil, nil, err
 	}
 	mark = x.sessionGen.Load()
-	start := engineStart{engine, mark}
+	start.mark = mark
 	x.starts.begin(start)
 	noteReplaceStart(mark)
 	return mark, tun, func() {
@@ -215,7 +216,7 @@ func (x *CoreController) startSession(engine string, req EngineStartRequest, lin
 		x.emitEngineError(label, "invalid config", err)
 		return glitchCoreResultError
 	}
-	mark, tun, done, err := x.beginStart(engine, req.TunFD)
+	mark, tun, done, err := x.beginStart(engineStart{engine: engine, geoAssetsDir: o.geoAssetsDir}, req.TunFD)
 	if err != nil {
 		x.emitStatus(EngineError, startFailureText(label, err))
 		return glitchCoreResultError

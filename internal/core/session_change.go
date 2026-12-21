@@ -45,22 +45,6 @@ type sessionChange struct {
 	invalid      string
 }
 
-// geoFoldersInUse are the folders the running session and the one to take its
-// place read their geo lists from, and running the first of them: mihomo reads
-// them again whenever its server connections are reset.
-func (x *CoreController) geoFoldersInUse() (running string, all []string) {
-	x.turn.Lock()
-	defer x.turn.Unlock()
-	if s := x.current.Load(); s != nil && s.mark == x.sessionGen.Load() {
-		running = s.opts.geoAssetsDir
-		all = append(all, running)
-	}
-	if x.change != nil {
-		all = append(all, x.change.geoAssetsDir)
-	}
-	return running, all
-}
-
 func (c *sessionChange) event(phase, reason, text string) sessionSwapEvent {
 	return sessionSwapEvent{Phase: phase, Engine: c.engine, From: c.from, Reason: reason, Text: text}
 }
@@ -133,7 +117,7 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 		return glitchCoreResultError
 	}
 
-	start := engineStart{mark: s.mark}
+	start := engineStart{mark: s.mark, geoAssetsDir: change.geoAssetsDir}
 	x.starts.begin(start)
 	noteReplaceStart(start.mark)
 	go func() {

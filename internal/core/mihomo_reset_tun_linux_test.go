@@ -28,7 +28,7 @@ func TestMihomoResetRetainsTun(t *testing.T) {
 		return open(options)
 	})
 	var x CoreController
-	mark, tun, done, err := x.beginStart("mihomo", pair[0])
+	mark, tun, done, err := x.beginStart(engineStart{engine: "mihomo"}, pair[0])
 	if err != nil {
 		t.Fatal(err)
 	}

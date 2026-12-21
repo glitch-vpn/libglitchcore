@@ -87,7 +87,7 @@ func TestXrayTraffic_ReadsRaceASessionEnding(t *testing.T) {
 // The plugin asks which engine runs from the UI thread, during a connect too.
 func TestXrayRunning_AnswersWhileAStartHoldsTheCore(t *testing.T) {
 	x := &CoreController{}
-	x.starts.begin(engineStart{"xray", 0})
+	x.starts.begin(engineStart{engine: "xray"})
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
 

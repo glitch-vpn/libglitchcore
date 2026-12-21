@@ -39,7 +39,7 @@ func TestMihomoStart_FailedStartClosesTunDup(t *testing.T) {
 
 			t.Cleanup(func() { applyGeoAssetsDir("") })
 			x := &CoreController{}
-			mark, tun, done, err := x.beginStart("mihomo", int(platformFd.Fd()))
+			mark, tun, done, err := x.beginStart(engineStart{engine: "mihomo"}, int(platformFd.Fd()))
 			if err != nil {
 				t.Fatalf("beginStart: %v", err)
 			}
