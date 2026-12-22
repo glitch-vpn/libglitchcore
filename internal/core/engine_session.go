@@ -86,6 +86,19 @@ func (s *engineStarts) anyLocked(matches func(engineStart) bool) bool {
 	return false
 }
 
+// startingUnder names an engine whose start under the generation is in flight.
+// A change of session names none.
+func (s *engineStarts) startingUnder(mark int64) (engine string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for start := range s.inFlight {
+		if start.mark == mark && start.engine != "" {
+			return start.engine, true
+		}
+	}
+	return "", false
+}
+
 // awaitBefore returns once every start that began under a generation before
 // stopGen has returned. Such a start ended with the generation and gives up as
 // soon as it gets coreMutex, which a later start may hold first.
@@ -147,7 +160,10 @@ func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, t
 	noteReplaceStart(mark)
 	return mark, tun, func() {
 		tun.release()
+		x.turn.Lock()
+		defer x.turn.Unlock()
 		x.starts.end(start)
+		x.settleSnapshot()
 	}, nil
 }
 
@@ -429,11 +445,16 @@ func (x *CoreController) stopSessionLocked(engine string) int32 {
 	}
 	x.clearSessionChanges()
 	x.stopStats()
+	x.stopping++
+	x.stoppingLabel = label
 	stopGen := x.endCurrentSession()
 	x.emitStatus(EngineDisconnecting, fmt.Sprintf("[%s] Disconnecting", label))
 	go func() {
 		if err := x.closeSessionBefore(engine, stopGen); errors.Is(err, errStopSuperseded) {
 			log.Printf("[%s] a start after this stop owns the engine; leaving it", label)
+			x.turn.Lock()
+			x.stopSettled()
+			x.turn.Unlock()
 			return
 		}
 		x.starts.awaitBefore(stopGen)
@@ -453,6 +474,7 @@ func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 	defer x.coreMutex.Unlock()
 	x.turn.Lock()
 	defer x.turn.Unlock()
+	defer x.stopSettled()
 	later := x.current.Load()
 	if later != nil && later.mark >= stopGen || x.starts.any(func(start engineStart) bool { return start.mark >= stopGen }) {
 		log.Printf("[%s] a start after this stop owns an engine; not reporting disconnected", label)
@@ -464,6 +486,21 @@ func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 	}
 	x.emitStatus(EngineDisconnected, text)
 	x.emitPendingSessionSnapshot("")
+}
+
+// stopSettled ends the count of a stop. Caller holds turn.
+func (x *CoreController) stopSettled() {
+	x.stopping--
+	x.settleSnapshot()
+}
+
+// settleSnapshot sends the snapshot a replay is owed once nothing is left that
+// could: a stop leaves its end to a later start, and that start can have failed
+// before the replay came, or have found another engine. Caller holds turn.
+func (x *CoreController) settleSnapshot() {
+	if _, starting := x.starts.startingUnder(x.sessionGen.Load()); !starting && x.stopping == 0 && x.current.Load() == nil {
+		x.emitPendingSessionSnapshot("")
+	}
 }
 
 // tunStillOpen: a stop gave up waiting for the tunnel to close, so a reader

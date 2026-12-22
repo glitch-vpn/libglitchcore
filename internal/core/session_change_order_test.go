@@ -580,6 +580,7 @@ func TestSessionReplay_WaitsForTheLifecycleToSettle(t *testing.T) {
 	x.replaySession()
 	x.coreMutex.Unlock()
 	want(EngineDisconnecting, "")
+	want(EngineDisconnecting, "")
 	want(EngineDisconnected, "")
 	want(SessionSnapshotEvent, "")
 
@@ -595,6 +596,142 @@ func TestSessionReplay_WaitsForTheLifecycleToSettle(t *testing.T) {
 	if len(events) != 0 {
 		t.Fatal("replay emitted an extra lifecycle or snapshot event")
 	}
+}
+
+// A start can end without a word of its own, on the engine it found running.
+func TestSessionReplay_OfAStartThatEndsInSilence(t *testing.T) {
+	x := new(CoreController)
+	attached := recordReplay(t)
+	_, _, done, err := x.beginStart(engineStart{engine: "xray"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.replaySession()
+	done()
+	attached.require(t, "500 [Xray] Connecting", "500 [Xray] Connecting", "511 ")
+}
+
+// A client that attaches during a start hears connecting, and then how the
+// start ended. One that attaches once the start is stopped hears of the stop.
+func TestSessionReplay_DuringAStart(t *testing.T) {
+	stop := func(x *CoreController) { x.stopSession("xray") }
+	failure := errors.New("test failed start")
+	up := []string{"501 [Xray] Connected", "511 xray"}
+	failed := []string{"502 [Xray] Failed to start: test failed start", "511 "}
+	stopped := []string{"503 [Xray] Disconnecting", "504 [Xray] Disconnected", "511 "}
+	for _, test := range []struct {
+		name      string
+		launching bool
+		stop      func(*CoreController)
+		// The client attaches once the start is stopped and has not returned.
+		late    bool
+		failure error
+		end     []string
+	}{
+		{name: "waiting, comes up", end: up},
+		{name: "waiting, fails", failure: failure, end: failed},
+		{name: "waiting, is stopped", stop: stop, end: stopped},
+		{name: "waiting, was stopped", stop: stop, late: true, end: stopped},
+		{name: "launching, comes up", launching: true, end: up},
+		{name: "launching, fails", launching: true, failure: failure, end: failed},
+		{name: "launching, is stopped", launching: true, stop: stop, end: stopped},
+		{name: "launching, was stopped", launching: true, stop: stop, late: true, end: stopped},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			x := new(CoreController)
+			t.Cleanup(x.closeCurrent)
+			launching, launched := make(chan struct{}), make(chan struct{})
+			finishLaunch := sync.OnceFunc(func() { close(launched) })
+			t.Cleanup(finishLaunch)
+			release := holdStarts(t, "xray")
+			letStartGo := sync.OnceFunc(func() { release(0) })
+			t.Cleanup(letStartGo)
+
+			links := func(string) ([]string, error) { return nil, nil }
+			launch := func(s *engineSession, _ *tunCopy) error {
+				s.run = idleRun{}
+				x.current.Store(s)
+				close(launching)
+				<-launched
+				if test.failure != nil {
+					x.current.Store(nil)
+				}
+				return test.failure
+			}
+			if got := x.startSession("xray", EngineStartRequest{}, links, launch); got != glitchCoreResultSuccess {
+				t.Fatalf("start = %d", got)
+			}
+			if test.launching {
+				letStartGo()
+				<-launching
+			}
+
+			want := append([]string{"500 [Xray] Connecting"}, test.end...)
+			if test.late {
+				test.stop(x)
+				want = test.end
+			}
+			attached := recordReplay(t)
+			if !x.replaySession() {
+				t.Fatal("the replay did not see the engine that is starting")
+			}
+			if test.stop != nil && !test.late {
+				test.stop(x)
+			}
+			letStartGo()
+			finishLaunch()
+			attached.require(t, want...)
+		})
+	}
+}
+
+// The session before it can still be closing when a start is replayed.
+func TestSessionReplay_StartBehindAClosingSession(t *testing.T) {
+	x := new(CoreController)
+	x.standIn("xray", 0).connectedAtUnixMs.Store(1)
+	t.Cleanup(x.closeCurrent)
+	x.sessionGen.Store(1)
+	x.stopping, x.stoppingLabel = 1, "Xray"
+	start := engineStart{engine: "mihomo", mark: 1}
+	x.starts.begin(start)
+	defer x.starts.end(start)
+	attached := recordLifecycle(t)
+	x.replaySession()
+	if got := attached.snapshot(); !slices.Equal(got, []int32{EngineConnecting}) {
+		t.Fatalf("lifecycle %v, want connecting", got)
+	}
+}
+
+// A failed start is counted until its goroutine returns, and owes nothing.
+func TestSessionReplay_AfterAReportedFailure(t *testing.T) {
+	x := new(CoreController)
+	start := engineStart{engine: "xray"}
+	x.starts.begin(start)
+	defer x.starts.end(start)
+	x.reportFailedStart(&engineSession{engine: "xray"}, errors.New("test failed start"))
+	attached := recordReplay(t)
+	if x.replaySession() {
+		t.Fatal("the replay counted the failed start as a session")
+	}
+	attached.require(t, "511 ")
+}
+
+// The snapshot a stop owes comes even when a start after it, which was to
+// report, has failed already.
+func TestSessionReplay_StopLeftToAStartThatFailed(t *testing.T) {
+	x := new(CoreController)
+	x.stopping, x.stoppingLabel = 1, "Xray"
+	x.sessionGen.Store(1)
+	start := engineStart{engine: "xray", mark: 1}
+	x.starts.begin(start)
+	defer x.starts.end(start)
+	x.reportFailedStart(&engineSession{engine: "xray", mark: 1}, errors.New("test failed start"))
+	attached := recordReplay(t)
+	if !x.replaySession() {
+		t.Fatal("the replay did not see the stop")
+	}
+	x.reportDisconnected("Xray", 1)
+	attached.require(t, "503 [Xray] Disconnecting", "511 ")
 }
 
 func TestSessionChange_RequiresConnected(t *testing.T) {
@@ -618,7 +755,7 @@ func TestSessionChange_RequiresConnected(t *testing.T) {
 	x.replyAlreadyRunning(s)
 	x.coreMutex.Unlock()
 	life.waitFor(t, EngineDisconnected, 1)
-	if got := life.snapshot(); !slices.Equal(got, []int32{EngineDisconnecting, EngineDisconnected}) {
+	if got := life.snapshot(); !slices.Equal(got, []int32{EngineDisconnecting, EngineDisconnecting, EngineDisconnected}) {
 		t.Fatalf("lifecycle during start and stop: %v", got)
 	}
 }
