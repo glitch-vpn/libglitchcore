@@ -4,6 +4,7 @@ package core
 
 import (
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,13 +29,18 @@ func (r *accessRecorder) Handle(msg xrayCommonLog.Message) {
 	}
 }
 
-func (r *accessRecorder) last() string {
+// lastTCP is the newest message of a TCP flow. The resolver's queries are
+// UDP, and one may come at any moment: xray keeps one DNS client for the
+// process, so a dial an earlier test left behind asks through this instance.
+func (r *accessRecorder) lastTCP() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.lines) == 0 {
-		return ""
+	for _, line := range slices.Backward(r.lines) {
+		if strings.Contains(line, "tcp:") {
+			return line
+		}
 	}
-	return r.lines[len(r.lines)-1]
+	return ""
 }
 
 // The access message names the domain xray found, whether it kept the dialed
@@ -56,7 +62,7 @@ func TestXrayAccessTarget_NamesTheSniffedDomain(t *testing.T) {
 	app := newXrayEntry(t, s, inst, xrayconfig.AppTrafficTag, sniffing)
 
 	sniffFlow(t, app, net.ParseIP("198.51.100.9"), 443, "tls", "named.example", seen)
-	if got := recorder.last(); !strings.Contains(got, "tcp:named.example:443") {
+	if got := recorder.lastTCP(); !strings.Contains(got, "tcp:named.example:443") {
 		t.Errorf("route-only sniffed flow: access message %q does not name the domain", got)
 	}
 
@@ -65,7 +71,7 @@ func TestXrayAccessTarget_NamesTheSniffedDomain(t *testing.T) {
 		t.Fatal("fake DNS gave no address")
 	}
 	sniffFlow(t, app, fake, 443, "none", "", seen)
-	if got := recorder.last(); !strings.Contains(got, "tcp:fake.example:443") || strings.Contains(got, fake.String()) {
+	if got := recorder.lastTCP(); !strings.Contains(got, "tcp:fake.example:443") || strings.Contains(got, fake.String()) {
 		t.Errorf("fake-IP flow: access message %q does not name the domain", got)
 	}
 }
