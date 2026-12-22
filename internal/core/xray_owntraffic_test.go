@@ -288,12 +288,17 @@ func TestXrayManagedRedialRefreshesOnTheSameResolver(t *testing.T) {
 	defer session.Close()
 	first, second := netip.MustParseAddr("3000::12"), netip.MustParseAddr("3000::13")
 	var answers atomic.Int32
-	var closed atomic.Bool
+	released := make(chan struct{})
 	path := owntraffic.Path{ID: "selected", ResolverID: "routed-dns",
-		Dial: (&net.Dialer{}).DialContext, Release: func() { closed.Store(true) },
+		Dial: (&net.Dialer{}).DialContext, Release: func() { close(released) },
 		Lookup: func(_ context.Context, name string, family owntraffic.Family) (owntraffic.Answers, error) {
-			if closed.Load() || name != "next.test" {
-				t.Errorf("unexpected lookup of %q on released=%v path", name, closed.Load())
+			select {
+			case <-released:
+				t.Errorf("lookup of %q on a released path", name)
+			default:
+			}
+			if name != "next.test" {
+				t.Errorf("unexpected lookup of %q", name)
 			}
 			if family != owntraffic.IPv6 {
 				return owntraffic.Answers{}, owntraffic.Destination
@@ -335,8 +340,20 @@ func TestXrayManagedRedialRefreshesOnTheSameResolver(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Close()
-	if dials != 2 || answers.Load() != 2 || !closed.Load() {
-		t.Fatalf("dials=%d, answers=%d, released=%v", dials, answers.Load(), closed.Load())
+	if dials != 2 || answers.Load() != 2 {
+		t.Fatalf("dials=%d, answers=%d", dials, answers.Load())
+	}
+	awaitPathRelease(t, released)
+}
+
+// A cache fill holds the path it looks up on until its goroutine ends, which
+// may be after the dial that started it has returned.
+func awaitPathRelease(t *testing.T, released <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the path was not released")
 	}
 }
 
@@ -744,6 +761,7 @@ func TestXrayManagedCachedRedialDoesNotOpenOwnTrafficCarrier(t *testing.T) {
 	var answer atomic.Value
 	answer.Store(firstIP)
 	var dialed []string
+	carrierReleased := make(chan struct{}, 2)
 
 	route := ownTrafficRoute{
 		session: session,
@@ -777,7 +795,8 @@ func TestXrayManagedCachedRedialDoesNotOpenOwnTrafficCarrier(t *testing.T) {
 				}
 				return owntraffic.Path{
 					ID: "carrier", ResolverID: "doh",
-					Dial: (&net.Dialer{}).DialContext,
+					Dial:    (&net.Dialer{}).DialContext,
+					Release: func() { carrierReleased <- struct{}{} },
 					Lookup: func(_ context.Context, _ string, family owntraffic.Family) (owntraffic.Answers, error) {
 						if family == owntraffic.IPv4 {
 							return owntraffic.Answers{}, owntraffic.Destination
@@ -815,6 +834,8 @@ func TestXrayManagedCachedRedialDoesNotOpenOwnTrafficCarrier(t *testing.T) {
 		t.Fatalf("cached/literal dials opened carrier %d times, want 1", carrierOpens.Load())
 	}
 
+	// The next lookup opens a carrier of its own only once the first is gone.
+	awaitPathRelease(t, carrierReleased)
 	ownTrafficDown.Store(false)
 	rejectFirstIP.Store(true)
 	answer.Store(secondIP)
