@@ -148,10 +148,13 @@ jobs:
         if: matrix.race
         run: CGO_ENABLED=1 go test -race -tags="${{ matrix.tags }} with_gvisor" ./internal/...
 
+      # Each guard lists the dependencies before it searches them: a go list
+      # that fails must fail the step, not count as nothing found.
       - name: License guard (excluded engines stay out of the link)
         if: matrix.forbidden != ''
         run: |
-          count=$(CGO_ENABLED=0 go list -tags="${{ matrix.tags }} with_gvisor" -deps ./internal/core/ ./internal/pinger/ ./internal/linkrelay/ | grep -cE "${{ matrix.forbidden }}" || true)
+          deps=$(CGO_ENABLED=0 go list -tags="${{ matrix.tags }} with_gvisor" -deps ./internal/core/ ./internal/pinger/ ./internal/linkrelay/)
+          count=$(grep -cE "${{ matrix.forbidden }}" <<<"$deps" || true)
           echo "forbidden packages linked: $count"
           [ "$count" = "0" ]
 
@@ -161,7 +164,8 @@ jobs:
       - name: Wintun guard (windows target)
         if: matrix.wintunForbidden != ''
         run: |
-          count=$(GOOS=windows CGO_ENABLED=0 go list -tags="${{ matrix.tags }} with_gvisor" -deps ./internal/core/ ./internal/pinger/ ./internal/linkrelay/ | grep -cE "${{ matrix.wintunForbidden }}" || true)
+          deps=$(GOOS=windows CGO_ENABLED=0 go list -tags="${{ matrix.tags }} with_gvisor" -deps ./internal/core/ ./internal/pinger/ ./internal/linkrelay/)
+          count=$(grep -cE "${{ matrix.wintunForbidden }}" <<<"$deps" || true)
           echo "forbidden packages linked: $count"
           [ "$count" = "0" ]
 
@@ -170,7 +174,8 @@ jobs:
       - name: Wintun binding is the stub (main variant, windows target)
         if: matrix.mainVariant
         run: |
-          lines=$(GOOS=windows CGO_ENABLED=0 go list -tags="${{ matrix.tags }} with_gvisor" -deps -f '{{.ImportPath}} {{.GoFiles}}' ./internal/core/ ./internal/pinger/ ./internal/linkrelay/ | grep '^golang.zx2c4.com/wintun ' || true)
+          deps=$(GOOS=windows CGO_ENABLED=0 go list -tags="${{ matrix.tags }} with_gvisor" -deps -f '{{.ImportPath}} {{.GoFiles}}' ./internal/core/ ./internal/pinger/ ./internal/linkrelay/)
+          lines=$(grep '^golang.zx2c4.com/wintun ' <<<"$deps" || true)
           echo "$lines"
           [ -z "$lines" ] || [ "$lines" = "golang.zx2c4.com/wintun [stub_windows.go]" ]
 
@@ -180,7 +185,8 @@ jobs:
         if: matrix.mainVariant
         run: |
           for target in linux windows android; do
-            count=$(GOOS=$target CGO_ENABLED=1 go list -tags="${{ matrix.tags }} with_gvisor" -deps ./internal/core/ ./internal/pinger/ ./internal/linkrelay/ | grep -c 'github.com/xjasonlyu/tun2socks' || true)
+            deps=$(GOOS=$target CGO_ENABLED=1 go list -tags="${{ matrix.tags }} with_gvisor" -deps ./internal/core/ ./internal/pinger/ ./internal/linkrelay/)
+            count=$(grep -c 'github.com/xjasonlyu/tun2socks' <<<"$deps" || true)
             echo "$target: tun2socks packages linked: $count"
             [ "$count" = "0" ]
           done
