@@ -58,3 +58,21 @@ func TestEngineTrafficLine_CarriesTheStatsLinkState(t *testing.T) {
 		}
 	}
 }
+
+// The service lets go of a session nobody owns once the core has nothing of it,
+// so a start that takes its time must not read as nothing.
+func TestEngineTrafficLine_SaysThatAStartIsInFlight(t *testing.T) {
+	x := new(CoreController)
+	replaceController(t, x)
+	_, _, done, err := x.beginStart(engineStart{engine: "xray"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := EngineTrafficLine(); got != "starting" {
+		t.Fatalf("during a start: %q", got)
+	}
+	done()
+	if got := EngineTrafficLine(); got != "" {
+		t.Fatalf("once the start returned with nothing up: %q", got)
+	}
+}

@@ -86,6 +86,12 @@ func (s *engineStarts) anyLocked(matches func(engineStart) bool) bool {
 	return false
 }
 
+// underWay reports whether an engine's start has not returned yet, one that was
+// stopped or has reported its failure included. A change of session is none.
+func (s *engineStarts) underWay() bool {
+	return s.any(func(start engineStart) bool { return start.engine != "" })
+}
+
 // startingUnder names an engine whose start under the generation is in flight.
 // A change of session names none.
 func (s *engineStarts) startingUnder(mark int64) (engine string, ok bool) {

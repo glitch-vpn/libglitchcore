@@ -12,8 +12,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 
-// Defined in Go via //export glitchEngineTraffic. Returns a malloc'd "rx,tx,link"
-// or "", which we must free().
+// Defined in Go via //export glitchEngineTraffic. Returns a malloc'd "rx,tx,link",
+// "starting" or "", which we must free().
 extern char *glitchEngineTraffic(void);
 extern void glitchEngineUnderlyingNetwork(int transport, long long networkID, int notice, int reset);
 
