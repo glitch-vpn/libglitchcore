@@ -250,6 +250,54 @@ func TestRegisterStatusPort_AFailedPostKeepsANewerRegistration(t *testing.T) {
 	}
 }
 
+// The service hands the core from one isolate to the next while events are on
+// their way, and the isolate that heard them may go at any moment. Each switch
+// asks for a replay, which is posted beside them.
+func TestRegisterStatusPort_SwitchedWhileEventsArePosted(t *testing.T) {
+	replaceController(t, new(CoreController))
+	t.Cleanup(func() { RegisterStatusPort(0, nil) })
+	const events = 2000
+	var gone atomic.Int64
+	var delivered [events]atomic.Int32
+	var replays atomic.Int32
+	post := func(port int64, code int32, message string) bool {
+		if port <= gone.Load() {
+			return false
+		}
+		if code == SessionSnapshotEvent {
+			replays.Add(1)
+		} else if event, err := strconv.Atoi(message); err == nil {
+			delivered[event].Add(1)
+		}
+		return true
+	}
+	RegisterStatusPort(1, post)
+	posted := make(chan struct{})
+	go func() {
+		defer close(posted)
+		for event := range events {
+			postStatus(EngineConnecting, strconv.Itoa(event))
+		}
+	}()
+	registered := int32(1)
+	for posting := true; posting; {
+		registered++
+		RegisterStatusPort(int64(registered), post)
+		gone.Store(int64(registered) - 1)
+		select {
+		case <-posted:
+			posting = false
+		default:
+		}
+	}
+	for event := range delivered {
+		if n := delivered[event].Load(); n != 1 {
+			t.Fatalf("event %d was delivered %d times", event, n)
+		}
+	}
+	waitFor(t, "the replay of every switch", func() bool { return replays.Load() == registered })
+}
+
 // Isolates that initialize at the same time share one controller: a session
 // started on a second one is nowhere to be found.
 func TestInitialize_MakesOneController(t *testing.T) {

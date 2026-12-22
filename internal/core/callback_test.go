@@ -65,7 +65,7 @@ func TestEmitStatus_DisableReEnable(t *testing.T) {
 		t.Fatalf("after first emit: count = %d, want 1", c)
 	}
 
-	// InitDartApiDL disables the old callback.
+	// The isolate's port is dead.
 	setStatusSink(nil)
 
 	ctl.emitStatus(StatsEvent, "should be dropped")
@@ -90,8 +90,6 @@ func TestEmitStatus_DisableReEnable(t *testing.T) {
 	}
 }
 
-// InitDartApiDL calls stopStats to kill the goroutine before the old callback
-// trampoline is freed.
 func TestStopStats_StopsGoroutine(t *testing.T) {
 	ctl := newTestController()
 
