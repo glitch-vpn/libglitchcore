@@ -197,21 +197,39 @@ jobs:
             [ "$count" = "0" ]
           done
 
-      # Only sing-tun's binding drives a Windows adapter in the main variant:
-      # the built binary holds no tun2socks symbol, and the Wintun binding
-      # xray-core links is the stub (the step above).
-      - name: Wintun symbols (windows binary, main full)
-        if: matrix.name == 'full (xray+mihomo), main'
+  # Only sing-tun's binding drives a Windows adapter in the main variant: the
+  # built binary holds no tun2socks symbol, and the Wintun binding xray-core
+  # links is the stub (the check jobs). The build needs mingw, which the
+  # toolchain image holds.
+  wintun-symbols:
+    name: Wintun symbols (windows binary, main full)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull toolchain image
         run: |
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
-          DART_SDK=$(dirname "$(dirname "$(which dart)")")
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CGO_CFLAGS="-I$DART_SDK/include" \
-            go build -buildvcs=false -tags="service with_gvisor no_tailscale no_easytier no_zerotier" -o core.exe ./
-          go tool nm core.exe > symbols.txt
-          tun2socks=$(grep -c 'tun2socks' symbols.txt || true)
-          singtun=$(grep -c 'sing-tun/internal/wintun\.CreateAdapter' symbols.txt || true)
-          echo "tun2socks symbols: $tun2socks, sing-tun's CreateAdapter: $singtun"
-          [ "$tun2socks" = "0" ] && [ "$singtun" != "0" ]
+          repo=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          img=ghcr.io/$repo/libglitchcore-builder
+          tag=$(sha256sum Dockerfile | cut -c1-12)
+          if docker pull "$img:$tag"; then
+            docker tag "$img:$tag" "libglitchcore_builder:$tag"
+          else
+            echo "no cached image for $tag; make will build it"
+          fi
+
+      - name: Check symbols
+        run: make wintun-symbols
 
   # The race detector builds instrumented binaries of its own, so it runs beside
   # the full compositions' jobs. -race needs cgo. The tests that run a live
@@ -277,7 +295,7 @@ jobs:
     name: Core CI
     if: always()
     # Add every new job here: one left out can fail without failing this check.
-    needs: [gofmt, notices, service-windows, check, race, make-test]
+    needs: [gofmt, notices, service-windows, check, wintun-symbols, race, make-test]
     runs-on: ubuntu-latest
     steps:
       - name: Every job this event runs succeeded

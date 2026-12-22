@@ -565,6 +565,7 @@ through it.
 ```bash
 make build [ENGINES=xray]           # deploy build, Docker
 make test                            # tests in the build container
+make wintun-symbols                  # CI: the Windows binary's Wintun symbols, in the container
 make notices                         # rewrite THIRD_PARTY_GO_MODULES.txt after a dependency change
 make notices-check                   # CI: that file is current and go.mod is tidy
 
