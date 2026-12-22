@@ -9,6 +9,7 @@
 #   make build ENGINES=xray         any engine subset (comma/space separated)
 #   make build TUN_LAYER=tun2socks  the variant on the tun2socks bridge (default: singtun)
 #   make test                      unit + integration smoke tests (in the container)
+#   make wintun-symbols            symbol check of the Windows binary (in the container)
 #   make image                     (re)build the Docker toolchain image only
 #   make notices                   rewrite THIRD_PARTY_GO_MODULES.txt (needs Go and the module cache)
 #   make notices-check             fail when the committed file differs from a fresh run
@@ -16,7 +17,7 @@
 #   make help                      list targets
 #
 # Container-only targets (invoked as `docker run <image> <target>`, not by hand):
-#   ffi, run-tests
+#   ffi, run-tests, run-wintun-symbols
 #
 # Recipes are POSIX sh: dash-safe inside the Ubuntu build image, and the host's
 # GNU Make uses Git's sh on Windows. Paths differ by side: host targets mount
@@ -49,7 +50,7 @@ CORE_VERSION ?= $(or $(shell git describe --tags --always 2>/dev/null),unknown)
 .ONESHELL:
 .SHELLFLAGS := -ec
 
-.PHONY: build test image clean help ffi run-tests notices notices-check
+.PHONY: build test wintun-symbols image clean help ffi run-tests run-wintun-symbols notices notices-check
 
 # ---------------------------------------------------------------------------
 # Host targets - Docker orchestration
@@ -61,6 +62,7 @@ help:
 	@echo "  make build ENGINES=xray         any engine subset"
 	@echo "  make build TUN_LAYER=tun2socks  the tun2socks-bridge variant"
 	@echo "  make test                      unit + smoke tests (via Docker)"
+	@echo "  make wintun-symbols            symbol check of the Windows binary (via Docker)"
 	@echo "  make image                     rebuild the Docker toolchain image"
 	@echo "  make notices                   rewrite THIRD_PARTY_GO_MODULES.txt"
 	@echo "  make notices-check             fail when it is out of date"
@@ -93,6 +95,9 @@ test: image
 	  -e GLITCH_TUN_LAYER="$(TUN_LAYER)" \
 	  -e GLITCH_TEST_SHORT_SESSION_CHANGES \
 	  $(IMAGE) run-tests
+
+wintun-symbols: image
+	docker run --rm -v "$(CURDIR):/app" $(IMAGE) run-wintun-symbols
 
 clean:
 	rm -rf "$(CURDIR)/build_output"/*
@@ -192,6 +197,19 @@ run-tests:
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
 	  go test -tags="integration with_gvisor $$NO_TAGS" -count=1 -timeout 3m ./internal/smoke/
 	echo "[OK] Tests passed"
+
+# The main variant's service binary, with the release's tags: no tun2socks
+# symbol, and sing-tun's Wintun binding creates the adapter. Built unstripped,
+# for `go tool nm` to read.
+run-wintun-symbols:
+	cd /app
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CGO_CFLAGS="-I$$DART_SDK/include" \
+	  go build -buildvcs=false -tags="$(SERVICE_TAGS) $(BASE_TAGS) $(MIHOMO_TRIM_TAGS)" -o /tmp/core.exe ./
+	go tool nm /tmp/core.exe > /tmp/symbols.txt
+	tun2socks=$$(grep -c 'tun2socks' /tmp/symbols.txt || true)
+	singtun=$$(grep -c 'sing-tun/internal/wintun\.CreateAdapter' /tmp/symbols.txt || true)
+	echo "tun2socks symbols: $$tun2socks, sing-tun's CreateAdapter: $$singtun"
+	[ "$$tun2socks" = "0" ] && [ "$$singtun" != "0" ]
 
 # ---------------------------------------------------------------------------
 # Licence notices - host Go toolchain, no Docker
