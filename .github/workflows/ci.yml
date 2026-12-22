@@ -4,6 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue runs every job on the commit it then puts on main.
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run of the previous one. Every other
+# run has a group of its own, so a merge group's run is never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   gofmt:
@@ -206,3 +218,20 @@ jobs:
           singtun=$(grep -c 'sing-tun/internal/wintun\.CreateAdapter' symbols.txt || true)
           echo "tun2socks symbols: $tun2socks, sing-tun's CreateAdapter: $singtun"
           [ "$tun2socks" = "0" ] && [ "$singtun" != "0" ]
+
+  # The one check the branch ruleset requires.
+  core-ci:
+    name: Core CI
+    if: always()
+    # Add every new job here: one left out can fail without failing this check.
+    needs: [gofmt, notices, service-windows, check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job succeeded
+        env:
+          ALL_RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$ALL_RESULTS"
+          for result in $ALL_RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
