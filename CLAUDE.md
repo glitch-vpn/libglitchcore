@@ -556,6 +556,9 @@ through it.
   `libglitchcore_version` + `libglitchcore_sha256` in the plugin's
   `pubspec.yaml`. Unreleased core against the plugin:
   `LIBGLITCHCORE_LOCAL=/path/to/build_output/ffi`.
+- Tag the commit the queue put on `main`. The release workflow runs no tests
+  and refuses a commit without a successful `merge_group` run of `ci.yml`; a
+  commit in the middle of a pull request has none.
 
 ## 6. Commands
 

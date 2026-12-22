@@ -87,6 +87,14 @@ in the same commit). A tag is the only way a consumer gets new opts keys, so a
 core change and its plugin mirror land in the same working session but ship in
 that order.
 
+Tag the commit the merge queue put on `main`. The release workflow runs no
+tests: before it builds, it asks for a successful `merge_group` run of `ci.yml`
+on the tagged commit, and fails without one. A commit in the middle of a pull
+request has no such run, and neither does one pushed straight to `main`; a run
+started by hand does not count. A tag pushed in the seconds between the merge
+and the end of that run fails the same way: re-run the release once it is
+green.
+
 ## Working with LLM assistance
 
 We use it, on purpose, and the repository is set up for it:
