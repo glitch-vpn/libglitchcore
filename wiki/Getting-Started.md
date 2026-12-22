@@ -30,9 +30,10 @@ How you load the library is up to you:
   which already carries the platform glue (TUN, Windows service, foreground
   service).
 
-## The five calls that matter
+## The calls that matter
 
 ```c
+InitDartApiDL(NativeApi.initializeApiDLData); // from Dart, before the port
 InitializeController();                    // once per process
 RegisterStatusPort(port);                  // events arrive here
 EngineStart("xray", request_json);         // request_json described below

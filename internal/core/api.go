@@ -168,14 +168,6 @@ func Initialize() {
 	}
 }
 
-// OnDartApiInit drops delivery state on hot restart until the new isolate re-registers.
-func OnDartApiInit() {
-	RegisterStatusPort(0, nil)
-	if x := globalController.Load(); x != nil {
-		x.stopStats()
-	}
-}
-
 func EngineStart(engineID string, req EngineStartRequest) int32 {
 	x := globalController.Load()
 	if x == nil {

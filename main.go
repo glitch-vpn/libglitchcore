@@ -45,6 +45,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -67,11 +68,18 @@ func init() {
 //export RegisterStatusPort
 func RegisterStatusPort(port C.int64_t) {
 	// The status port also carries MeasurePings results (PingResultEvent, 305).
-	core.RegisterStatusPort(int64(port), func(port int64, code int32, message string) bool {
-		cMsg := C.CString(message)
-		defer C.free(unsafe.Pointer(cMsg))
-		return bool(C.post_status_to_port(C.int64_t(port), C.int32_t(code), cMsg))
-	})
+	core.RegisterStatusPort(int64(port), postStatusToPort)
+}
+
+// postStatusToPort refuses a port that came before InitDartApiDL took the
+// functions: there is nothing to post with yet.
+func postStatusToPort(port int64, code int32, message string) bool {
+	if !dartApiReady.Load() {
+		return false
+	}
+	cMsg := C.CString(message)
+	defer C.free(unsafe.Pointer(cMsg))
+	return bool(C.post_status_to_port(C.int64_t(port), C.int32_t(code), cMsg))
 }
 
 //export FreeStatusMessage
@@ -188,31 +196,26 @@ func SetConnInspector(enabled C.int) {
 	log.Printf("[LOG] Connection inspector: %v", enabled != 0)
 }
 
+// InitDartApiDL takes the functions of the process's one Dart VM, the same for
+// every isolate. Writing them again would race a post that reads them. The
+// status port stays: another isolate can be the one that hears the core.
+//
 //export InitDartApiDL
 func InitDartApiDL(data unsafe.Pointer) C.int {
-	// Hot restart: a new isolate is initializing - drop the old (dead) port;
-	// the new isolate re-registers via RegisterStatusPort.
-	core.OnDartApiInit()
-	return initDartApiOnce(data)
+	dartApiMu.Lock()
+	defer dartApiMu.Unlock()
+	if dartApiReady.Load() {
+		return 0
+	}
+	result := C.init_dart_api_dl(data)
+	dartApiReady.Store(result == 0)
+	return result
 }
 
 var (
 	dartApiMu    sync.Mutex
-	dartApiReady bool
+	dartApiReady atomic.Bool
 )
-
-// The functions are the process's one VM's, the same for every isolate.
-// Writing them again would race a post that reads them.
-func initDartApiOnce(data unsafe.Pointer) C.int {
-	dartApiMu.Lock()
-	defer dartApiMu.Unlock()
-	if dartApiReady {
-		return 0
-	}
-	result := C.init_dart_api_dl(data)
-	dartApiReady = result == 0
-	return result
-}
 
 //export SetEnvVar
 func SetEnvVar(key *C.char, value *C.char) {
