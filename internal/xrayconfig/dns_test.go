@@ -18,7 +18,7 @@ func TestApplyDNS_TranslatesAndSkipsDoT(t *testing.T) {
 	ApplyDNS(cfg, dnsconfig.Config{Servers: []string{
 		"1.1.1.1",                      // plain UDP -> kept
 		"https://dns.google/dns-query", // DoH -> kept
-		"quic://dns.adguard.com",       // DoQ -> quic+local://
+		"quic://dns.adguard.com",       // DoQ -> no path through the proxy
 		"tls://1.1.1.1",                // DoT -> skipped (xray has none)
 	}}, RoutingProfile{})
 
@@ -30,7 +30,7 @@ func TestApplyDNS_TranslatesAndSkipsDoT(t *testing.T) {
 		got = append(got, ns.Address.String())
 	}
 
-	want := []string{"1.1.1.1", "https://dns.google/dns-query", "quic+local://dns.adguard.com"}
+	want := []string{"1.1.1.1", "https://dns.google/dns-query"}
 	if len(got) != len(want) {
 		t.Fatalf("servers = %v, want %v", got, want)
 	}
