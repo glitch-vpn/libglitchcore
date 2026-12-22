@@ -4,6 +4,8 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -13,6 +15,9 @@ import (
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/common/buf"
 	N "github.com/metacubex/mihomo/common/net"
+	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/loopback"
+	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 )
@@ -115,7 +120,7 @@ func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata
 	}
 	dial, done := o.run.dialContext(ctx)
 	defer done()
-	conn, err := o.ProxyAdapter.DialContext(dial, metadata)
+	conn, err := o.dialLeaf(dial, metadata)
 	if err != nil || ofNoUser(metadata) {
 		return conn, err
 	}
@@ -125,6 +130,26 @@ func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata
 		return nil, errSessionEnded
 	}
 	return flow, nil
+}
+
+// dialLeaf is the outbound's own dial. In a proxy session a direct one is made
+// here as mihomo makes it, since mihomo's takes no control on its socket.
+func (o *followedOutbound) dialLeaf(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
+	direct, ok := o.ProxyAdapter.(*outbound.Direct)
+	if !ok || ownListenerPort.Load() == 0 {
+		return o.ProxyAdapter.DialContext(ctx, metadata)
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", metadata.RemoteAddress(), append(direct.DialOptions(),
+		dialer.WithResolver(resolver.DirectHostResolver),
+		dialer.WithNetDialer(&net.Dialer{Control: refuseOwnListener}))...)
+	if errors.Is(err, errOwnProxyListener) {
+		// mihomo does not try this one again.
+		return nil, fmt.Errorf("%w: %w", loopback.ErrReject, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return outbound.NewConn(conn, direct), nil
 }
 
 func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
@@ -271,6 +296,10 @@ func (c *mihomoUDPFlow) WriteTo(b []byte, addr net.Addr) (int, error) {
 			return 0, errSessionEnded
 		}
 		defer c.outbound.run.udp.active.Done()
+	}
+	// The socket carries datagrams to any address, so each one is asked about.
+	if to, ok := addr.(*net.UDPAddr); ok && c.outbound.leaf == mihomoLeafDirect && isOwnListener(to.AddrPort()) {
+		return 0, errOwnProxyListener
 	}
 	n, err := c.PacketConn.WriteTo(b, addr)
 	c.outbound.count.sent(int64(n))

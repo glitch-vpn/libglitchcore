@@ -160,6 +160,12 @@ it, since mihomo names that port to a client that asks for UDP
 (`listenProxyInbound`); a UDP socket already on it reads `Port in use`. xray
 refuses the request and binds TCP alone.
 
+A direct flow to the proxy's own port on a loopback address would come back in
+through it without end. It is refused at the socket, where the address is final
+whatever name led there (`refuseOwnListener`): xray's system dialer asks before
+every connect, and on mihomo the core makes the direct dial itself (`dialLeaf`)
+and asks before each direct datagram.
+
 On Windows a port held by a socket on the IPv4 wildcard (a dual-stack IPv6 one
 too), one held exclusively and one in a reserved range (WSAEACCES on the bind)
 read `Port in use` as well, and the proxy listener is bound
