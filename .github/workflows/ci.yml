@@ -21,6 +21,7 @@ jobs:
   gofmt:
     name: gofmt
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -39,6 +40,7 @@ jobs:
   notices:
     name: Go module notices
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -55,6 +57,7 @@ jobs:
     name: service (windows, ${{ matrix.layer }})
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +83,7 @@ jobs:
     name: ${{ matrix.name }}
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -205,6 +209,7 @@ jobs:
     name: Wintun symbols (windows binary, main full)
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: read
@@ -238,6 +243,7 @@ jobs:
     name: race (${{ matrix.layer }})
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -261,6 +267,7 @@ jobs:
     name: make test (toolchain image)
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: read
@@ -297,6 +304,7 @@ jobs:
     # Add every new job here: one left out can fail without failing this check.
     needs: [gofmt, notices, service-windows, check, wintun-symbols, race, make-test]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Every job this event runs succeeded
         env:
