@@ -175,6 +175,35 @@ func (l *lifecycleLog) waitFor(t *testing.T, code int32, n int) {
 	}
 }
 
+// An isolate that is gone fails an event while another one registers: the event
+// goes to the new port, and the registration stays.
+func TestRegisterStatusPort_AFailedPostKeepsANewerRegistration(t *testing.T) {
+	replaceController(t, nil)
+	t.Cleanup(func() { RegisterStatusPort(0, nil) })
+	var delivered []string
+	var post func(port int64, code int32, message string) bool
+	post = func(port int64, _ int32, message string) bool {
+		if port == 1 {
+			RegisterStatusPort(2, post)
+			return false
+		}
+		delivered = append(delivered, fmt.Sprintf("%d %s", port, message))
+		return true
+	}
+	RegisterStatusPort(1, post)
+	postStatus(EngineError, "failed")
+	postStatus(EngineConnecting, "connecting")
+	if want := []string{"2 failed", "2 connecting"}; !slices.Equal(delivered, want) {
+		t.Fatalf("delivered %q, want %q", delivered, want)
+	}
+
+	RegisterStatusPort(3, func(int64, int32, string) bool { return false })
+	postStatus(EngineError, "failed")
+	if statusCallbackRegistered.Load() {
+		t.Fatal("a dead port stayed registered")
+	}
+}
+
 // waitStartsGivenUp waits until want starts have returned for a stop that came
 // before them.
 func waitStartsGivenUp(t *testing.T, logs func() []capturedLog, want int) {

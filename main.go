@@ -17,16 +17,8 @@ static inline int init_dart_api_dl(void* data) {
 // Port-based status delivery via Dart_PostCObject_DL.
 // When the receiving isolate dies (hot restart), Dart_PostCObject_DL
 // returns false instead of crashing - unlike NativeCallable trampolines.
-static int64_t g_dart_port = 0;
-
-static inline void register_status_port(int64_t port) {
-    g_dart_port = port;
-}
-
 // Post [code, message] to Dart ReceivePort. Returns false if port is dead.
-static inline bool post_status_to_port(int32_t code, const char* msg) {
-    if (g_dart_port == 0) return false;
-
+static inline bool post_status_to_port(int64_t port, int32_t code, const char* msg) {
     Dart_CObject c_code;
     c_code.type = Dart_CObject_kInt32;
     c_code.value.as_int32 = code;
@@ -42,7 +34,7 @@ static inline bool post_status_to_port(int32_t code, const char* msg) {
     c_array.value.as_array.length = 2;
     c_array.value.as_array.values = elements;
 
-    return Dart_PostCObject_DL(g_dart_port, &c_array);
+    return Dart_PostCObject_DL(port, &c_array);
 }
 */
 import "C"
@@ -73,21 +65,11 @@ func init() {
 
 //export RegisterStatusPort
 func RegisterStatusPort(port C.int64_t) {
-	C.register_status_port(port)
-	if port == 0 {
-		core.SetStatusSink(nil)
-		return
-	}
 	// The status port also carries MeasurePings results (PingResultEvent, 305).
-	core.SetStatusSink(func(code int32, message string) {
+	core.RegisterStatusPort(int64(port), func(port int64, code int32, message string) bool {
 		cMsg := C.CString(message)
-		ok := bool(C.post_status_to_port(C.int32_t(code), cMsg))
-		C.free(unsafe.Pointer(cMsg))
-		if !ok {
-			// Port dead (isolate restarted) - disable to avoid future attempts
-			C.register_status_port(0)
-			core.SetStatusSink(nil)
-		}
+		defer C.free(unsafe.Pointer(cMsg))
+		return bool(C.post_status_to_port(C.int64_t(port), C.int32_t(code), cMsg))
 	})
 }
 
@@ -209,7 +191,6 @@ func SetConnInspector(enabled C.int) {
 func InitDartApiDL(data unsafe.Pointer) C.int {
 	// Hot restart: a new isolate is initializing - drop the old (dead) port;
 	// the new isolate re-registers via RegisterStatusPort.
-	C.register_status_port(0)
 	core.OnDartApiInit()
 	return C.int(C.init_dart_api_dl(data))
 }

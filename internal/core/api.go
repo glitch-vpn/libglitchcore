@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkcheck"
@@ -65,6 +66,48 @@ func CheckLinks(request []byte) string {
 	return runFFICall(func() string { return linkcheck.JSON(request) })
 }
 
+// statusPort is the Dart port events are posted to, 0 for none. statusPortMu
+// keeps it and the sink one registration.
+var (
+	statusPortMu sync.Mutex
+	statusPort   int64
+)
+
+// RegisterStatusPort points the core's events at a Dart port, and at none with
+// 0. post says false of a port whose isolate is gone.
+func RegisterStatusPort(port int64, post func(port int64, code int32, message string) bool) {
+	statusPortMu.Lock()
+	defer statusPortMu.Unlock()
+	statusPort = port
+	if port == 0 {
+		SetStatusSink(nil)
+		return
+	}
+	SetStatusSink(func(code int32, message string) {
+		// An event on its way to a port replaced meanwhile goes to the new one.
+		for port := currentStatusPort(); port != 0 && !post(port, code, message); port = currentStatusPort() {
+			retireStatusPort(port)
+		}
+	})
+}
+
+func currentStatusPort() int64 {
+	statusPortMu.Lock()
+	defer statusPortMu.Unlock()
+	return statusPort
+}
+
+// retireStatusPort drops the registration of a dead port, unless another took
+// its place.
+func retireStatusPort(port int64) {
+	statusPortMu.Lock()
+	defer statusPortMu.Unlock()
+	if statusPort == port {
+		statusPort = 0
+		SetStatusSink(nil)
+	}
+}
+
 func SetStatusSink(fn func(code int32, message string)) {
 	setStatusSink(fn)
 	if fn == nil {
@@ -116,7 +159,7 @@ func Initialize() {
 
 // OnDartApiInit drops delivery state on hot restart until the new isolate re-registers.
 func OnDartApiInit() {
-	setStatusSink(nil)
+	RegisterStatusPort(0, nil)
 	if x := globalController.Load(); x != nil {
 		x.stopStats()
 	}
