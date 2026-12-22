@@ -11,7 +11,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/core"
 )
 
-// "rx,tx,link" (link: up, down or empty; "" when idle). Caller must free(). Plain C types only -
+// What EngineTrafficLine answers. Caller must free(). Plain C types only -
 // <jni.h> in a cgo //export preamble would leak into libglitchcore.h and break ffigen.
 //
 //export glitchEngineTraffic

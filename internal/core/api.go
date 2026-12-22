@@ -213,16 +213,21 @@ func EngineTraffic() (rx, tx uint64, running bool) {
 }
 
 // EngineTrafficLine is what the Android notification reads over JNI, with no
-// Dart isolate: "rx,tx,link" while an engine runs, "" otherwise. link is up or
-// down as the stats event's linkUp says, and empty while nothing conclusive was
-// observed.
+// Dart isolate: "rx,tx,link" while an engine runs, "starting" while a start has
+// not returned, "" when there is neither. link is up or down as the stats
+// event's linkUp says, and empty while nothing conclusive was observed.
 func EngineTrafficLine() string {
 	x := globalController.Load()
 	if x == nil {
 		return ""
 	}
+	// Before the session: a start that ends in between has made it current.
+	starting := x.starts.underWay()
 	s := x.current.Load()
 	if s == nil {
+		if starting {
+			return "starting"
+		}
 		return ""
 	}
 	rx, tx := s.traffic()
