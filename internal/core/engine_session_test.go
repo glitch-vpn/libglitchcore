@@ -602,8 +602,8 @@ func stopNotWaitingForLaterStartScenario(t *testing.T, x *CoreController, engine
 }
 
 // connectingAnnouncedAfterTheStartIsCountedScenario: connect A waits for the
-// core, disconnect S waits for A, and connect B announces Connecting while A
-// returns. The stop settles in that moment, and it has to find B counted:
+// core, disconnect S waits for A, and A returns as connect B announces
+// Connecting. The stop settles then, and it has to find B counted:
 // otherwise it reports Disconnected, then B reports Connected.
 func connectingAnnouncedAfterTheStartIsCountedScenario(t *testing.T, x *CoreController, engine string, start func(EngineStartRequest) int32, stop func() int32, reqA, reqB EngineStartRequest) {
 	t.Helper()
@@ -622,17 +622,68 @@ func connectingAnnouncedAfterTheStartIsCountedScenario(t *testing.T, x *CoreCont
 	life.onEvent = func(code int32) {
 		if code == EngineConnecting {
 			release(0)
-			waitStopYielded(t, logs, life)
 		}
 	}
 	if res := start(reqB); res != glitchCoreResultSuccess {
 		t.Fatalf("start B = %d", res)
 	}
+	waitStopYielded(t, logs, life)
 	release(1)
 	life.waitFor(t, EngineConnected, 1)
 	waitStartsInFlight(t, x, engine, 0)
 	if life.count(EngineDisconnected) != 0 {
 		t.Fatalf("lifecycle %v: Disconnected over B's session", life.snapshot())
+	}
+}
+
+// A stop from another thread takes turn as soon as the start is counted.
+func TestStart_AnnouncesConnectingBeforeAStopCanTakeIt(t *testing.T) {
+	x := new(CoreController)
+	life := recordLifecycle(t)
+	life.onEvent = func(code int32) {
+		if code == EngineConnecting && x.turn.TryLock() {
+			x.turn.Unlock()
+			t.Error("a stop could report before the start said connecting")
+		}
+	}
+	links := func(string) ([]string, error) { return nil, nil }
+	launch := func(*engineSession, *tunCopy) error { return errors.New("test failed start") }
+	if got := x.startSession("xray", EngineStartRequest{}, links, launch); got != glitchCoreResultSuccess {
+		t.Fatalf("start = %d", got)
+	}
+	waitStartsInFlight(t, x, "xray", 0)
+	if got := life.snapshot(); !slices.Equal(got, []int32{EngineConnecting, EngineError}) {
+		t.Fatalf("lifecycle %v, want connecting and the error", got)
+	}
+}
+
+// A start that read its config while another brought the session up is answered
+// as already running: Connecting would be the last word on a session that is up.
+func TestStartSession_BehindAStartThatCameUp(t *testing.T) {
+	x := new(CoreController)
+	t.Cleanup(x.closeCurrent)
+	life := recordLifecycle(t)
+	launch := func(s *engineSession, _ *tunCopy) error {
+		s.run = idleRun{}
+		x.current.Store(s)
+		return nil
+	}
+	first := func(string) ([]string, error) { return nil, nil }
+	behind := func(string) ([]string, error) {
+		if x.current.Load() == nil {
+			if got := x.startSession("xray", EngineStartRequest{}, first, launch); got != glitchCoreResultSuccess {
+				t.Errorf("first start = %d", got)
+			}
+			life.waitFor(t, EngineConnected, 1)
+		}
+		return nil, nil
+	}
+	if got := x.startSession("xray", EngineStartRequest{}, behind, launch); got != glitchCoreResultSuccess {
+		t.Fatalf("second start = %d", got)
+	}
+	want := []int32{EngineConnecting, EngineConnected, EngineAlreadyRunning, EngineConnected}
+	if got := life.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("lifecycle %v, want %v", got, want)
 	}
 }
 

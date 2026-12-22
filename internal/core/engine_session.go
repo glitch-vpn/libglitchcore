@@ -41,6 +41,10 @@ type engineStart struct {
 // asked for, by a start queued behind it; the stop leaves it to that session.
 var errStopSuperseded = errors.New("a later start owns the engine")
 
+// errSessionRuns: a session of the current generation came up since the request
+// was read.
+var errSessionRuns = errors.New("a session is already running")
+
 // errEngineConflict ends a start that found the other engine running; the
 // start has said so already.
 var errEngineConflict = errors.New("another engine is already running")
@@ -117,12 +121,19 @@ func (x *CoreController) engaged(engine string) bool {
 // there, in the FFI call: by the time the start gets coreMutex the caller may
 // have closed that fd and its number gone to something else. done closes the
 // copy unless the engine took it, and ends the count, when the start's
-// goroutine returns.
+// goroutine returns. Connecting goes out with the count, so that a stop's
+// Disconnecting cannot get in front of it. errSessionRuns when a start brought
+// its session up meanwhile: Connecting would then come after its Connected.
 func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, tun *tunCopy, done func(), err error) {
 	if tun, err = copyRequestTun(tunFd); err != nil {
 		return 0, nil, nil, err
 	}
 	x.turn.Lock()
+	if s := x.current.Load(); s != nil && s.mark == x.sessionGen.Load() {
+		x.turn.Unlock()
+		tun.release()
+		return 0, nil, nil, errSessionRuns
+	}
 	// Keep a terminal failure replayable until a fresh start is accepted.
 	// Even a start that fails before Connected must report its own outcome.
 	if x.current.Load() == nil && x.lastSwap != nil {
@@ -131,6 +142,7 @@ func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, t
 	mark = x.sessionGen.Load()
 	start.mark = mark
 	x.starts.begin(start)
+	x.emitStatus(EngineConnecting, fmt.Sprintf("[%s] Connecting", engineDisplayName(start.engine)))
 	x.turn.Unlock()
 	noteReplaceStart(mark)
 	return mark, tun, func() {
@@ -237,12 +249,14 @@ func (x *CoreController) startSession(engine string, request EngineStartRequest,
 		return glitchCoreResultError
 	}
 	mark, tun, done, err := x.beginStart(engineStart{engine: engine, geoAssetsDir: o.geoAssetsDir}, request.TunFD)
+	if errors.Is(err, errSessionRuns) {
+		return x.startSession(engine, request, links, launch)
+	}
 	if err != nil {
 		x.emitStatus(EngineError, startFailureText(label, err))
 		return glitchCoreResultError
 	}
 	s.mark = mark
-	x.emitStatus(EngineConnecting, fmt.Sprintf("[%s] Connecting", label))
 	go func() {
 		defer done()
 		x.finishStart(s, x.runStart(s, func() error { return launch(s, tun) }))
