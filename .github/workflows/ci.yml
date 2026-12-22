@@ -86,12 +86,10 @@ jobs:
           # variant links no tun2socks: sing-tun is its only TUN layer.
           - name: full (xray+mihomo), main
             tags: ''
-            race: true
             forbidden: 'github.com/amnezia-vpn|github.com/xjasonlyu/tun2socks'
             mainVariant: true
           - name: full (xray+mihomo), tun2socks
             tags: 'with_tun2socks'
-            race: true
             forbidden: 'github.com/amnezia-vpn'
           # Without mihomo no engine of its own links; the main variant's TUN
           # layer is sing-tun, so its GPL code is the one thing that stays.
@@ -154,12 +152,6 @@ jobs:
         env:
           CGO_ENABLED: '0'
 
-      # -race needs cgo. The tests that run a live mihomo skip themselves
-      # under it (internal/core/race_test.go).
-      - name: Test (race detector)
-        if: matrix.race
-        run: CGO_ENABLED=1 go test -race -tags="${{ matrix.tags }} with_gvisor" ./internal/...
-
       # Each guard lists the dependencies before it searches them: a go list
       # that fails must fail the step, not count as nothing found.
       - name: License guard (excluded engines stay out of the link)
@@ -219,6 +211,28 @@ jobs:
           echo "tun2socks symbols: $tun2socks, sing-tun's CreateAdapter: $singtun"
           [ "$tun2socks" = "0" ] && [ "$singtun" != "0" ]
 
+  # The race detector builds instrumented binaries of its own, so it runs beside
+  # the full compositions' jobs. -race needs cgo. The tests that run a live
+  # mihomo skip themselves under it (internal/core/race_test.go).
+  race:
+    name: race (${{ matrix.layer }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - layer: main
+            tags: ''
+          - layer: tun2socks
+            tags: 'with_tun2socks'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Test (race detector)
+        run: CGO_ENABLED=1 go test -race -tags="${{ matrix.tags }} with_gvisor" ./internal/...
+
   # The release's libraries come from the toolchain image, so its tests run
   # there too: every package under cgo and the smoke suite, with the trim tags
   # the libraries ship with.
@@ -259,7 +273,7 @@ jobs:
     name: Core CI
     if: always()
     # Add every new job here: one left out can fail without failing this check.
-    needs: [gofmt, notices, service-windows, check, make-test]
+    needs: [gofmt, notices, service-windows, check, race, make-test]
     runs-on: ubuntu-latest
     steps:
       - name: Every job succeeded
