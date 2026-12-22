@@ -192,13 +192,25 @@ func sniffFlow(t *testing.T, p xrayEntry, ip net.IP, port int, kind, name string
 	case "http":
 		_, _ = conn.Write([]byte("GET / HTTP/1.1\r\nHost: " + name + "\r\n\r\n"))
 	}
-	select {
-	case s := <-seen:
-		return s
-	case <-time.After(2 * time.Second):
-		return "none"
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case s := <-seen:
+			// The flow is TCP. A UDP association is the instance's resolver:
+			// xray keeps one DNS client for the process, so a dial an earlier
+			// test left behind looks its server up through this instance.
+			if s != udpAssociation {
+				return s
+			}
+		case <-timeout:
+			return "none"
+		}
 	}
 }
+
+// udpAssociation is what socksRecorder reports for a UDP ASSOCIATE, which
+// names no destination.
+const udpAssociation = "proxy:0.0.0.0"
 
 // Content sniffing names a flow for routing, except toward the local networks
 // when they go direct: a LAN device reached by its name stays on the LAN, a
