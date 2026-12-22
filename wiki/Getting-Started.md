@@ -122,7 +122,8 @@ when an engine gains an option:
   to try the library out. `opts.proxyUser` and
   `opts.proxyPass` put a username and password on that proxy, which then
   carries TCP only: SOCKS5 UDP cannot be tied to the login. Without them
-  every local app can use it, UDP included.
+  every local app can use it, UDP included. A direct connection through the
+  proxy to its own port on a loopback address is refused.
 * `opts` — flat string map. Routing tiers are evaluated in order, first match
   wins. Within a tier the more specific entry wins whatever its outcome, so
   `domain:vk.com` sent through the proxy is an exception to `geoip:ru` sent

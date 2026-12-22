@@ -22,6 +22,7 @@ import (
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayStats "github.com/xtls/xray-core/features/stats"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type xrayEngine struct{}
@@ -43,6 +44,10 @@ func (xrayEngine) IsRunning(x *CoreController) int32 { return x.HandleXrayIsRunn
 var startXrayProxy = func(_ string, start func() error) error { return start() }
 
 func init() {
+	// xray accepts a control only while its own dialer is the system one.
+	if err := internet.RegisterDialerController(refuseOwnListener); err != nil {
+		panic(err)
+	}
 	xraydialer.InstallManagedDialer()
 	if ownTrafficV1Enabled {
 		xraydialer.EnableManagedSockets()
