@@ -164,7 +164,11 @@ A direct flow to the proxy's own port on a loopback address would come back in
 through it without end. It is refused at the socket, where the address is final
 whatever name led there (`refuseOwnListener`): xray's system dialer asks before
 every connect, and on mihomo the core makes the direct dial itself (`dialLeaf`)
-and asks before each direct datagram.
+and asks before each direct datagram. A start whose server is written as that
+address, or as `localhost`, is a `Port in use` as well
+(`refuseOwnListenerAsServer`). A server's other names are not looked up at the
+start: xray refuses the dial of one that leads there, mihomo does not, since its
+server outbounds take no control on their sockets.
 
 On Windows a port held by a socket on the IPv4 wildcard (a dual-stack IPv6 one
 too), one held exclusively and one in a reserved range (WSAEACCES on the bind)

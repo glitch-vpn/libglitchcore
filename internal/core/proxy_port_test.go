@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 func TestBeginProxySession_RemovesTheLoginInTheFormsAClientWritesIt(t *testing.T) {
@@ -61,5 +62,50 @@ func TestRefuseOwnListener_ReadsTheAddressOfTheSocket(t *testing.T) {
 	x.endProxySession()
 	if err := refuseOwnListener("tcp", "127.0.0.1:10808", nil); err != nil {
 		t.Errorf("the port stayed refused after the session: %v", err)
+	}
+}
+
+// A chain's first hop is dialed by this device and so cannot be its own
+// listener. A later hop is dialed by the one before it, on that server.
+func TestRefuseOwnListenerAsServer_ReadsWhatThisDeviceDials(t *testing.T) {
+	const own, other = "socks5://127.0.0.1:10808#a", "socks5://203.0.113.7:1080#b"
+	chain := func(first, second string) routing.Profile {
+		return routing.Profile{
+			Targets: &routing.Targets{
+				Version: routing.TargetsVersion,
+				Servers: []routing.TargetServer{{ID: "a", Link: first}, {ID: "b", Link: second}},
+				Chains:  []routing.TargetChain{{ID: "c", Hops: []string{"a", "b"}}},
+				Groups:  []routing.TargetGroup{{ID: "g", Servers: []string{"b", "a"}}},
+			},
+		}
+	}
+	routed := func(p routing.Profile, to string) routing.Profile {
+		p.Tiers = []routing.Tier{{Routes: []routing.Route{{To: to, Match: []string{"full:a.example"}}}}}
+		return p
+	}
+	for name, test := range map[string]struct {
+		link    string
+		port    int
+		profile routing.Profile
+		refused bool
+	}{
+		"the session's server":       {link: own, port: 10808, refused: true},
+		"localhost in any case":      {link: "socks5://LocalHost:10808#a", port: 10808, refused: true},
+		"the unspecified address":    {link: "socks5://0.0.0.0:10808#a", port: 10808, refused: true},
+		"an IPv6 loopback":           {link: "socks5://[::1]:10808#a", port: 10808, refused: true},
+		"another name":               {link: "socks5://localhost.example:10808#a", port: 10808},
+		"another port":               {link: own, port: 10809},
+		"no proxy":                   {link: own},
+		"another device":             {link: "socks5://203.0.113.7:10808#a", port: 10808},
+		"a chain's first hop":        {link: other, port: 10808, profile: routed(chain(own, other), "c"), refused: true},
+		"a chain's later hop":        {link: other, port: 10808, profile: routed(chain(other, own), "c")},
+		"a group's member":           {link: other, port: 10808, profile: routed(chain(own, other), "g"), refused: true},
+		"a target no route leads to": {link: other, port: 10808, profile: chain(own, other)},
+	} {
+		s := &engineSession{links: []string{test.link}, opts: engineOpts{proxyPort: test.port, routing: test.profile}}
+		var taken *portInUseError
+		if err := s.refuseOwnListenerAsServer(); errors.As(err, &taken) != test.refused {
+			t.Errorf("%s: %v, want refused %v", name, err, test.refused)
+		}
 	}
 }

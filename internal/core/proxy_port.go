@@ -3,13 +3,17 @@ package core
 import (
 	"encoding/base64"
 	"errors"
+	"net"
 	"net/netip"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 )
 
 // portInUseError is why a proxy-mode start stops when another socket holds the
@@ -65,4 +69,23 @@ func isOwnListener(destination netip.AddrPort) bool {
 func isLoopbackAddress(address netip.Addr) bool {
 	address = address.Unmap()
 	return address.IsLoopback() || address.IsUnspecified()
+}
+
+// refuseOwnListenerAsServer fails the start of a proxy session one of whose
+// servers is written as the listener it is about to open. The reason is the one
+// for a port in use, since another port is the way out. A name other than
+// localhost is not looked up: what it leads to can change after the start.
+func (s *engineSession) refuseOwnListenerAsServer() error {
+	port := s.opts.proxyPort
+	if port <= 0 {
+		return nil
+	}
+	for _, server := range serverinfo.FromLinks(append(slices.Clone(s.links), s.opts.routing.DialedLinks()...)) {
+		address, err := netip.ParseAddr(strings.Trim(server.Host, "[]"))
+		loopback := strings.EqualFold(server.Host, "localhost") || err == nil && isLoopbackAddress(address)
+		if server.Port == port && loopback {
+			return &portInUseError{address: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+		}
+	}
+	return nil
 }
