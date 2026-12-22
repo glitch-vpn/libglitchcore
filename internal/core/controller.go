@@ -127,6 +127,10 @@ type CoreController struct {
 	swapRevision    uint64
 	snapshotPending bool
 	lastSwap        *sessionSwapEvent
+	// stopping counts the stops between their Disconnecting and their end;
+	// stoppingLabel names the engine of the last.
+	stopping      int
+	stoppingLabel string
 
 	statsMu     sync.Mutex
 	statsTicker *time.Ticker

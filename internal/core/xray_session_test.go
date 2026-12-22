@@ -4,6 +4,7 @@ package core
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -60,8 +61,8 @@ func TestXrayStart_IsCountedBeforeItAnnouncesConnecting(t *testing.T) {
 	connectingAnnouncedAfterTheStartIsCountedScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
 }
 
-// A sink registered while a start waits for the core replays the session: the
-// engine is not up, and no Connected may be reported for it.
+// A sink registered while a start waits for the core replays the session as
+// connecting, since its engine is not up.
 func TestReplaySession_ReportsConnectedOnlyForAnEngineThatIsUp(t *testing.T) {
 	x := newXraySessionController(t)
 	life := recordLifecycle(t)
@@ -74,8 +75,8 @@ func TestReplaySession_ReportsConnectedOnlyForAnEngineThatIsUp(t *testing.T) {
 	if !x.replaySession() {
 		t.Fatal("the replay did not see the engine that is starting")
 	}
-	if n := life.count(EngineConnected); n != 0 {
-		t.Fatalf("lifecycle %v: connected reported for a start that has not come up", life.snapshot())
+	if got := life.snapshot(); !slices.Equal(got, []int32{EngineConnecting, EngineConnecting}) {
+		t.Fatalf("lifecycle %v: want connecting from the start and from the replay", got)
 	}
 
 	x.standIn("xray", x.sessionGen.Load()).connectedAtUnixMs.Store(1)

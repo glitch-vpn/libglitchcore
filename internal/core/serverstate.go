@@ -34,8 +34,7 @@ func (s *engineSession) setServerSelection(sel *serverinfo.Selection) {
 
 // replaySession re-emits the live session's full view (connected, server/IP
 // state) and (re)starts stats - a fresh client restores without connect().
-// False when no engine runs or starts in this process. An engine still
-// starting has nothing to restore: its own start reports Connected.
+// False when no session runs, starts or ends in this process.
 func (x *CoreController) replaySession() bool {
 	x.replayHotspot()
 	x.replayTrafficBlock()
@@ -44,16 +43,11 @@ func (x *CoreController) replaySession() bool {
 	s := x.current.Load()
 	if s == nil {
 		x.replayOwnTraffic()
-		running := x.anyLocalEngineRunning()
-		// A Windows client replays the service after checking for a local proxy.
-		if running {
-			x.snapshotPending = true
-		} else if !useServiceIPC {
-			x.emitSessionSnapshot("")
-		}
-		return running
 	}
-	if !x.connected(s) || x.change != nil && x.change.closing != nil {
+	if !x.connected(s) {
+		return x.replayUnconnected(s)
+	}
+	if x.change != nil && x.change.closing != nil {
 		x.snapshotPending = true
 		return true
 	}
@@ -64,6 +58,27 @@ func (x *CoreController) replaySession() bool {
 	}
 	x.emitSessionSnapshot(s.engine)
 	x.startStats(time.Second)
+	return true
+}
+
+// replayUnconnected replays a start as Connecting and a stop as
+// Disconnecting. The event that ends either goes to whoever is attached by
+// then, with the snapshot owed here. Caller holds turn.
+func (x *CoreController) replayUnconnected(s *engineSession) bool {
+	// A start whose stop or failure was reported has left its generation,
+	// though it is in flight until it returns.
+	if engine, ok := x.starts.startingUnder(x.sessionGen.Load()); ok {
+		x.emitStatus(EngineConnecting, fmt.Sprintf("[%s] Connecting", engineDisplayName(engine)))
+	} else if x.stopping > 0 {
+		x.emitStatus(EngineDisconnecting, fmt.Sprintf("[%s] Disconnecting", x.stoppingLabel))
+	} else if s == nil {
+		// A Windows client replays the service after checking for a local proxy.
+		if !useServiceIPC {
+			x.emitSessionSnapshot("")
+		}
+		return false
+	}
+	x.snapshotPending = true
 	return true
 }
 

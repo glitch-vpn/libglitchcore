@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -172,6 +173,51 @@ func (l *lifecycleLog) waitFor(t *testing.T, code int32, n int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("lifecycle %v: want %d of %d", l.snapshot(), n, code)
 		}
+	}
+}
+
+// replayLog is what an attached client hears of sessions: the lifecycle events
+// with their text, and each snapshot with its engine.
+type replayLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func recordReplay(t *testing.T) *replayLog {
+	t.Helper()
+	l := new(replayLog)
+	setStatusSink(func(code int32, message string) {
+		if code == SessionSnapshotEvent {
+			var snapshot sessionSnapshot
+			if err := json.Unmarshal([]byte(message), &snapshot); err != nil {
+				t.Error(err)
+			}
+			message = snapshot.Engine
+		} else if code < EngineConnecting || code > EngineStopRejectedNotRunning {
+			return
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.events = append(l.events, fmt.Sprintf("%d %s", code, message))
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	return l
+}
+
+// require waits for that many events and compares them.
+func (l *replayLog) require(t *testing.T, want ...string) {
+	t.Helper()
+	var got []string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		l.mu.Lock()
+		got = slices.Clone(l.events)
+		l.mu.Unlock()
+		if len(got) >= len(want) {
+			break
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the client heard %q, want %q", got, want)
 	}
 }
 

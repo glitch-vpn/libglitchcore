@@ -65,6 +65,7 @@ func TestReportDisconnected_SaysThatTheTunIsStillOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.closeTunnel()
+	x.stopping = 3
 	x.reportDisconnected("Xray", 1)
 	x.reportDisconnected("mihomo", 1)
 	close(closeReturns)
