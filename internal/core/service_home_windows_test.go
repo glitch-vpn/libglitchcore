@@ -511,6 +511,8 @@ func TestServiceHome_KeepsFoldersUntilTheWorkersAndCurrentSessionReturn(t *testi
 	previous := stage(ctl)
 	current := ctl.standIn("xray", 0)
 	current.opts.geoAssetsDir = previous
+	// A stop has ended it, and a start waits for it to close.
+	ctl.sessionGen.Add(1)
 
 	startFolder := stage(ctl)
 	mark, _, done, err := ctl.beginStart(engineStart{engine: "xray", geoAssetsDir: startFolder}, 0)
