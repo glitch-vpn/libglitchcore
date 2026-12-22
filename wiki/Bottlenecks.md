@@ -50,8 +50,14 @@ set by the app process would not.
 
 ## DNS
 
-* **xray has no DoT.** `tls://` resolvers are skipped with a log line; use
-  `https://`, `quic://` or a plain address.
+* **xray has no DoT, and DoQ only for direct names.** `tls://` resolvers are
+  skipped with a log line. A `quic://` or `+local` resolver, and `localhost`,
+  has no path through the proxy, so it answers only the lookups that leave
+  direct. A name that travels through the proxy is asked first of the other
+  `servers`, or of `1.1.1.1` when none is left or only `directServers` are
+  named (logged); use `https://`, `tcp://` or a plain address for them. The
+  limit: a lookup those resolvers leave unanswered can still go on to a direct
+  one.
 * **A query travels as its flow would.** Through the proxy where the
   catch-all proxies, direct where it is direct, and a tier's direct names take
   `directServers`. With fake-ip off an app's query goes upstream that way, and

@@ -3,6 +3,7 @@ package xrayconfig
 import (
 	"encoding/json"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,8 +59,12 @@ func queryStrategy(dns dnsconfig.Config) string {
 }
 
 func applyPlainDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfile) {
-	general := plainNameServers(dns.NormalizedServers(""))
+	servers := dns.NormalizedServers("")
 	direct := directNameServers(dns)
+	hosts := hostsWrapper(dns.NormalizedHosts())
+	// A DNS module with no server asks the system's, for the router too.
+	routerAsksSystem := (hosts != nil || dns.DisableIPv6) && routerResolves(prof) && prof.ResolvedMode() != ModeDirectAll
+	general, proxied := generalNameServers(servers, len(servers) > 0 || len(direct) > 0 || routerAsksSystem)
 	// No fakedns here to fall through, so the split is expressed with
 	// per-server domain scopes. A proxy-scoped copy of the general list goes
 	// first: scopes are flat while routing is tiered, so a name an earlier
@@ -67,23 +72,23 @@ func applyPlainDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfi
 	// pinned to the direct resolver. The unscoped general list stays last, so
 	// an unreachable direct resolver degrades to it instead of making the
 	// name unresolvable.
-	nsList := general
+	nsList := proxied
 	switch {
 	case prof.ResolvedMode() == ModeDirectAll:
 		// Catch-all is direct: the direct resolvers answer by default, the
 		// general ones behind them, and both leave direct.
-		proxyScoped := scopedCopies(general, tierDomains(prof, routing.TargetProxy))
+		proxyScoped := scopedCopies(proxied, tierDomains(prof, routing.TargetProxy))
 		nsList = append(append(proxyScoped, direct...), taggedCopies(general, dnsDirectTag)...)
 	case len(direct) == 0:
 	default:
 		if domains := tierDomains(prof, routing.TargetDirect); len(domains) > 0 {
-			proxyScoped := scopedCopies(general, tierDomains(prof, routing.TargetProxy))
-			nsList = append(append(proxyScoped, scopedCopies(direct, domains)...), general...)
+			proxyScoped := scopedCopies(proxied, tierDomains(prof, routing.TargetProxy))
+			nsList = append(append(proxyScoped, scopedCopies(direct, domains)...), proxied...)
 		} else {
 			logfmt.Warnf("[Xray][DNS] directServers ignored in normal mode: no direct domain rules to scope them to")
 		}
 	}
-	hosts := hostsWrapper(dns.NormalizedHosts())
+	warnDefaultResolver(general, nsList)
 	if len(nsList) == 0 && hosts == nil {
 		if dns.DisableIPv6 {
 			// No servers configured but AAAA must still be suppressed for xray's
@@ -188,8 +193,9 @@ func applyFakeDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfil
 	cfg.FakeDNS = &fd
 
 	// Real resolvers for freedom's direct path (FakeEnable=false, so it skips
-	// the fake pool - no resolve loop) and the filter exclusions.
-	real := plainNameServers(dns.NormalizedServers(dnsconfig.DefaultResolver))
+	// the fake pool - no resolve loop), and for the filter exclusions and the
+	// router's lookups, which travel through the proxy.
+	real, proxied := generalNameServers(dns.NormalizedServers(dnsconfig.DefaultResolver), true)
 
 	// Excluded domains resolve for real (kept off fake-ip): a real server matched
 	// only to those domains, placed ahead of the fakedns server. SkipFallback is
@@ -197,8 +203,8 @@ func applyFakeDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfil
 	// in order and this copy answers *every* name, ahead of fakedns, which turns
 	// fake-ip off wholesale.
 	var servers []*xrayConf.NameServerConfig
-	if exclude := domainMatchers(dns.NormalizedFilter()); len(exclude) > 0 && len(real) > 0 {
-		ns := *real[0]
+	if exclude := domainMatchers(dns.NormalizedFilter()); len(exclude) > 0 {
+		ns := *proxied[0]
 		ns.Domains = exclude
 		ns.SkipFallback = true
 		servers = append(servers, &ns)
@@ -216,10 +222,11 @@ func applyFakeDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfil
 		if len(dns.NormalizedDirectServers()) > 0 {
 			logfmt.Warnf("[Xray][DNS] directServers ignored under %s: the router's lookups would carry proxied names direct", prof.DomainStrategy)
 		}
-		servers = append(servers, real...)
+		servers = append(servers, proxied...)
 	} else {
 		servers = append(append(servers, directNameServers(dns)...), taggedCopies(real, dnsDirectTag)...)
 	}
+	warnDefaultResolver(real, servers)
 	cfg.DNSConfig = &xrayConf.DNSConfig{
 		Servers:       servers,
 		Hosts:         hostsWrapper(dns.NormalizedHosts()),
@@ -286,6 +293,45 @@ func hostsWrapper(hosts map[string][]string) *xrayConf.HostsWrapper {
 	return &hw
 }
 
+// generalNameServers returns the general servers, and those of them a proxied
+// name may be asked of. With none left the default resolver stands in where
+// one is needed: behind an empty list xray would ask a scoped direct resolver
+// for every name.
+func generalNameServers(servers []string, needed bool) (all, proxied []*xrayConf.NameServerConfig) {
+	all = plainNameServers(servers)
+	for _, ns := range all {
+		if !asksPastRouting(ns) {
+			proxied = append(proxied, ns)
+		}
+	}
+	if needed && len(proxied) == 0 {
+		proxied = plainNameServers([]string{dnsconfig.DefaultResolver})
+	}
+	return all, proxied
+}
+
+// asksPastRouting: xray dials a "+local" resolver itself, and "localhost" is
+// the system's. xray decides by the parsed URL, which spells an address its
+// own way ("localhost#" is "localhost").
+func asksPastRouting(ns *xrayConf.NameServerConfig) bool {
+	if !ns.Address.Family().IsDomain() {
+		return false
+	}
+	u, err := url.Parse(ns.Address.Domain())
+	return err == nil && (strings.HasSuffix(u.Scheme, "+local") || strings.EqualFold(u.String(), "localhost"))
+}
+
+// warnDefaultResolver logs the default resolver standing in among servers for
+// the general ones.
+func warnDefaultResolver(general, servers []*xrayConf.NameServerConfig) {
+	isDefault := func(ns *xrayConf.NameServerConfig) bool {
+		return ns.Tag == "" && ns.Address.String() == dnsconfig.DefaultResolver
+	}
+	if !slices.ContainsFunc(general, isDefault) && slices.ContainsFunc(servers, isDefault) {
+		logfmt.Warnf("[Xray][DNS] no configured server is reached through the proxy: proxied names are asked of %s", dnsconfig.DefaultResolver)
+	}
+}
+
 func plainNameServers(servers []string) []*xrayConf.NameServerConfig {
 	var nsList []*xrayConf.NameServerConfig
 	for _, s := range servers {
@@ -345,7 +391,7 @@ func toXrayServer(s string) (string, bool) {
 	case "https", "h2c", "tcp":
 		return s, true
 	case "quic":
-		return "quic+local://" + strings.TrimPrefix(s, "quic://"), true
+		return "quic+local://" + s[len("quic://"):], true
 	case "tls": // DoT - unsupported by xray
 		return "", false
 	default:
