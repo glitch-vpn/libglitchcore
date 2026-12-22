@@ -141,7 +141,13 @@ func SetStatusSink(fn func(code int32, message string)) {
 	}()
 }
 
+var initializeMu sync.Mutex
+
+// Initialize makes the process's one controller. Isolates can ask for it at
+// the same time.
 func Initialize() {
+	initializeMu.Lock()
+	defer initializeMu.Unlock()
 	if globalController.Load() != nil {
 		return
 	}

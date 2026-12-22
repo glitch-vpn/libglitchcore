@@ -204,6 +204,34 @@ func TestRegisterStatusPort_AFailedPostKeepsANewerRegistration(t *testing.T) {
 	}
 }
 
+// Isolates that initialize at the same time share one controller: a session
+// started on a second one is nowhere to be found.
+func TestInitialize_MakesOneController(t *testing.T) {
+	replaceController(t, nil)
+	output, flags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	})
+	var got [8]*CoreController
+	begin := make(chan struct{})
+	var isolates sync.WaitGroup
+	for i := range got {
+		isolates.Go(func() {
+			<-begin
+			Initialize()
+			got[i] = globalController.Load()
+		})
+	}
+	close(begin)
+	isolates.Wait()
+	for _, controller := range got {
+		if controller == nil || controller != got[0] {
+			t.Fatalf("the isolates hold different controllers: %p and %p", controller, got[0])
+		}
+	}
+}
+
 // waitStartsGivenUp waits until want starts have returned for a stop that came
 // before them.
 func waitStartsGivenUp(t *testing.T, logs func() []capturedLog, want int) {
