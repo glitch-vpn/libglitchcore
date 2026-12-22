@@ -17,6 +17,8 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# A pull request runs gofmt and the module notices; every other event runs
+# every job.
 jobs:
   gofmt:
     name: gofmt
@@ -53,6 +55,7 @@ jobs:
   # compile with the service+windows tags, so they need a Windows runner.
   service-windows:
     name: service (windows, ${{ matrix.layer }})
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -77,6 +80,7 @@ jobs:
   # bridge (with_tun2socks). Every composition is built and tested in both.
   check:
     name: ${{ matrix.name }}
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -216,6 +220,7 @@ jobs:
   # mihomo skip themselves under it (internal/core/race_test.go).
   race:
     name: race (${{ matrix.layer }})
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -238,6 +243,7 @@ jobs:
   # the libraries ship with.
   make-test:
     name: make test (toolchain image)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -276,11 +282,16 @@ jobs:
     needs: [gofmt, notices, service-windows, check, race, make-test]
     runs-on: ubuntu-latest
     steps:
-      - name: Every job succeeded
+      - name: Every job this event runs succeeded
         env:
+          EVENT: ${{ github.event_name }}
+          GOFMT: ${{ needs.gofmt.result }}
+          NOTICES: ${{ needs.notices.result }}
           ALL_RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "$ALL_RESULTS"
+          echo "$EVENT: $ALL_RESULTS"
+          [ "$GOFMT" = success ] && [ "$NOTICES" = success ] || exit 1
+          [ "$EVENT" = pull_request ] && exit 0
           for result in $ALL_RESULTS; do
             [ "$result" = success ] || exit 1
           done

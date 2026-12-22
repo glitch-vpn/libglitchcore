@@ -548,6 +548,10 @@ through it.
 
 - Conventional commits (`feat:`, `fix:`, `refactor:`, `chore:`), English,
   imperative. Never commit or push unless asked.
+- A change reaches `main` through a pull request and the merge queue
+  (`gh pr merge --rebase`). A pull request runs gofmt and the module notices;
+  the queue runs every job on the commit it puts on `main`, and so does a run
+  started by hand. The required check is `Core CI`.
 - Release = tag `v*` → GitHub Actions builds the zip → bump
   `libglitchcore_version` + `libglitchcore_sha256` in the plugin's
   `pubspec.yaml`. Unreleased core against the plugin:

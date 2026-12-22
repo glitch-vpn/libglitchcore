@@ -69,6 +69,16 @@ GLITCH_LIVE_LINKS_FILE=/path/to/links.txt \
 One share link per line. The file stays outside the repository — links carry
 credentials and must never be committed.
 
+## Merging
+
+A change reaches `main` through a pull request and the merge queue
+(`gh pr merge --rebase`). A pull request runs gofmt and the module notices
+check, so a green one is ready to queue and has not been compiled or tested
+yet. The queue rebases it onto `main` and runs every job on that commit, which
+is the one it then puts on `main`; a red run leaves `main` as it was. To see
+the full run before queueing, start CI by hand on the branch
+(`gh workflow run ci.yml --ref <branch>`).
+
 ## Releasing
 
 Tag `v*` → CI builds the release archive. Consumers pin the version (the
