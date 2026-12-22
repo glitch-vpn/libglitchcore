@@ -363,6 +363,80 @@ func TestFullQueueOfProtectedFramesCancelsTheSubscriber(t *testing.T) {
 	}
 }
 
+// A window that has just opened can ask for the replay twice, and each one goes
+// to every window. A window that was there hears again what it already knew: no
+// new revision, no other server, and one end for a start or a stop.
+func TestReplay_AskedForTwiceReachesEverySubscriber(t *testing.T) {
+	x := new(CoreController)
+	t.Cleanup(x.closeCurrent)
+	hub := newServiceEventHub()
+	_, opened := hub.addSubscriber(func() {}, false)
+	_, there := hub.addSubscriber(func() {}, false)
+	setStatusSink(func(code int32, message string) {
+		if code == StatsEvent {
+			return
+		}
+		frame, err := json.Marshal(serviceStatusEvent{Type: "status", Code: code, Message: message})
+		if err != nil {
+			t.Error(err)
+		}
+		hub.Publish(string(frame))
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	heard := func(want ...int32) []string {
+		t.Helper()
+		var frames [2][]string
+		for i, sub := range []*serviceEventSubscriber{opened, there} {
+			sub.mu.Lock()
+			frames[i], sub.queue = sub.queue, nil
+			sub.mu.Unlock()
+		}
+		var got []int32
+		for _, frame := range frames[0] {
+			code, _, _ := serviceEventParts(frame)
+			got = append(got, code)
+		}
+		if !slices.Equal(frames[0], frames[1]) || !slices.Equal(got, want) {
+			t.Fatalf("the window that opened heard %q, the other %q, want the codes %v", frames[0], frames[1], want)
+		}
+		return frames[0]
+	}
+
+	_, _, done, err := x.beginStart(engineStart{engine: "xray"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.replaySession()
+	x.replaySession()
+	heard(EngineConnecting, EngineConnecting, EngineConnecting)
+	s := x.standIn("xray", 0)
+	s.serverSelJSON.Store(`{"name":"made up"}`)
+	s.ipStateJSON.Store(`{"ipv4":"192.0.2.1"}`)
+	x.finishStart(s, nil)
+	done()
+	heard(EngineConnected, ServerEvent, IPEvent, SessionSnapshotEvent)
+
+	x.replaySession()
+	first := heard(EngineConnected, ServerEvent, IPEvent, SessionSnapshotEvent)
+	x.replaySession()
+	if second := heard(EngineConnected, ServerEvent, IPEvent, SessionSnapshotEvent); !slices.Equal(first, second) {
+		t.Fatalf("the second replay said %q after %q", second, first)
+	}
+
+	x.coreMutex.Lock()
+	x.stopSession("xray")
+	x.replaySession()
+	x.replaySession()
+	heard(EngineDisconnecting, EngineDisconnecting, EngineDisconnecting)
+	x.coreMutex.Unlock()
+	waitFor(t, "the stop to end", func() bool {
+		x.turn.Lock()
+		defer x.turn.Unlock()
+		return x.stopping == 0
+	})
+	heard(EngineDisconnected, SessionSnapshotEvent)
+}
+
 func TestNotKeptIsAckedAfterTheWrite(t *testing.T) {
 	acked := make(chan struct{}, 1)
 	previous := ackStoredTrafficBlockNotKept

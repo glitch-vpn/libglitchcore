@@ -246,6 +246,153 @@ func TestSessionReplay_IndicatesOnlyConfirmedLegacyService(t *testing.T) {
 	}
 }
 
+// A replay asked for before the client's first subscription has no pipe to come
+// through, so the first subscription asks for it, and only that one.
+func TestFirstSubscription_AsksForTheReplay(t *testing.T) {
+	linked := slices.Sorted(maps.Keys(engineRegistry))[0]
+	for _, test := range []struct {
+		name         string
+		registered   bool
+		localSession bool
+		want         []string
+	}{
+		{name: "the service's session", registered: true, want: []string{"replay_session"}},
+		{name: "a proxy session of the client", registered: true, localSession: true, want: []string{"replay_traffic_block"}},
+		{name: "no status port yet"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			collectServiceCodes(t)
+			attached := recordReplay(t)
+			if !test.registered {
+				setStatusSink(nil)
+			}
+			previous, previousIPC := dialServiceCommand, useServiceIPC
+			useServiceIPC = true
+			t.Cleanup(func() { dialServiceCommand, useServiceIPC = previous, previousIPC })
+			if test.localSession {
+				x := globalController.Load()
+				x.standIn(linked, 0).connectedAtUnixMs.Store(1)
+				t.Cleanup(x.closeCurrent)
+			}
+			asked := make(chan string, 4)
+			dialServiceCommand = func(string, time.Duration) (net.Conn, uint32, error) {
+				client, server := net.Pipe()
+				go func() {
+					defer server.Close()
+					var command struct{ Action string }
+					_ = json.NewDecoder(server).Decode(&command)
+					asked <- command.Action
+					_, _ = io.WriteString(server, `{"ok":true,"data":{"sessionSnapshot":true}}`)
+				}()
+				return client, 1, nil
+			}
+
+			replayed := make(chan struct{})
+			quit := make(chan struct{})
+			dials := 0
+			runServiceEventLoop(func() (net.Conn, uint32, error) {
+				switch dials++; dials {
+				case 1:
+					return nil, 0, errors.New("the service is not up")
+				case 4:
+					close(quit)
+					return nil, 0, errors.New("end of the test")
+				}
+				return answeringEventPipe(), 1, nil
+			}, func() (uint32, error) { return 1, nil }, time.Millisecond, quit, func() {}, func() {
+				defer close(replayed)
+				replayMissedSession()
+			})
+			select {
+			case <-replayed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the first subscription asked for no replay")
+			}
+			close(asked)
+			var got []string
+			for action := range asked {
+				got = append(got, action)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("the service was asked %q, want %q", got, test.want)
+			}
+			if test.localSession {
+				attached.require(t, fmt.Sprintf("501 [%s] Connected (already running)", engineDisplayName(linked)), "511 "+linked)
+			} else {
+				attached.require(t)
+			}
+		})
+	}
+}
+
+// The replay a first subscription asks for reaches the client through that
+// subscription.
+func TestFirstSubscription_BringsTheReplay(t *testing.T) {
+	replaceController(t, &CoreController{})
+	forgetServiceProcess(t)
+	heard := make(chan int32, 8)
+	setStatusSink(func(code int32, _ string) {
+		if code == EngineConnected || code == ServerEvent || code == SessionSnapshotEvent {
+			heard <- code
+		}
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	previousDial, previousIPC := dialServiceCommand, useServiceIPC
+	useServiceIPC = true
+	t.Cleanup(func() { dialServiceCommand, useServiceIPC = previousDial, previousIPC })
+
+	events, service := net.Pipe()
+	dialServiceCommand = func(string, time.Duration) (net.Conn, uint32, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_ = json.NewDecoder(server).Decode(new(struct{}))
+			_, _ = io.WriteString(server, `{"ok":true,"data":{"sessionSnapshot":true}}`)
+			frames := json.NewEncoder(service)
+			for _, frame := range []serviceStatusEvent{
+				{Type: "status", Code: EngineConnected, Message: "up"},
+				{Type: "status", Code: ServerEvent, Message: "{}"},
+				{Type: "status", Code: SessionSnapshotEvent, Message: "{}"},
+			} {
+				_ = frames.Encode(frame)
+			}
+		}()
+		return client, 1, nil
+	}
+	go func() {
+		if _, err := service.Read(make([]byte, 1)); err == nil {
+			_, _ = io.WriteString(service, ownTrafficInvalidationLine)
+		}
+	}()
+
+	quit, ended := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(quit)
+		service.Close()
+		<-ended
+	})
+	dials := 0
+	go func() {
+		defer close(ended)
+		runServiceEventLoop(func() (net.Conn, uint32, error) {
+			if dials++; dials > 1 {
+				return nil, 0, errors.New("one subscription is enough")
+			}
+			return events, 1, nil
+		}, func() (uint32, error) { return 1, nil }, time.Millisecond, quit, func() {}, replayMissedSession)
+	}()
+	for _, want := range []int32{EngineConnected, ServerEvent, SessionSnapshotEvent} {
+		select {
+		case got := <-heard:
+			if got != want {
+				t.Fatalf("the client heard %d, want %d", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the client did not hear %d", want)
+		}
+	}
+}
+
 // A change goes to the service only when it knows how: one from before would
 // answer the option as a start over a running session and change nothing. The
 // result is the service's, and so are the events, so the client adds none.

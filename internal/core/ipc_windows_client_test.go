@@ -198,7 +198,7 @@ func TestServiceEventLoopSaysReattachedOncePerResubscription(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runServiceEventLoop(dial, func() (uint32, error) { return 1, nil }, time.Millisecond, quit, InvalidateOwnTraffic)
+		runServiceEventLoop(dial, func() (uint32, error) { return 1, nil }, time.Millisecond, quit, InvalidateOwnTraffic, func() {})
 	}()
 	select {
 	case <-done:
@@ -358,7 +358,7 @@ func TestServiceEventLoopSaysGoneOncePerProcess(t *testing.T) {
 				}
 				return answeringEventPipe(), served, nil
 			}
-			runServiceEventLoop(dial, func() (uint32, error) { return current.processID, current.err }, time.Millisecond, quit, func() {})
+			runServiceEventLoop(dial, func() (uint32, error) { return current.processID, current.err }, time.Millisecond, quit, func() {}, func() {})
 			if got := codes(); fmt.Sprint(got) != fmt.Sprint(test.want) {
 				t.Errorf("codes = %v, want %v", got, test.want)
 			}
@@ -388,7 +388,7 @@ func TestServiceGoneDuringThePause(t *testing.T) {
 				return 0, errServiceNotRunning
 			}
 			return 1, nil
-		}, time.Hour, quit, func() {})
+		}, time.Hour, quit, func() {}, func() {})
 	}()
 	<-dialed
 	time.Sleep(50 * time.Millisecond)
@@ -431,7 +431,7 @@ func TestServiceEventLoopDialsAtOnceAfterAHeldSubscription(t *testing.T) {
 		redialed = time.Now()
 		close(quit)
 		return nil, 0, errors.New("end of the test")
-	}, func() (uint32, error) { return 1, nil }, retryDelay, quit, func() {})
+	}, func() (uint32, error) { return 1, nil }, retryDelay, quit, func() {}, func() {})
 	if waited := redialed.Sub(ended); waited < 0 || waited > retryDelay/2 {
 		t.Fatalf("the next dial came %v after the pipe's end", waited)
 	}
@@ -709,7 +709,7 @@ func TestServiceInvalidatesTheClientLeaseBroker(t *testing.T) {
 			broker.mu.Lock()
 			defer broker.mu.Unlock()
 			broker.invalidateLocked()
-		})
+		}, func() {})
 	}()
 	t.Cleanup(func() {
 		service.Close()

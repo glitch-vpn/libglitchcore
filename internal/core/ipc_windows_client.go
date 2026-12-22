@@ -97,16 +97,26 @@ func emitServiceGone() {
 
 func serviceEventLoop() {
 	dial := func() (net.Conn, uint32, error) { return dialService(eventPipeValueName, 2*time.Second) }
-	runServiceEventLoop(dial, lookUpServiceProcessID, time.Second, nil, InvalidateOwnTraffic)
+	runServiceEventLoop(dial, lookUpServiceProcessID, time.Second, nil, InvalidateOwnTraffic, replayMissedSession)
+}
+
+// replayMissedSession asks again for a replay that was requested before the
+// first subscription, when no pipe could bring it. A sink registered later
+// asks for its own.
+func replayMissedSession() {
+	if ctl := globalController.Load(); ctl != nil && statusCallbackRegistered.Load() {
+		ctl.replayToClient()
+	}
 }
 
 // runServiceEventLoop relays the service's events until quit closes (never, in
 // production). Every subscription after the first, once the service has
 // answered it, says ServiceReattached once: a restarted service has none of
 // what the client set on it, and whoever set it has to set it again. The first
-// subscription says nothing, since the client has set nothing yet. ServiceGone
-// comes before it when the process is another one.
-func runServiceEventLoop(dial func() (net.Conn, uint32, error), processID func() (uint32, error), retryDelay time.Duration, quit <-chan struct{}, invalidate func()) {
+// subscription says nothing, since the client has set nothing yet, and calls
+// firstSubscribed. ServiceGone comes before ServiceReattached when the process
+// is another one.
+func runServiceEventLoop(dial func() (net.Conn, uint32, error), processID func() (uint32, error), retryDelay time.Duration, quit <-chan struct{}, invalidate, firstSubscribed func()) {
 	pause := func() bool {
 		for left := retryDelay; left > 0; left -= serviceProcessCheckInterval {
 			reportServiceProcessGone(processID)
@@ -132,7 +142,10 @@ func runServiceEventLoop(dial func() (net.Conn, uint32, error), processID func()
 		if err != nil {
 			logfmt.Warnf("[IPC] dial event pipe failed: %v", err)
 		} else if relayServiceEvents(conn, servedBy, version, invalidate, func() {
-			if ctl := globalController.Load(); subscribedBefore && ctl != nil {
+			if !subscribedBefore {
+				// Apart, as the replay's answer needs the lock held here.
+				go firstSubscribed()
+			} else if ctl := globalController.Load(); ctl != nil {
 				ctl.sendStatus(ServiceReattached, "[service] Reattached", true)
 			}
 			subscribedBefore = true
