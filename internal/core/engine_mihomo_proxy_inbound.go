@@ -84,6 +84,7 @@ func listenProxyInbound(listener C.InboundListener, port int) error {
 	options.ListenConfigForAPI = &proxyListenConfig{inner: sockets, clients: clients}
 	if err := listener.Listen(proxyTunnel{Tunnel: mihomoTunnel.Tunnel, clients: clients}); err != nil {
 		_ = listener.Close()
+		clients.closeAll()
 		if udpHold != nil {
 			_ = udpHold.Close()
 		}

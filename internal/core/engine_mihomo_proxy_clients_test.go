@@ -4,11 +4,21 @@ package core
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	mihomoAdapterInbound "github.com/metacubex/mihomo/adapter/inbound"
 	C "github.com/metacubex/mihomo/constant"
+	mihomoInbound "github.com/metacubex/mihomo/listener/inbound"
+
+	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
 )
 
 func listenForClients(t *testing.T, clients *proxyClients) net.Listener {
@@ -107,4 +117,52 @@ func TestProxyTunnel_HandsNothingToMihomoOnceTheSessionIsClosed(t *testing.T) {
 		t.Fatalf("an ended session's traffic reached the tunnel: %d connections, %d packets, dropped %t", inner.connections, inner.packets, packet.dropped)
 	}
 	readEnds(t, right)
+}
+
+// Without a login the listener takes TCP clients before it binds the UDP port. A
+// client of a start that then fails is let go with the listener.
+func TestListenProxyInbound_FailedUDPBindClosesTheClients(t *testing.T) {
+	control, allowed := mihomoProxyListenControl, mihomoAdapterInbound.AllowedIPs()
+	t.Cleanup(func() {
+		mihomoProxyListenControl = control
+		mihomoAdapterInbound.SetAllowedIPs(allowed)
+	})
+	mihomoAdapterInbound.SetAllowedIPs([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+	var client net.Conn
+	mihomoProxyListenControl = func(network, address string, _ syscall.RawConn) error {
+		if !strings.HasPrefix(network, "udp") {
+			return nil
+		}
+		var err error
+		if client, err = net.Dial("tcp", address); err != nil {
+			t.Error(err)
+			return err
+		}
+		_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = client.Write([]byte{5, 1, 0})
+		// The answer says that the listener has accepted the client.
+		if _, err := io.ReadFull(client, make([]byte, 2)); err != nil {
+			t.Error(err)
+		}
+		return errors.New("the UDP port is refused")
+	}
+	port, err := loopbackport.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := mihomoInbound.NewMixed(&mihomoInbound.MixedOption{
+		BaseOption: mihomoInbound.BaseOption{Listen: "127.0.0.1", Port: strconv.Itoa(port)}, UDP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listenProxyInbound(listener, port); err == nil {
+		closeProxyInbound()
+		t.Fatal("the listener came up without its UDP port")
+	}
+	if client == nil {
+		t.Fatal("no client came before the UDP bind")
+	}
+	defer client.Close()
+	readEnds(t, client)
 }
