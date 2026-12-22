@@ -291,6 +291,9 @@ func (x *CoreController) runStart(s *engineSession, launch func() error) (err er
 	}
 	x.beginProxySession(s.opts)
 	defer func() { x.reportFailedStart(s, err) }()
+	if err := s.refuseOwnListenerAsServer(); err != nil {
+		return err
+	}
 	return launch()
 }
 

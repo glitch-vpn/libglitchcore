@@ -230,3 +230,35 @@ func TestSmoke_XrayRefusesAServerWhoseNameLeadsToItself(t *testing.T) {
 	_, _ = conn.Write([]byte("GET / HTTP/1.0\r\n\r\n"))
 	waitRefusal(t, ev, before)
 }
+
+// A server written as the session's own listener fails the start with the reason
+// a taken port has, whether it is the session's or one a route names.
+func TestSmoke_ProxyRefusesItsOwnListenerAsServer(t *testing.T) {
+	core.Initialize()
+	for _, engine := range smokeEngines {
+		for _, host := range []string{"127.0.0.1", "LOCALHOST"} {
+			for _, routed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/routed=%v", engine, host, routed), func(t *testing.T) {
+					ev := captureEvents(t)
+					port := freePort(t)
+					link := fmt.Sprintf("socks5://%s:%d#Self", host, port)
+					opts := map[string]string{
+						"proxyPort": strconv.Itoa(port), "geoAssetsDir": smokeAssetDir, "resolveExternalIp": "0",
+					}
+					if routed {
+						opts["routingTiers"] = `[{"routes":[{"to":"self","match":["full:routed.example"]}]}]`
+						opts["routingTargets"] = `{"version":1,"servers":[{"id":"self","link":"` + link + `"}]}`
+						link = fmt.Sprintf("socks5://%s:%d#Other", host, freePort(t))
+					}
+					core.EngineStart(engine, core.EngineStartRequest{Config: link, Opts: opts, DNS: "1.1.1.1"})
+					t.Cleanup(func() { stopEngine(t, engine) })
+					want := fmt.Sprintf("[%s] Port in use: 127.0.0.1:%d", proxyEngineName(engine), port)
+					if got := ev.waitFor(t, core.EngineError, 20*time.Second); got != want {
+						t.Fatalf("reason %q, want %q", got, want)
+					}
+					assertNothingRuns(t)
+				})
+			}
+		}
+	}
+}

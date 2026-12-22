@@ -174,6 +174,33 @@ func (t *Targets) Validate() error {
 	return nil
 }
 
+// DialedLinks are the links of the servers the tiers' routes have this device
+// dial itself: a chain's later hops are dialed by the hop before them.
+func (p Profile) DialedLinks() []string {
+	var links []string
+	if p.Targets == nil {
+		return nil
+	}
+	for _, t := range p.Tiers {
+		for _, r := range t.Routes {
+			links = append(links, p.Targets.Link(r.To))
+			for _, g := range p.Targets.Groups {
+				if g.ID == r.To {
+					for _, member := range g.Servers {
+						links = append(links, p.Targets.Link(member))
+					}
+				}
+			}
+			for _, c := range p.Targets.Chains {
+				if c.ID == r.To {
+					links = append(links, p.Targets.Link(c.Hops[0]))
+				}
+			}
+		}
+	}
+	return links
+}
+
 var errRouteProcess = errors.New("a route cannot match a process: it names no site")
 
 func (p Profile) validateRoutes() error {
