@@ -235,7 +235,11 @@ underscores or hyphens. The library and the Windows service both advertise
   later start overtook, and a start that found another engine, can end without
   an event of their own, and then that 511 is the end. A start whose failure was
   reported is over for a replay, though its goroutine may still run: it sends
-  511 with no engine. A successful reply without data identifies an older
+  511 with no engine. The client asks for the replay when a port registers and
+  once more at its first event subscription, since one asked for before it has
+  no pipe to come through; a session of its own process comes first both times.
+  So a client can hear a replay twice, and every other subscriber of the service
+  hears each. A successful reply without data identifies an older
   service, so the library emits 511 with `{"legacy":true}` for legacy
   reconciliation. An unanswered or malformed reply says nothing about whether
   an engine runs.
@@ -505,11 +509,12 @@ through it.
   counts and tracks its session's flows at its outbounds (`followOutbounds`).
 - The controller's `current` session is the one a client is told about and
   whose numbers it reads; another one's events go nowhere (`emit`). Its state
-  is replayed by `replaySession` — on status-port registration and via the
-  `replay_session` IPC command. It reports Connected for the logical session
-  during a change, including its cached state and the pending `switching` event.
-  A fresh start in flight is replayed as Connecting and a stop as Disconnecting
-  until their end is reported, and that end goes to whoever is attached by then.
+  is replayed by `replaySession` — on status-port registration, at a Windows
+  client's first event subscription and via the `replay_session` IPC command.
+  It reports Connected for the logical session during a change, including its
+  cached state and the pending `switching` event. A fresh start in flight is
+  replayed as Connecting and a stop as Disconnecting until their end is
+  reported, and that end goes to whoever is attached by then.
   A start of the session already running is no replay: `replyAlreadyRunning`
   sends 505, 501 and the state, without 511.
 - A session ends in two halves: `end` at once, after which it dials nothing

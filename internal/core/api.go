@@ -120,25 +120,29 @@ func SetStatusSink(fn func(code int32, message string)) {
 	if x == nil {
 		return
 	}
-	go func() {
-		local := x.replaySession()
-		if !useServiceIPC {
-			return
+	go x.replayToClient()
+}
+
+// replayToClient replays the session of this process or, on a Windows client
+// with none, the service's.
+func (x *CoreController) replayToClient() {
+	local := x.replaySession()
+	if !useServiceIPC {
+		return
+	}
+	// The block is the service's even when a proxy session is local, so a
+	// local replay does not stand in for it.
+	if local {
+		if err := serviceReplayTrafficBlock(); err != nil {
+			logfmt.Warnf("[IPC] replay traffic block failed: %v", err)
 		}
-		// The block is the service's even when a proxy session is local, so a
-		// local replay does not stand in for it.
-		if local {
-			if err := serviceReplayTrafficBlock(); err != nil {
-				logfmt.Warnf("[IPC] replay traffic block failed: %v", err)
-			}
-			return
-		}
-		// The session and its cached state live in the service process;
-		// the replay arrives through the event pipe.
-		if err := serviceReplaySession(); err != nil {
-			logfmt.Warnf("[IPC] replay session failed: %v", err)
-		}
-	}()
+		return
+	}
+	// The session and its cached state live in the service process;
+	// the replay arrives through the event pipe.
+	if err := serviceReplaySession(); err != nil {
+		logfmt.Warnf("[IPC] replay session failed: %v", err)
+	}
 }
 
 var initializeMu sync.Mutex
@@ -152,15 +156,16 @@ func Initialize() {
 		return
 	}
 	maybeStartPprof() // no-op unless GLITCH_PPROF_ADDR is set
-	if useServiceIPC {
-		ensureServiceIPC()
-	}
 	platformInit("")
 	// The payload carries its own ts.
 	log.SetFlags(0)
 	log.SetOutput(sinkWriter{})
 	registerCoreLogHandler()
 	globalController.Store(&CoreController{})
+	if useServiceIPC {
+		// Its first subscription asks this controller for a replay.
+		ensureServiceIPC()
+	}
 }
 
 // OnDartApiInit drops delivery state on hot restart until the new isolate re-registers.
