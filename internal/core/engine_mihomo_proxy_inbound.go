@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
@@ -19,11 +20,13 @@ import (
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 )
 
-// mihomoProxyInbound is the proxy-mode listener of the running session, and
-// mihomoProxyClients its clients' connections, both held under mihomoConfigMu.
+// mihomoProxyInbound is the proxy-mode listener of the running session,
+// mihomoProxyClients its clients' connections and mihomoProxyUDPHold the UDP
+// port of a listener that carries none, all held under mihomoConfigMu.
 var (
 	mihomoProxyInbound C.InboundListener
 	mihomoProxyClients *proxyClients
+	mihomoProxyUDPHold net.PacketConn
 )
 
 // mihomoProxyListenControl is a platform's hook on the proxy listener's sockets.
@@ -46,6 +49,11 @@ func detachProxyInbound(cfg *mihomoCfg.Config) C.InboundListener {
 // listenProxyInbound binds listener on 127.0.0.1:port and keeps it for the
 // session, with every connection it accepts. A port another socket holds is a
 // portInUseError, and nothing stays bound. The caller holds mihomoConfigMu.
+//
+// mihomo answers a SOCKS5 UDP ASSOCIATE with success and this port even where
+// the listener carries no UDP. The session then holds the UDP port itself, so
+// that no other program receives what a client sends there. Nothing reads the
+// socket: the system drops what its buffer does not take.
 func listenProxyInbound(listener C.InboundListener, port int) error {
 	options, ok := listener.Config().(*mihomoInbound.MixedOption)
 	if !ok {
@@ -58,17 +66,30 @@ func listenProxyInbound(listener C.InboundListener, port int) error {
 		mptcp.SetNetListenConfig(lc, mihomoAdapterInbound.MPTCP())
 		sockets = lc
 	}
-	clients := newProxyClients()
-	options.ListenConfigForAPI = &proxyListenConfig{inner: sockets, clients: clients}
-	if err := listener.Listen(proxyTunnel{Tunnel: mihomoTunnel.Tunnel, clients: clients}); err != nil {
-		_ = listener.Close()
-		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	bindFailure := func(err error) error {
 		if loopbackport.AddressInUse(err) {
 			return &portInUseError{address: address}
 		}
 		return fmt.Errorf("[mihomo] proxy listener on %s: %w", address, err)
 	}
-	mihomoProxyInbound, mihomoProxyClients = listener, clients
+	var udpHold net.PacketConn
+	if !options.UDP {
+		var err error
+		if udpHold, err = sockets.ListenPacket(context.Background(), "udp", address); err != nil {
+			return bindFailure(err)
+		}
+	}
+	clients := newProxyClients()
+	options.ListenConfigForAPI = &proxyListenConfig{inner: sockets, clients: clients}
+	if err := listener.Listen(proxyTunnel{Tunnel: mihomoTunnel.Tunnel, clients: clients}); err != nil {
+		_ = listener.Close()
+		if udpHold != nil {
+			_ = udpHold.Close()
+		}
+		return bindFailure(err)
+	}
+	mihomoProxyInbound, mihomoProxyClients, mihomoProxyUDPHold = listener, clients, udpHold
 	return nil
 }
 
@@ -79,6 +100,9 @@ func closeProxyInbound() {
 	if mihomoProxyInbound != nil {
 		_ = mihomoProxyInbound.Close()
 		mihomoProxyClients.closeAll()
-		mihomoProxyInbound, mihomoProxyClients = nil, nil
+		if mihomoProxyUDPHold != nil {
+			_ = mihomoProxyUDPHold.Close()
+		}
+		mihomoProxyInbound, mihomoProxyClients, mihomoProxyUDPHold = nil, nil, nil
 	}
 }
