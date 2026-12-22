@@ -9,10 +9,25 @@ jobs:
     name: Build all platforms
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@v4
+
+      # The release runs no tests: the merge queue ran them on the commit it put
+      # on main. A commit without that successful run is not built.
+      - name: The tagged commit passed the merge queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=merge_group&status=success" --jq .total_count)
+          echo "successful merge queue runs of $sha: $runs"
+          if ! [ "$runs" -gt 0 ]; then
+            echo "::error::$sha has no successful merge_group run of ci.yml. Tag a commit the merge queue put on main."
+            exit 1
+          fi
 
       - uses: docker/login-action@v3
         with:
@@ -30,12 +45,6 @@ jobs:
           else
             echo "no cached image for $tag; make will build it"
           fi
-
-      - name: Run tests
-        env:
-          # The same rounds as CI: the full run outlasts the 5-minute test timeout.
-          GLITCH_TEST_SHORT_SESSION_CHANGES: '1'
-        run: make test
 
       - name: Build FFI libraries
         run: make build CORE_VERSION="${GITHUB_REF_NAME}"
@@ -72,7 +81,7 @@ jobs:
       - name: Package artifacts
         run: |
           cd build_output
-          zip -r ../libglitchcore-${{ github.ref_name }}.zip .
+          zip -r "../libglitchcore-${GITHUB_REF_NAME}.zip" .
 
       - name: Create release
         uses: softprops/action-gh-release@v2
