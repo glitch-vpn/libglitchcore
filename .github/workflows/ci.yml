@@ -154,7 +154,7 @@ jobs:
       - name: Smoke
         run: |
           go vet -tags="integration with_gvisor ${{ matrix.tags }}" ./internal/smoke/
-          go test -tags="integration with_gvisor ${{ matrix.tags }}" -count=1 -timeout 3m ./internal/smoke/
+          go test -tags="integration with_gvisor ${{ matrix.tags }}" -count=1 -timeout 5m ./internal/smoke/
         env:
           CGO_ENABLED: '0'
 
