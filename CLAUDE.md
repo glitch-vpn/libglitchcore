@@ -155,6 +155,11 @@ port is given back, so a connection a client kept over the stop is not served
 by what is left of the engine. xray closes its own, a SOCKS5 association's
 control connection a moment later or not at all.
 
+With a login mihomo's session holds the UDP port too and carries nothing on
+it, since mihomo names that port to a client that asks for UDP
+(`listenProxyInbound`); a UDP socket already on it reads `Port in use`. xray
+refuses the request and binds TCP alone.
+
 On Windows a port held by a socket on the IPv4 wildcard (a dual-stack IPv6 one
 too), one held exclusively and one in a reserved range (WSAEACCES on the bind)
 read `Port in use` as well, and the proxy listener is bound

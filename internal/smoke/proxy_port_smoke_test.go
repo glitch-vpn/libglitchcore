@@ -136,9 +136,10 @@ func TestSmoke_ProxyPortTakenFailsTheStart(t *testing.T) {
 	}
 }
 
-// With a login the port carries TCP alone, so a UDP socket on it is no
-// conflict.
-func TestSmoke_ProxyPortWithLoginIgnoresUDPHolder(t *testing.T) {
+// With a login the port carries TCP alone. mihomo names it to a client that asks
+// for UDP all the same, so its session needs the UDP port to itself; xray refuses
+// the request, and a UDP socket on the port is no conflict.
+func TestSmoke_ProxyPortWithLoginAndUDPHolder(t *testing.T) {
 	core.Initialize()
 	for _, engine := range smokeEngines {
 		t.Run(engine, func(t *testing.T) {
@@ -149,6 +150,16 @@ func TestSmoke_ProxyPortWithLoginIgnoresUDPHolder(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer held.Close()
+			if engine == "mihomo" {
+				got := startProxyExpectingError(t, ev, engine, port, map[string]string{
+					"proxyUser": proxyTestUser, "proxyPass": proxyTestPass,
+				})
+				if want := "[mihomo] Port in use: 127.0.0.1:" + strconv.Itoa(port); got != want {
+					t.Fatalf("reason %q, want %q", got, want)
+				}
+				assertNothingRuns(t)
+				return
+			}
 			upstream := startVlessServer(t)
 			link := fmt.Sprintf("vless://%s@127.0.0.1:%d?security=none&type=tcp#Login", testUUID, upstream)
 			startEngineInProxyModeOn(t, engine, link, port,
