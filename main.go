@@ -44,6 +44,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -192,7 +193,25 @@ func InitDartApiDL(data unsafe.Pointer) C.int {
 	// Hot restart: a new isolate is initializing - drop the old (dead) port;
 	// the new isolate re-registers via RegisterStatusPort.
 	core.OnDartApiInit()
-	return C.int(C.init_dart_api_dl(data))
+	return initDartApiOnce(data)
+}
+
+var (
+	dartApiMu    sync.Mutex
+	dartApiReady bool
+)
+
+// The functions are the process's one VM's, the same for every isolate.
+// Writing them again would race a post that reads them.
+func initDartApiOnce(data unsafe.Pointer) C.int {
+	dartApiMu.Lock()
+	defer dartApiMu.Unlock()
+	if dartApiReady {
+		return 0
+	}
+	result := C.init_dart_api_dl(data)
+	dartApiReady = result == 0
+	return result
 }
 
 //export SetEnvVar
