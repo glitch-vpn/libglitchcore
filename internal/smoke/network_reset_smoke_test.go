@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -97,18 +98,34 @@ func checkGRPCSessionReset(t *testing.T, engine string) {
 	core.Initialize()
 	events := captureEvents(t)
 	link, accepted := grpcResetLink(t)
-	probe := echoBody(t, "probe")
+	probe, probed := probeSite(t)
 	port := startEngineInProxyMode(t, engine, link, map[string]string{
 		"probeUrl": probe.URL, "resolveExternalIp": "0", "disableIPv6": "1",
 	}, nil)
 	events.waitFor(t, core.EngineConnected, 30*time.Second)
-	assertGRPCSocketRecovery(t, socksDialer(t, port).DialContext, accepted, core.EngineResetConnections, 4)
+	assertGRPCSocketRecovery(t, socksDialer(t, port).DialContext, accepted, probed, core.EngineResetConnections, 4)
 	if len(events.all(core.EngineConnected)) != 1 || len(events.all(core.EngineDisconnecting)) != 0 {
 		t.Fatal("the session restarted during its socket resets")
 	}
 }
 
-func assertGRPCSocketRecovery(t *testing.T, dial func(context.Context, string, string) (net.Conn, error), accepted <-chan *freezeRelayConn, reset func(), cycles int) {
+// probeSite is where the session's link check goes. The channel holds a signal
+// once a check has come through the server.
+func probeSite(t *testing.T) (*httptest.Server, chan struct{}) {
+	t.Helper()
+	probed := make(chan struct{}, 1)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case probed <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(site.Close)
+	return site, probed
+}
+
+func assertGRPCSocketRecovery(t *testing.T, dial func(context.Context, string, string) (net.Conn, error), accepted <-chan *freezeRelayConn, probed <-chan struct{}, reset func(), cycles int) {
 	t.Helper()
 	const response = "through the server"
 	echo := echoBody(t, response)
@@ -131,6 +148,18 @@ func assertGRPCSocketRecovery(t *testing.T, dial func(context.Context, string, s
 		}
 		return err
 	}
+	// The link is checked at the start and after every reset. Two streams that
+	// begin together with no connection open can open one each in mihomo, and the
+	// spare one would pass for a redial.
+	awaitProbe := func() {
+		t.Helper()
+		select {
+		case <-probed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the link was not checked through the server")
+		}
+	}
+	awaitProbe()
 	if err := fetch(10 * time.Second); err != nil {
 		t.Fatalf("before freeze: %v", err)
 	}
@@ -160,12 +189,17 @@ func assertGRPCSocketRecovery(t *testing.T, dial func(context.Context, string, s
 			t.Fatal("relay closed the frozen connection before the reset")
 		default:
 		}
+		select {
+		case <-probed:
+		default:
+		}
 		reset()
 		select {
 		case <-old.done:
 		case <-time.After(5 * time.Second):
 			t.Fatal("frozen connection survived the reset")
 		}
+		awaitProbe()
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			err := fetch(time.Second)
