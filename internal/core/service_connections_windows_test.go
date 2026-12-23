@@ -308,7 +308,7 @@ func TestReplacingATrafficBlockKeepsNotKept(t *testing.T) {
 	sub := &serviceEventSubscriber{wake: make(chan struct{}, 1)}
 	const older = `{"type":"status","code":601,"message":"{\"on\":false,\"localNetworks\":false,\"notKept\":true}","ts":"t1"}`
 	const newer = `{"type":"status","code":601,"message":"{\"on\":true,\"localNetworks\":true}","ts":"t2"}`
-	if !sub.push(older, false) || !sub.push(newer, false) {
+	if !sub.push(older) || !sub.push(newer) {
 		t.Fatal("the traffic block was not queued")
 	}
 	if len(sub.queue) != 1 {
@@ -335,16 +335,66 @@ func TestFullQueueDoesNotDropTheOwnTrafficInvalidation(t *testing.T) {
 		cancel: func() { cancelled = true },
 	}
 	for range serviceEventQueueCap - 1 {
-		if !sub.push(`{"type":"status","code":300}`, false) {
+		if !sub.push(`{"type":"status","code":300}`) {
 			t.Fatal("the queue did not fill")
 		}
 	}
 	const block = `{"type":"status","code":601,"message":"{\"on\":true}"}`
-	if !sub.push(block, false) {
+	if !sub.push(block) {
 		t.Fatal("the traffic block was not queued")
 	}
 	if cancelled || len(sub.queue) != serviceEventQueueCap || sub.queue[0] != ownTrafficInvalidationFrame || !slices.Contains(sub.queue, block) {
 		t.Fatalf("cancelled=%t queue=%q", cancelled, sub.queue[:2])
+	}
+}
+
+// A slow client can miss connections, statistics and logs, the oldest first,
+// and nothing of what the session did.
+func TestFullQueueShedsNoLifecycleEvent(t *testing.T) {
+	const connection = `{"type":"status","code":402,"message":"{}"}`
+	const statistics = `{"type":"status","code":300,"message":"{}"}`
+	const disconnected = `{"type":"status","code":504,"message":""}`
+	const block = `{"type":"status","code":601,"message":"{\"on\":true}"}`
+	for name, c := range map[string]struct{ queued, came []string }{
+		"a traffic block after a stop and connections": {append([]string{disconnected}, slices.Repeat([]string{connection}, serviceEventQueueCap-1)...), []string{block}},
+		"a stop after statistics":                      {slices.Repeat([]string{statistics}, serviceEventQueueCap), []string{disconnected}},
+		"a stop and a block after connections":         {slices.Repeat([]string{connection}, serviceEventQueueCap), []string{disconnected, block}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := newServiceEventHub()
+			_, sub := hub.addSubscriber(func() { t.Error("the subscriber was let go") }, false)
+			var want []string
+			for _, msg := range append(c.queued, c.came...) {
+				if hub.Publish(msg) != 1 {
+					t.Fatalf("refused %s", msg)
+				}
+				if msg == disconnected || msg == block {
+					want = append(want, msg)
+				}
+			}
+			kept := slices.DeleteFunc(slices.Clone(sub.queue), func(msg string) bool { return msg == connection || msg == statistics })
+			if len(sub.queue) != serviceEventQueueCap || !slices.Equal(kept, want) {
+				t.Errorf("%d queued with %q, want %d with %q", len(sub.queue), kept, serviceEventQueueCap, want)
+			}
+		})
+	}
+}
+
+func TestFullQueueOfLifecycleEventsLetsTheSubscriberGo(t *testing.T) {
+	const connected = `{"type":"status","code":501,"message":""}`
+	hub := newServiceEventHub()
+	letGo := false
+	_, sub := hub.addSubscriber(func() { letGo = true }, false)
+	for range serviceEventQueueCap {
+		hub.Publish(connected)
+	}
+	hub.Publish(`{"type":"status","code":402,"message":"{}"}`)
+	if letGo || len(sub.queue) != serviceEventQueueCap {
+		t.Fatal("a connection cost the subscriber its stream or a lifecycle event")
+	}
+	hub.Publish(`{"type":"status","code":504,"message":""}`)
+	if !letGo {
+		t.Error("the subscriber goes on without an event it was not told of")
 	}
 }
 
@@ -358,7 +408,7 @@ func TestFullQueueOfProtectedFramesCancelsTheSubscriber(t *testing.T) {
 		sub.queue = append(sub.queue, ownTrafficInvalidationFrame)
 	}
 	const block = `{"type":"status","code":601,"message":"{\"on\":true}"}`
-	if sub.push(block, false) || !cancelled || len(sub.queue) != serviceEventQueueCap || sub.queue[0] != ownTrafficInvalidationFrame {
+	if sub.push(block) || !cancelled || len(sub.queue) != serviceEventQueueCap || sub.queue[0] != ownTrafficInvalidationFrame {
 		t.Fatalf("cancelled=%t accepted a 601 by dropping a protected frame, queue=%d", cancelled, len(sub.queue))
 	}
 }
@@ -1401,7 +1451,7 @@ func stallOwnTrafficReader(t *testing.T, hub *serviceEventHub, access *pipeAcces
 	}
 	waitForAppPipes(t, access, 1)
 	for range 80 {
-		hub.Publish(`{"type":"status","code":300}`)
+		hub.Publish(`{"type":"status","code":501}`)
 	}
 	hub.publish(ownTrafficInvalidationFrame, true)
 	client.waitClosed(t)
