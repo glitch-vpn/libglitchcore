@@ -533,6 +533,13 @@ comes, so the service learns what it needs without one.
   can be posted after it. The service's end must not wait for either event.
 - `nativeBindSessionGuard` binds `sessionOver` with the guard's two methods. A
   service without it is told nothing, and so is one whose start names none.
+- `EngineStopSession(platformSession)` stops whatever starts or runs while that
+  is the name kept, with the events of `EngineStop`: 503, then 504 unless a later
+  start owns an engine by then. It answers 0 with no event of its own when that
+  stop is under way already, and 1 with nothing touched or said for another name
+  or with nothing to stop. The comparison and the acceptance of a start both
+  hold `turn`. No Windows start names a session, so the service has no command
+  for it.
 
 ### Controller concurrency
 

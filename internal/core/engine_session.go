@@ -494,6 +494,29 @@ func (x *CoreController) stopSession(engine string) int32 {
 	return x.stopSessionLocked(engine)
 }
 
+// stopPlatformSession stops whatever starts or runs. It compares under turn,
+// where a start is accepted, so no later session comes between the comparison
+// and the stop. Only Android names its sessions, so this stop counts for no
+// hold and goes to no service.
+func (x *CoreController) stopPlatformSession(platformSession int64) int32 {
+	x.turn.Lock()
+	defer x.turn.Unlock()
+	if platformSession == 0 || x.platformSession != platformSession {
+		return glitchCoreResultError
+	}
+	if engine, starting := x.starts.startingUnder(x.sessionGen.Load()); starting {
+		return x.stopSessionLocked(engine)
+	}
+	// A session that is closing stays current until it has closed.
+	if s := x.current.Load(); s != nil && s.mark == x.sessionGen.Load() {
+		return x.stopSessionLocked(s.engine)
+	}
+	if x.stopping > 0 {
+		return glitchCoreResultSuccess
+	}
+	return glitchCoreResultError
+}
+
 func (x *CoreController) stopSessionLocked(engine string) int32 {
 	label := engineDisplayName(engine)
 	current := x.current.Load()

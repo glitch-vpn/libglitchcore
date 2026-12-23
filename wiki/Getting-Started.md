@@ -62,7 +62,10 @@ whether it failed or was stopped, the core calls the static method
 the TUN when no status port is listening. The call comes on a thread of the
 core, before or after the event that says the same, and may repeat or name an
 earlier session; compare the number, post the work and return. Call
-`nativeBindSessionGuard()` first.
+`nativeBindSessionGuard()` first. `EngineStopSession(7)` stops whatever starts
+or runs while the session is still that one. It returns 0 once the stop is taken,
+with the events of `EngineStop`, and 1 with no event when the number is another
+session's or nothing is left to stop.
 
 ## Recovering a stalled link
 
