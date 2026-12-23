@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -780,5 +781,51 @@ func TestRegisterOwnTrafficBackendDoesNotStartServiceIPC(t *testing.T) {
 	}})
 	if starts != 0 {
 		t.Fatalf("backend registration started IPC %d times", starts)
+	}
+}
+
+// Connections the service sent under an earlier recording reach the client
+// late, in this one or in none.
+func TestRelayedConnectionsAreOfTheRecordingAskedFor(t *testing.T) {
+	replaceController(t, &CoreController{})
+	previousDial, previousIPC, previousNumber := dialServiceCommand, useServiceIPC, serviceRecording.Load()
+	useServiceIPC = true
+	t.Cleanup(func() {
+		connInspectEnabled.Store(false)
+		dialServiceCommand, useServiceIPC = previousDial, previousIPC
+		serviceRecording.Store(previousNumber)
+	})
+	answer := `{"ok":true}`
+	dialServiceCommand = func(string, time.Duration) (net.Conn, uint32, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_ = json.NewDecoder(server).Decode(new(struct{}))
+			_, _ = io.WriteString(server, answer)
+		}()
+		return client, 1, nil
+	}
+
+	answer = `{"ok":true,"data":{"recording":7}}`
+	applyConnInspector(true)
+	for payload, want := range map[string]bool{
+		`{"host":"a.test","recording":5}`: false,
+		`{"host":"a.test","recording":7}`: true,
+		`{"host":"a.test","recording":9}`: true, // the session changed since
+	} {
+		if passes := relayedConnRecording(payload) != 0; passes != want {
+			t.Errorf("%s passes: %v, want %v", payload, passes, want)
+		}
+	}
+	answer = `{"ok":true,"data":{"recording":0}}`
+	applyConnInspector(false)
+	if relayedConnRecording(`{"host":"a.test","recording":7}`) != 0 {
+		t.Error("a connection passes with the inspector off")
+	}
+	// A service from before the numbers.
+	answer = `{"ok":true}`
+	applyConnInspector(true)
+	if relayedConnRecording(`{"host":"a.test"}`) == 0 {
+		t.Error("a connection without a number is refused")
 	}
 }

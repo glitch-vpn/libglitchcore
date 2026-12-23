@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/conninspect"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
@@ -15,26 +16,121 @@ import (
 
 // connInspectEnabled gates the inspector: off = xray access-log lines are
 // dropped as per-connection noise; on = each becomes a ConnEvent instead.
-var connInspectEnabled atomic.Bool
+var connInspectEnabled recordingSwitch
 
-// applyConnInspector forwards to the service in Windows library mode - the
-// engines (and thus their access log / tracker) run there.
-func applyConnInspector(enabled bool) {
-	if useServiceIPC {
-		if err := serviceSetConnInspector(enabled); err != nil {
-			logfmt.Warnf("[IPC] set conn inspector failed: %v", err)
+// recordingSwitch numbers the inspector's recordings, by an odd number while it
+// is on. The number grows as the inspector is turned on or off and as a session
+// ends, and an event is delivered only under the number its connection was
+// matched under.
+type recordingSwitch struct {
+	number atomic.Uint64
+	start  atomic.Pointer[time.Time]
+}
+
+func (r *recordingSwitch) Load() bool { return r.number.Load()%2 == 1 }
+
+// Store turns the inspector on or off. A repeat goes on with the recording.
+func (r *recordingSwitch) Store(on bool) {
+	for {
+		number := r.number.Load()
+		if (number%2 == 1) == on {
+			return
+		}
+		if on {
+			now := time.Now()
+			r.start.Store(&now)
+		}
+		if r.number.CompareAndSwap(number, number+1) {
+			return
 		}
 	}
-	connInspectEnabled.Store(enabled)
+}
+
+// recording is the number of the one under way, 0 for none.
+func (r *recordingSwitch) recording() uint64 {
+	if number := r.number.Load(); number%2 == 1 {
+		return number
+	}
+	return 0
+}
+
+func (r *recordingSwitch) sessionEnded() { r.number.Add(2) }
+
+// began is when the inspector was last turned on.
+func (r *recordingSwitch) began() time.Time {
+	if start := r.start.Load(); start != nil {
+		return *start
+	}
+	return time.Time{}
+}
+
+// applyConnInspector forwards to the service in Windows library mode - the
+// engines (and thus their access log / tracker) run there. What the service had
+// already sent is refused from before it is told to stop, and until it has
+// named the new recording.
+func applyConnInspector(enabled bool) {
+	if !enabled {
+		connInspectEnabled.Store(false)
+	}
+	if useServiceIPC {
+		if recording, err := serviceSetConnInspector(enabled); err != nil {
+			logfmt.Warnf("[IPC] set conn inspector failed: %v", err)
+		} else {
+			serviceRecording.Store(recording)
+		}
+	}
+	if enabled {
+		connInspectEnabled.Store(true)
+	}
 }
 
 func (x *CoreController) emitConn(rec conninspect.Record) {
-	if x == nil || !connInspectEnabled.Load() {
+	if x != nil {
+		sendConn(rec, connInspectEnabled.recording(), false)
+	}
+}
+
+// queueConn records a connection of the session, matched under recording,
+// without waiting for the listener: it is called where the connection's own
+// traffic waits.
+func (s *engineSession) queueConn(rec conninspect.Record, recording uint64) {
+	if !s.over.Load() {
+		sendConn(rec, recording, true)
+	}
+}
+
+func sendConn(rec conninspect.Record, recording uint64, enqueue bool) {
+	if recording == 0 {
 		return
 	}
+	rec.Recording = recording
 	if js := rec.JSON(); js != "" {
-		x.emitStatus(ConnEvent, js)
+		deliverEvent(statusEvent{code: ConnEvent, message: js, recording: recording}, enqueue)
 	}
+}
+
+// serviceRecording is the service's number for the recording this process last
+// asked it for; the service counts its own.
+var serviceRecording atomic.Uint64
+
+// relayedConnRecording is the number a connection relayed from the service goes
+// on under in this process, 0 for one that belongs to no recording it asked for.
+func relayedConnRecording(payload string) uint64 {
+	recording := connInspectEnabled.recording()
+	if number, ok := recordingOf(payload); !ok || number < serviceRecording.Load() {
+		return 0
+	}
+	return recording
+}
+
+// recordingOf reads the number out of a ConnEvent's payload; a service from
+// before the numbers sends none.
+func recordingOf(payload string) (number uint64, ok bool) {
+	var record struct {
+		Recording uint64 `json:"recording"`
+	}
+	err := json.Unmarshal([]byte(payload), &record)
+	return record.Recording, err == nil
 }
 
 // stdoutMirror copies every line to stdout off the caller's goroutine: engines

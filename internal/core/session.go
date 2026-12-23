@@ -105,10 +105,18 @@ func (s *engineSession) overtaken() bool {
 	return s.opts.platformSession != 0 && s.mark != s.x.sessionGen.Load()
 }
 
+// setOver also ends the inspector's recording of the session: what is still on
+// its way to the listener would be read against the next one.
+func (s *engineSession) setOver() {
+	if !s.over.Swap(true) {
+		connInspectEnabled.sessionEnded()
+	}
+}
+
 // end is the first half of a session's end: no dial of its own and no loop
 // outlives it. Its engine runs on until the second half closes it.
 func (s *engineSession) end() {
-	s.over.Store(true)
+	s.setOver()
 	s.stopLiveness()
 	s.stopSelectionWatch()
 	s.stopIPResolve()

@@ -18,6 +18,8 @@ type Record struct {
 	Inbound  string `json:"inbound,omitempty"`
 	Outbound string `json:"outbound,omitempty"`
 	Rule     string `json:"rule,omitempty"`
+	// Recording is the number of the recording the connection was matched under.
+	Recording uint64 `json:"recording,omitempty"`
 }
 
 // JSON is the ConnEvent (402) payload; "" on marshal failure.

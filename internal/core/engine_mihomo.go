@@ -9,13 +9,10 @@ import (
 	"log"
 	"net"
 	"os"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/glitch-vpn/libglitchcore/internal/conninspect"
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
@@ -29,7 +26,6 @@ import (
 	"github.com/metacubex/mihomo/listener/inner"
 	mihomoLog "github.com/metacubex/mihomo/log"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
-	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
 type mihomoEngine struct{}
@@ -56,7 +52,7 @@ func init() {
 	registerEngineVersion("mihomo", func() string { return builtMihomoVersion })
 }
 
-// mihomoLogSub and mihomoConnQuit are guarded by mihomoConfigMu.
+// mihomoLogSub is guarded by mihomoConfigMu.
 var mihomoLogSub observable.Subscription[mihomoLog.Event]
 
 // mihomo publishes every event to its subscribers whatever its own level;
@@ -69,12 +65,6 @@ func startMihomoLogBridge() {
 	go func(s observable.Subscription[mihomoLog.Event]) {
 		for ev := range s {
 			emitLog(mihomoEventLevel(ev.LogLevel), "mihomo", ev.Payload)
-			ctl := globalController.Load()
-			if ev.LogLevel == mihomoLog.INFO && connInspectEnabled.Load() && ctl != nil {
-				if rec, ok := mihomoRejectRecord(ev.Payload); ok {
-					ctl.emitConn(rec)
-				}
-			}
 		}
 	}(sub)
 }
@@ -97,127 +87,6 @@ func stopMihomoLogBridge() {
 		mihomoLog.UnSubscribe(mihomoLogSub) // closes the channel -> goroutine exits
 		mihomoLogSub = nil
 	}
-}
-
-var mihomoConnQuit chan struct{}
-
-// Polls mihomo's tracker into ConnEvent. seen advances even when disabled so
-// enabling mid-session doesn't dump a backlog.
-func startMihomoConnInspector() {
-	stopMihomoConnInspector()
-	quit := make(chan struct{})
-	mihomoConnQuit = quit
-	go func(quit chan struct{}) {
-		seen := map[string]struct{}{}
-		ticker := time.NewTicker(700 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-quit:
-				return
-			case <-ticker.C:
-				emit := connInspectEnabled.Load()
-				current := make(map[string]struct{})
-				statistic.DefaultManager.Range(func(t statistic.Tracker) bool {
-					info := t.Info()
-					id := info.UUID.String()
-					current[id] = struct{}{}
-					if _, ok := seen[id]; ok {
-						return true
-					}
-					seen[id] = struct{}{}
-					if ctl := globalController.Load(); emit && ctl != nil && !mihomoRejected(info.Chain) {
-						ctl.emitConn(mihomoConnRecord(info))
-					}
-					return true
-				})
-				for id := range seen {
-					if _, ok := current[id]; !ok {
-						delete(seen, id)
-					}
-				}
-			}
-		}
-	}(quit)
-}
-
-func stopMihomoConnInspector() {
-	if mihomoConnQuit != nil {
-		close(mihomoConnQuit)
-		mihomoConnQuit = nil
-	}
-}
-
-func mihomoConnRecord(info *statistic.TrackerInfo) conninspect.Record {
-	m := info.Metadata
-	src := ""
-	if m.SrcIP.IsValid() { // the core's own in-tunnel dials have no source
-		src = m.SourceAddress()
-	}
-	host := m.Host
-	if host == "" && m.DstIP.IsValid() {
-		host = m.DstIP.String()
-	}
-	inbound := m.InName
-	if inbound == "" {
-		inbound = m.Type.String()
-	}
-	rule := strings.TrimSpace(info.Rule + " " + info.RulePayload)
-	return conninspect.Record{
-		Engine:   "mihomo",
-		Src:      src,
-		Status:   "accepted",
-		Network:  m.NetWork.String(),
-		Host:     host,
-		Port:     strconv.Itoa(int(m.DstPort)),
-		Inbound:  inbound,
-		Outbound: info.Chain.String(),
-		Rule:     rule,
-	}
-}
-
-// A chain lists the outbound first and the groups that picked it after.
-func mihomoRejected(chain C.Chain) bool {
-	return len(chain) > 0 && isMihomoReject(chain[0])
-}
-
-func isMihomoReject(outbound string) bool {
-	return outbound == "REJECT" || outbound == "REJECT-DROP"
-}
-
-// A rejected connection's tracker closes at once, before the inspector's next
-// poll, so it is reported from the rule-match line mihomo writes for it:
-//
-//	[TCP] 127.0.0.1:50000(app.exe) --> ads.example:443 match DomainSuffix(ads.example) using REJECT
-//
-// The line names no inbound. The core's rules name REJECT directly, never
-// through a group, so the outbound must be REJECT itself: a proxy can be
-// named "x[REJECT]".
-var mihomoMatchLine = regexp.MustCompile(`^\[(TCP|UDP)\] (\S+?)(?:\([^)]*\))? --> (\S+) match (\S+?)(?:\((.*)\))? using (\S+)$`)
-
-func mihomoRejectRecord(line string) (conninspect.Record, bool) {
-	m := mihomoMatchLine.FindStringSubmatch(line)
-	if m == nil {
-		return conninspect.Record{}, false
-	}
-	outbound := m[6]
-	if !isMihomoReject(outbound) {
-		return conninspect.Record{}, false
-	}
-	host, port, err := net.SplitHostPort(m[3])
-	if err != nil {
-		host, port = m[3], ""
-	}
-	return conninspect.Record{
-		Engine:   "mihomo",
-		Src:      m[2],
-		Status:   "rejected",
-		Network:  strings.ToLower(m[1]),
-		Host:     host,
-		Port:     port,
-		Outbound: outbound,
-		Rule:     strings.TrimSpace(m[4] + " " + m[5]),
-	}, true
 }
 
 // mihomoHomeDir is guarded by mihomoParseMu.
@@ -457,6 +326,7 @@ func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
 	}
 	r.parsed++
 	r.followOutbounds(cfg)
+	noteRoutes(cfg)
 	if r.inbound.Tun != nil && r.bridge == nil {
 		if err := r.bindDNS(cfg); err != nil {
 			closeMihomoOutbounds(cfg.Proxies, cfg.Providers)
@@ -480,9 +350,7 @@ func (r *mihomoRun) begin(t *tunnel) {
 	r.apply(true)
 	mihomoGate.open()
 	mihomoRuns = r
-	if mihomoConnQuit == nil {
-		startMihomoConnInspector()
-	}
+	startMihomoConnInspector(r.session, started)
 	logTunStep("mihomo config applied", started)
 }
 

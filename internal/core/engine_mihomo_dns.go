@@ -218,6 +218,7 @@ func (e *mihomoDNSExit) DialContext(ctx context.Context, m *C.Metadata) (C.Conn,
 	defer cancel()
 	stop := context.AfterFunc(work.life, cancel)
 	defer stop()
+	m.SpecialProxy = e.Name() // as mihomo's own DNS dialer names the exit
 	conn, err := e.ProxyAdapter.DialContext(dial, m)
 	if err != nil {
 		return nil, err
@@ -240,6 +241,7 @@ func (e *mihomoDNSExit) ListenPacketContext(ctx context.Context, m *C.Metadata) 
 	defer cancel()
 	stop := context.AfterFunc(work.life, cancel)
 	defer stop()
+	m.SpecialProxy = e.Name()
 	conn, err := e.ProxyAdapter.ListenPacketContext(dial, m)
 	if err != nil {
 		return nil, err

@@ -196,18 +196,17 @@ func postStatus(code int32, message string) {
 }
 
 func deliverStatus(code int32, message string, enqueue bool) {
-	if !statusCallbackRegistered.Load() {
+	deliverEvent(statusEvent{code: code, message: message}, enqueue)
+}
+
+func deliverEvent(ev statusEvent, enqueue bool) {
+	if ev.callback = registeredSink(); ev.callback == nil {
 		return
 	}
-	cbAny := statusSink.Load()
-	callback, _ := cbAny.(func(int32, string))
-	if callback == nil {
+	if deferredStatus.offer(ev, enqueue || inFFICall.Load() != 0 || ev.code == OwnTrafficEvent || ev.code == PingResultEvent) {
 		return
 	}
-	if deferredStatus.offer(statusEvent{callback, code, message}, enqueue || inFFICall.Load() != 0 || code == OwnTrafficEvent || code == PingResultEvent) {
-		return
-	}
-	callback(code, message)
+	ev.callback(ev.code, ev.message)
 }
 
 func setEnvVar(key, value string) {

@@ -232,19 +232,33 @@ func (e *eventLog) everything() map[int32][]string {
 type connRecord struct {
 	Engine   string `json:"engine"`
 	Status   string `json:"status"`
+	Network  string `json:"network"`
 	Host     string `json:"host"`
+	Port     string `json:"port"`
 	Inbound  string `json:"inbound"`
 	Outbound string `json:"outbound"`
 	Rule     string `json:"rule"`
+}
+
+func (e *eventLog) connections(t *testing.T) []connRecord {
+	t.Helper()
+	var records []connRecord
+	for _, msg := range e.all(core.ConnEvent) {
+		var rec connRecord
+		if err := json.Unmarshal([]byte(msg), &rec); err != nil {
+			t.Fatalf("ConnEvent %q: %v", msg, err)
+		}
+		records = append(records, rec)
+	}
+	return records
 }
 
 func (e *eventLog) waitForConn(t *testing.T, match func(connRecord) bool, timeout time.Duration) (connRecord, bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
-		for _, msg := range e.all(core.ConnEvent) {
-			var rec connRecord
-			if json.Unmarshal([]byte(msg), &rec) == nil && match(rec) {
+		for _, rec := range e.connections(t) {
+			if match(rec) {
 				return rec, true
 			}
 		}

@@ -191,6 +191,9 @@ func (s *serviceEventSubscriber) next(ctx context.Context) (string, bool) {
 			msg := s.queue[0]
 			s.queue = s.queue[1:]
 			s.mu.Unlock()
+			if serviceEventIsOfAPastRecording(msg) {
+				continue
+			}
 			return msg, true
 		}
 		if s.closed {
@@ -213,6 +216,15 @@ var ackStoredTrafficBlockNotKept = acknowledgeStoredTrafficBlockNotKept
 func serviceEventIsTrafficBlock(msg string) bool {
 	code, _, ok := serviceEventParts(msg)
 	return ok && code == TrafficBlockEvent
+}
+
+func serviceEventIsOfAPastRecording(msg string) bool {
+	code, message, ok := serviceEventParts(msg)
+	if !ok || code != ConnEvent {
+		return false
+	}
+	number, ok := recordingOf(message)
+	return ok && number != 0 && number != connInspectEnabled.recording()
 }
 
 func serviceEventNotKept(msg string) bool {
@@ -1069,7 +1081,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 			return pipeResponse{OK: false, Error: fmt.Sprintf("invalid payload: %v", err)}
 		}
 		applyConnInspector(payload.Enabled)
-		return pipeResponse{OK: true}
+		return pipeResponse{OK: true, Data: map[string]any{"recording": connInspectEnabled.recording()}}
 	case "set_memory_limit":
 		var payload struct {
 			Bytes int64 `json:"bytes"`

@@ -39,8 +39,7 @@ func TestSmoke_MihomoInspectorReportsInboundAndRejects(t *testing.T) {
 		t.Fatalf("blocked connection reported as %+v, want rejected with its rule", rejected)
 	}
 
-	// A tracker lives as long as its connection, and the inspector polls; a
-	// server that never answers keeps this one open past the next poll.
+	// A server that never answers keeps this one open.
 	hold, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

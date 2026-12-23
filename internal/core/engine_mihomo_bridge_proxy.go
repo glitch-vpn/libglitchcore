@@ -168,6 +168,7 @@ func (p *mihomoBridgeProxy) DialContext(ctx context.Context, m *M.Metadata) (net
 // after another until one answers, through DIRECT itself: handed to mihomo's
 // tunnel, a name is looked up again and an address is mapped back to one.
 func (p *mihomoBridgeProxy) dialChecked(ctx context.Context, m *M.Metadata, host string, addresses []netip.Addr) (net.Conn, error) {
+	recording := connInspectEnabled.recording()
 	direct, ok := mihomoProxy("DIRECT")
 	if !ok {
 		return nil, errDirectNameUnresolved
@@ -206,6 +207,9 @@ func (p *mihomoBridgeProxy) dialChecked(ctx context.Context, m *M.Metadata, host
 		// force-direct sub-rule.
 		tracked.TrackerInfo.Rule = C.InName.String()
 		tracked.TrackerInfo.RulePayload = p.inName
+		if recording != 0 {
+			p.session.queueConn(mihomoConnRecord(metadata, tracked.Chain, tracked.Rule, tracked.RulePayload), recording)
+		}
 		return tracked, nil
 	}
 	return nil, dialErr

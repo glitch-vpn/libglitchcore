@@ -41,7 +41,7 @@ func (x *CoreController) runChange(change *sessionChange, next *engineSession, e
 		current.parkedTraffic.Store(&sessionTraffic{rx: rx, tx: tx})
 		x.statsMu.Unlock()
 		x.tunnel.flows.pause()
-		current.over.Store(true)
+		current.setOver()
 	}
 	x.turn.Unlock()
 	x.closePendingChange()

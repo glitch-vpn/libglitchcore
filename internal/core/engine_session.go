@@ -396,7 +396,7 @@ func (x *CoreController) watch(s *engineSession, w sessionWatches) {
 	}
 	x.current.Store(s)
 	if x.sessionGen.Load() != s.mark {
-		s.over.Store(true)
+		s.setOver()
 	}
 	w.selectServer()
 	s.configureIPResolve(w.echo)
