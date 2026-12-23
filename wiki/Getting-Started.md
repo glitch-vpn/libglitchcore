@@ -65,7 +65,9 @@ earlier session; compare the number, post the work and return. Call
 `nativeBindSessionGuard()` first. `EngineStopSession(7)` stops whatever starts
 or runs while the session is still that one. It returns 0 once the stop is taken,
 with the events of `EngineStop`, and 1 with no event when the number is another
-session's or nothing is left to stop.
+session's or nothing is left to stop. The service can ask for the same stop
+through the static method `GlitchVpnService.nativeStopSession(long)`, which
+returns nothing. Call it off the main thread.
 
 ## Recovering a stalled link
 
