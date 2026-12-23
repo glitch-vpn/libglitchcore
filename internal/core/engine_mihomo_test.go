@@ -95,6 +95,9 @@ func TestMihomoTeardownConfig_IsSilent(t *testing.T) {
 	if cfg.General.LogLevel != mihomoLog.SILENT {
 		t.Fatalf("teardown config level = %v, want silent", cfg.General.LogLevel)
 	}
+	if cfg.DNS.Enable {
+		t.Fatal("teardown enabled mihomo's default DNS servers")
+	}
 }
 
 func TestHandleMihomoStart_RefusesRawConfigInPool(t *testing.T) {

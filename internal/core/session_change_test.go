@@ -351,6 +351,11 @@ func (e *sessionEvents) waitFor(t *testing.T, event string, times int) {
 // newChangeRig starts the first of engines, which are the ones the test uses.
 func newChangeRig(t *testing.T, engines ...string) *changeRig {
 	t.Helper()
+	return newChangeRigWithDNS(t, "", engines...)
+}
+
+func newChangeRigWithDNS(t *testing.T, server string, engines ...string) *changeRig {
+	t.Helper()
 	if slices.Contains(engines, "mihomo") {
 		skipWhereMihomoRaces(t)
 	}
@@ -374,6 +379,9 @@ func newChangeRig(t *testing.T, engines ...string) *changeRig {
 	setStatusSink(r.events.take)
 	t.Cleanup(func() { setStatusSink(nil) })
 	request := r.request("A")
+	if server != "" {
+		request.DNSConfig.Servers = []string{server}
+	}
 	delete(request.Opts, sessionSwapOption)
 	if runtime.GOOS != "windows" { // xray makes no adapter of its own there
 		stand, err := os.Open(os.DevNull)
@@ -520,6 +528,87 @@ func changeRounds() int {
 		return min(sessionChangeRounds, 10)
 	}
 	return sessionChangeRounds
+}
+
+type checkingMihomo struct {
+	mihomoEngine
+	beforeBuild func(*engineSession)
+}
+
+func (e checkingMihomo) startOnTunnel(x *CoreController, s *engineSession) (engineRun, error) {
+	e.beforeBuild(s)
+	return e.mihomoEngine.startOnTunnel(x, s)
+}
+
+func TestSessionChange_MihomoSystemDNS(t *testing.T) {
+	platform := mihomoDNSPlatform
+	mihomoDNSPlatform = "android"
+	t.Cleanup(func() { mihomoDNSPlatform = platform })
+	server := func(ip string) string {
+		return answerDNS(t, map[string]string{"server.test.": ip})
+	}
+	idle, a, b := server("127.0.0.1"), server("127.0.0.2"), server("127.0.0.3")
+	restore, err := mihomoconfig.UseSessionDNS(dnsconfig.Config{Servers: []string{idle}}, "android")
+	if err != nil || restore == nil {
+		t.Fatalf("setting idle DNS: %v", err)
+	}
+	t.Cleanup(restore)
+	check := func(when, want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		ips, err := resolver.SystemResolver.LookupIPv4(ctx, "server.test")
+		if err != nil || len(ips) != 1 || ips[0] != netip.MustParseAddr(want) {
+			t.Errorf("%s: system DNS returned %v, %v, want %s", when, ips, err, want)
+		}
+	}
+
+	r := newChangeRigWithDNS(t, a, "mihomo")
+	check("start A", "127.0.0.2")
+	// Each build saves the current resolver for its own close. Even the
+	// rollback must start from idle, after the failed run has closed.
+	var builds []string
+	engineRegistry["mihomo"] = checkingMihomo{beforeBuild: func(s *engineSession) {
+		builds = append(builds, strings.Join(s.opts.dns.Servers, ","))
+		check(fmt.Sprintf("before build %d", len(builds)), "127.0.0.1")
+	}}
+	req := r.request("B")
+	req.DNSConfig.Servers = []string{b}
+	before := r.events.checkpoint()
+	if got := r.x.engineStart("mihomo", req); got != glitchCoreResultSuccess {
+		t.Fatalf("change = %d", got)
+	}
+	r.waitForChange(t, before, "mihomo")
+	check("change to B", "127.0.0.3")
+
+	req = r.request("A")
+	req.Config = "nonsense://x"
+	req.DNSConfig.Servers = []string{a}
+	if got := r.x.engineStart("mihomo", req); got != glitchCoreResultSuccess {
+		t.Fatalf("change = %d", got)
+	}
+	r.events.waitFor(t, "failed mihomo>mihomo start", 1)
+	check("rollback to B", "127.0.0.3")
+	if !slices.Equal(builds, []string{b, a, b}) {
+		t.Errorf("builds = %v, want B, failed A, restored B", builds)
+	}
+	if got := r.x.engineStop("mihomo"); got != glitchCoreResultSuccess {
+		t.Fatalf("stop = %d", got)
+	}
+	r.events.waitFor(t, "504", 1)
+	check("stop", "127.0.0.1")
+
+	s := &engineSession{
+		x: r.x, engine: "mihomo", links: []string{req.Config},
+		opts: engineOpts{proxyPort: 1080, geoAssetsDir: r.home, dns: *req.DNSConfig},
+	}
+	if err := r.x.launchMihomo(s, nil); err == nil {
+		s.run.close()
+		t.Fatal("invalid config started")
+	} else if !strings.Contains(err.Error(), "config build") {
+		t.Fatalf("want config build failure, got %v", err)
+	}
+	check("failed start", "127.0.0.1")
 }
 
 func TestSessionChange_MihomoServerResolvers(t *testing.T) {

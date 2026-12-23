@@ -19,9 +19,6 @@ func (mihomoEngine) startOnTunnel(x *CoreController, s *engineSession) (engineRu
 func (s *engineSession) buildMihomoForTunnel(t *tunnel) (*mihomoRun, error) {
 	run := newMihomoRun(s)
 	run.inbound = mihomoTunnelInbound(&s.opts.dns, t.outside != nil)
-	if t.outside == nil {
-		seedMihomoSystemDNS(plainDNSServers(s.opts.dns))
-	}
 	if err := run.build(); err != nil {
 		run.close()
 		return nil, err

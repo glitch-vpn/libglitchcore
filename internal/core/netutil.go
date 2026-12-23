@@ -32,23 +32,14 @@ func routingHasProcessTarget(prof routing.Profile, want string) bool {
 	return false
 }
 
-// plainDNSServers returns the schemeless (UDP) resolvers - the only form usable
-// to bootstrap mihomo's system resolver.
-func plainDNSServers(dns dnsconfig.Config) []string {
-	var out []string
-	for _, s := range dns.Servers {
-		if s = strings.TrimSpace(s); s != "" && dnsconfig.Scheme(s) == "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // hopResolver is the first plain resolver a chain's hop is reachable to ask: a
 // public address, since a private one is the client's own network and not the
 // hop's. "" leaves mihomoconfig its default. A port-less server gets 53.
 func hopResolver(dns dnsconfig.Config) string {
-	for _, s := range plainDNSServers(dns) {
+	for _, s := range dns.NormalizedServers("") {
+		if dnsconfig.Scheme(s) != "" {
+			continue
+		}
 		host, port, err := net.SplitHostPort(s)
 		if err != nil {
 			host, port = s, "53"

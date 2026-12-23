@@ -355,10 +355,23 @@ rollback can distinguish it from an explicit choice of Cloudflare.
 the tunnel in all three modes. When the list is empty, even if the caller
 set `directServers`, `DefaultServerResolvers` supplies the list. On Android
 mihomo asks Cloudflare and Google in parallel. Both can see the server's
-name. Windows and Linux ask Cloudflare alone. The Android CMFA system
-resolver uses the same pair when there are no plain servers to seed it
-with. Keep the pair out of the defaults for app queries, direct dials and
-resolver hostnames.
+name. Windows and Linux ask Cloudflare alone. Keep the pair out of the
+session defaults for app queries, direct dials and resolver hostnames.
+
+`MeasurePings` and `OpenLinkRelay` carry no DNS selection. A mihomo dial
+uses the running config's server resolver in the same process. Before a
+config is applied and after teardown it can reach `resolver.SystemResolver`,
+as can an ECH lookup or a resolver hostname inside WireGuard. Install it
+once in `mihomoconfig` before any dial. On Windows and Linux it uses the
+device's resolvers and fails if none is available. The upstream singleton
+would then ask public servers of its own.
+
+Android uses the pair outside a session. A chain can already dial its
+first hop during the build, so `UseSessionDNS` gives this resolver the
+session's general list before building. `mihomoRun.close` restores the
+previous resolver even on failure. Never put session choices into CMFA's
+process-wide `UpdateSystemDNS` list. An explicit `system://` on CMFA has
+no device servers to ask.
 
 ### Server sockets (Windows)
 
