@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -154,15 +155,16 @@ type mihomoRun struct {
 	bridge  *bridgeSetup
 	raw     *mihomoCfg.RawConfig
 	// exit names the outbounds the main exit is made of.
-	exit    []string
-	carried mihomoTraffic
-	flows   flowBook
-	ingress flowBook
-	udp     mihomoUDP
-	dns     mihomoDNSRelay
-	life    context.Context
-	endLife context.CancelFunc
-	leave   sync.Once
+	exit       []string
+	carried    mihomoTraffic
+	flows      flowBook
+	ingress    flowBook
+	udp        mihomoUDP
+	dns        mihomoDNSRelay
+	restoreDNS func()
+	life       context.Context
+	endLife    context.CancelFunc
+	leave      sync.Once
 	// tunFlows takes the flows of the core's tunnel, where that feeds mihomo.
 	tunFlows sessionFlows
 
@@ -212,11 +214,6 @@ func (x *CoreController) launchMihomo(s *engineSession, tun *tunCopy) (err error
 	default:
 		ownAdapter := tun.fd < 0
 		run.inbound = mihomoTunnelInbound(&o.dns, ownAdapter)
-		if !ownAdapter {
-			// Android cmfa: seed mihomo's system resolver so bootstrap/proxy
-			// hostname resolution works (no-op elsewhere).
-			seedMihomoSystemDNS(plainDNSServers(o.dns))
-		}
 		if err := x.claimTunnel(tunnelSpecOf(*o), tun); err != nil {
 			return fmt.Errorf("[mihomo] %w", err)
 		}
@@ -277,6 +274,8 @@ func mihomoTunnelInbound(dns *dnsconfig.Config, ownAdapter bool) mihomoconfig.In
 	return mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: *dns, ProcessFirst: ownAdapter}}
 }
 
+var mihomoDNSPlatform = runtime.GOOS
+
 // build makes the session's first config.
 func (r *mihomoRun) build() error {
 	o := r.session.opts
@@ -297,6 +296,10 @@ func (r *mihomoRun) build() error {
 		return err
 	}
 	useMihomoHome(r.home)
+	r.restoreDNS, err = mihomoconfig.UseSessionDNS(o.dns, mihomoDNSPlatform)
+	if err != nil {
+		return err
+	}
 	r.raw, err = mihomoconfig.BuildRawConfig(r.session.links, r.inbound,
 		mihomoconfig.Options{Strategy: o.strategy, DisableSniffing: !o.sniffing, ProbeURL: o.probeURL, Fingerprint: o.fingerprint, HopResolver: hopResolver(o.dns)}, o.routing)
 	if err == nil {
@@ -370,6 +373,9 @@ func (r *mihomoRun) close() {
 		r.flows.end(everyFlow)
 		r.ingress.waitClosed()
 		r.udp.wait()
+		if r.restoreDNS != nil {
+			r.restoreDNS()
+		}
 		mihomoConfigMu.Lock()
 		switch mihomoRuns {
 		case r:
