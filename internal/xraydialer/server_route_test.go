@@ -80,8 +80,17 @@ func startRoutedSession(t *testing.T, res *xrayconfig.BuildResult, servers, dire
 // route finds for it: the tunnel's routes name no server, so a socket missed
 // here would enter the tunnel it carries.
 func TestEveryServerSocketIsBoundToTheInterfaceThatIsDefaultNow(t *testing.T) {
+	for _, host := range []string{"203.0.113.7", "server.test"} {
+		t.Run(host, func(t *testing.T) { requireBoundServerSockets(t, host) })
+	}
+}
+
+// requireBoundServerSockets runs every transport to the server at 203.0.113.7,
+// which its link names as host.
+func requireBoundServerSockets(t *testing.T, host string) {
+	t.Helper()
 	const id = "b831381d-6324-4d53-ad4f-8cda48b30811"
-	vless := func(query string) string { return "vless://" + id + "@203.0.113.7:443?" + query }
+	vless := func(query string) string { return "vless://" + id + "@" + host + ":443?" + query }
 	download := func(query string) string {
 		return vless(query + "&extra=" + url.QueryEscape(`{"downloadSettings":{"address":"download.test","port":8443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"download.test"`+
 			`},"xhttpSettings":{"path":"/x"}}}`))
@@ -112,20 +121,19 @@ func TestEveryServerSocketIsBoundToTheInterfaceThatIsDefaultNow(t *testing.T) {
 		{what: "XHTTP over HTTP/3", link: vless("security=tls&type=xhttp&path=/x&alpn=h3"), want: []openedSocket{server("udp")}},
 		{what: "XHTTP with a download server", link: download("security=tls&type=xhttp&path=/x&mode=stream-up"),
 			want: []openedSocket{server("tcp"), {"tcp", "198.51.100.9:8443", ""}}},
-		{what: "VMess", link: "vmess://" + id + "@203.0.113.7:443?security=tls&type=ws", want: []openedSocket{server("tcp")}},
-		{what: "Trojan", link: "trojan://pw@203.0.113.7:443?security=tls", want: []openedSocket{server("tcp")}},
-		{what: "Shadowsocks", link: "ss://chacha20-ietf-poly1305:pw@203.0.113.7:443", want: []openedSocket{server("tcp")}},
-		{what: "Shadowsocks UDP", link: "ss://chacha20-ietf-poly1305:pw@203.0.113.7:443", flow: "udp", want: []openedSocket{server("udp")}},
-		{what: "Shadowsocks by name", link: "ss://chacha20-ietf-poly1305:pw@download.test:443", want: []openedSocket{{"tcp", "198.51.100.9:443", ""}}},
-		{what: "SOCKS5", link: "socks://203.0.113.7:443", want: []openedSocket{server("tcp")}},
-		{what: "HTTP proxy", link: "https://203.0.113.7:443", want: []openedSocket{server("tcp")}},
-		{what: "mKCP", link: "vmess://" + id + "@203.0.113.7:443", change: func(ob *xrayConf.OutboundDetourConfig) {
+		{what: "VMess", link: "vmess://" + id + "@" + host + ":443?security=tls&type=ws", want: []openedSocket{server("tcp")}},
+		{what: "Trojan", link: "trojan://pw@" + host + ":443?security=tls", want: []openedSocket{server("tcp")}},
+		{what: "Shadowsocks", link: "ss://chacha20-ietf-poly1305:pw@" + host + ":443", want: []openedSocket{server("tcp")}},
+		{what: "Shadowsocks UDP", link: "ss://chacha20-ietf-poly1305:pw@" + host + ":443", flow: "udp", want: []openedSocket{server("udp")}},
+		{what: "SOCKS5", link: "socks://" + host + ":443", want: []openedSocket{server("tcp")}},
+		{what: "HTTP proxy", link: "https://" + host + ":443", want: []openedSocket{server("tcp")}},
+		{what: "mKCP", link: "vmess://" + id + "@" + host + ":443", change: func(ob *xrayConf.OutboundDetourConfig) {
 			network := xrayConf.TransportProtocol("kcp")
 			ob.StreamSetting = &xrayConf.StreamConfig{Network: &network, KCPSettings: &xrayConf.KCPConfig{}}
 		}, want: []openedSocket{server("udp")}},
 		{what: "Hysteria", link: vless("security=tls"), change: func(ob *xrayConf.OutboundDetourConfig) {
 			network := xrayConf.TransportProtocol("hysteria")
-			settings := json.RawMessage(`{"version":2,"address":"203.0.113.7","port":443}`)
+			settings := json.RawMessage(`{"version":2,"address":"` + host + `","port":443}`)
 			ob.Protocol, ob.Settings = "hysteria", &settings
 			ob.StreamSetting = &xrayConf.StreamConfig{Network: &network, Security: "tls", TLSSettings: &xrayConf.TLSConfig{ServerName: "a.test"},
 				HysteriaSettings: &xrayConf.HysteriaConfig{Version: 2, Auth: "pw"}}
@@ -139,8 +147,13 @@ func TestEveryServerSocketIsBoundToTheInterfaceThatIsDefaultNow(t *testing.T) {
 			route := func(_ context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
 				mu.Lock()
 				defer mu.Unlock()
-				if server.Address.Family().IsDomain() && server.Address.Domain() == "download.test" {
-					server.Address = xrayNet.ParseAddress("198.51.100.9")
+				if server.Address.Family().IsDomain() {
+					switch server.Address.Domain() {
+					case "server.test":
+						server.Address = xrayNet.ParseAddress("203.0.113.7")
+					case "download.test":
+						server.Address = xrayNet.ParseAddress("198.51.100.9")
+					}
 				}
 				return server, physical, nil
 			}

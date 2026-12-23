@@ -2,6 +2,4 @@
 
 package core
 
-func trafficBlockUsesPhysicalDNS() bool { return false }
-
-func tunnelStands() bool { return false }
+func systemResolverIsTunneled() bool { return false }

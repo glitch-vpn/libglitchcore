@@ -292,8 +292,11 @@ underscores or hyphens. The library and the Windows service both advertise
   and 303 follows once its link is up; stats (300) are the old session's before
   it and the new one's, from nothing, after it. If the new engine cannot start,
   the core restarts the old configuration before sending `failed` with reason
-  `start`. Its counters, duration and last exit address carry on. A superseded
-  change ends with `failed` and reason `superseded`. After a stop's 503 no 510
+  `start`, and its counters, duration and last exit address carry on. On xray
+  a server's name that does not resolve is no such failure, whatever the
+  traffic block says, unless it is the only server and carries VLESS in the
+  clear: the change ends with `switched`, and each dial looks the name up. A
+  superseded change ends with `failed` and reason `superseded`. After a stop's 503 no 510
   comes, and none after the 502 of a lost tunnel (*The tunnel*).
 - Under `coreMutex`, the flow switch holds new TCP connections and queues
   datagrams while the old engine closes and the new one starts. The tunnel and
@@ -410,9 +413,15 @@ reset leaves direct sockets open. Ending the session closes them. A direct name 
 
 Xray uses the physical interface's resolvers for server names while a
 tunnel stands, the switch is on or a hold applies. It asks at start and
-at each dial by name (Shadowsocks, SOCKS5, HTTP and an XHTTP download
-server keep their names). The system lookup would go through the tunnel
-and return a fake address under fake-ip.
+at each dial by name, since the system lookup would go through the tunnel and
+return a fake address under fake-ip. Shadowsocks, SOCKS5, HTTP and an XHTTP download
+server keep their names, and so does any server whose name gets no answer
+at start, so a session starts with no network and carries traffic once
+there is one. The log then says once why a name got no address, with no
+name and no address in it. A pool leaves out one kind of server at start, and
+the log counts them: VLESS in the clear to a public-looking name that did not
+resolve, since only its address can show it private. A name that is private
+as it stands (`.lan`, `.local`, one without a dot) is kept.
 
 ### Traffic block (Windows)
 
@@ -437,9 +446,11 @@ network access while the traffic block is on in that variant.
 When the block is on, xray resolves its servers' names on the physical default
 interface using that interface's DNS servers. It asks the servers that stayed
 silent again, as Windows' own client does, until the lookup's three seconds
-end, retries truncated UDP answers over TCP on the same interface and omits
-unresolved default-pool entries. Once every server stayed silent for one name
-of a pool, the pool's other names are not asked. Mihomo binds its own sockets and keeps its
+end, retries truncated UDP answers over TCP on the same interface and keeps
+an unresolved name for the dial. The interface's loopback DNS servers are not
+asked, so where it has no others such a name never resolves. Once every server
+stayed silent for one name of a pool, the pool's other names are not asked.
+Mihomo binds its own sockets and keeps its
 servers' addresses within the tunnel's route coverage, subject to the
 profile's LAN policy.
 
@@ -468,7 +479,7 @@ nothing is held, the old session runs on untouched, and the caller goes on.
 - While the switch is on the hold lays nothing. A turn-off during a hold lays
   its filters before the switch's go, and a turn-on lifts them after.
 - Xray uses the physical interface's resolvers for the new session's servers,
-  as with the switch on. It keeps unresolved names for the dial, as with it off.
+  as with the switch on.
 - The client refuses it (4) without the service and over a proxy session of its
   own process, and ends the service's when a proxy session takes over.
 
