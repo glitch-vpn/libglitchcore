@@ -324,7 +324,9 @@ underscores or hyphens. The library and the Windows service both advertise
   DNS transports belong to one parsed config and retire before it is replaced.
 - Mihomo holds one config for the process. A liveness reset suspends its
   tunnel while applying the config. The reset's `mihomoGate` holds traffic
-  through that interval.
+  through that interval, and the apps' UDP DNS. The run's own lookups are
+  resumed before the apply: mihomo checks the pool's members during it, and one
+  whose name is refused counts as dead until the next check, 300 s later.
 - The service stages a change's geo files in the running session's own folder
   when they are the same. Starts serialize staging through registration. A
   sweep keeps the folders of the current session and of every start or change

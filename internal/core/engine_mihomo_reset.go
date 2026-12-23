@@ -65,12 +65,16 @@ func (r *mihomoRun) resetConnections() {
 	mihomoGate.shut()
 	defer mihomoGate.open()
 	r.dns.pause()
-	defer r.dns.resume()
 	mihomoTunnel.OnSuspend()
 	closeMihomoOutbounds(r.config.Proxies, r.config.Providers)
 	r.flows.end(toServerBefore(r.parsed))
 	resetResolvers(r.resolvers)
 	r.config = cfg
+	// Mihomo checks the pool's members while it applies the config, and takes one
+	// whose name it cannot look up for dead until the next check.
+	r.dns.applying.Store(true)
+	defer r.dns.applying.Store(false)
+	r.dns.resume()
 	r.apply(false)
 }
 
