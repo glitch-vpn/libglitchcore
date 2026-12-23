@@ -354,9 +354,19 @@ rollback can distinguish it from an explicit choice of Cloudflare.
 `routeQueries` sends a server's own name to the general resolvers outside
 the tunnel in all three modes. When the list is empty, even if the caller
 set `directServers`, `DefaultServerResolvers` supplies the list. On Android
-mihomo asks Cloudflare and Google in parallel. Both can see the server's
-name. Windows and Linux ask Cloudflare alone. Keep the pair out of the
-session defaults for app queries, direct dials and resolver hostnames.
+and Windows mihomo asks Cloudflare and Google in parallel. Both can see
+the server's name. If an A query is still open one second later, the
+device's DNS joins it. Either public answer can still win. A negative
+or incorrect reply can win too. Linux keeps Cloudflare alone. Keep these
+server defaults separate from app, direct and bootstrap DNS.
+
+`easytier://device` in a debug log means the device resolver. Mihomo logs
+the client when the race starts, before the delay. The core registers it
+once through `dns.RegisterEasyTierDnsClient`. It uses `lookupIPv4`, drops
+known fake addresses and gives real answers a 60-second TTL. An empty
+result must be an error so the public clients can still answer. Return
+on cancellation even if the device read is blocked. Mihomo waits for
+every client to return.
 
 `MeasurePings` and `OpenLinkRelay` carry no DNS selection. A mihomo dial
 uses the running config's server resolver in the same process. Before a
@@ -366,7 +376,8 @@ once in `mihomoconfig` before any dial. On Windows and Linux it uses the
 device's resolvers and fails if none is available. The upstream singleton
 would then ask public servers of its own.
 
-Android uses the pair outside a session. A chain can already dial its
+Android uses the same public pair and delayed device lookup outside a
+session, regardless of the saved DNS choice. A chain can already dial its
 first hop during the build, so `UseSessionDNS` gives this resolver the
 session's general list before building. `mihomoRun.close` restores the
 previous resolver even on failure. Never put session choices into CMFA's
