@@ -29,9 +29,9 @@ require (
 	gvisor.dev/gvisor v0.0.0-20260701204157-69c2d17aea96
 )
 
-replace github.com/xjasonlyu/tun2socks/v2 => github.com/glitch-vpn/tun2socks/v2 v2.7.6
+replace github.com/xjasonlyu/tun2socks/v2 => github.com/glitch-vpn/tun2socks/v2 v2.7.5-0.20261223122902-d31f6e2cc435
 
-replace github.com/metacubex/sing-tun => github.com/glitch-vpn/sing-tun v0.4.30-glitch.1
+replace github.com/metacubex/sing-tun => github.com/glitch-vpn/sing-tun v0.4.31-0.20261223122859-8504a0e9d511
 
 // golang.zx2c4.com/wintun is linked by xray-core's TUN, WireGuard and masque packages;
 // the stub keeps the binding out of the main variant.
