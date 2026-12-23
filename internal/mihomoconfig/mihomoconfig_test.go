@@ -1124,7 +1124,11 @@ func TestBuildConfig_ProxyModeAsksOnlyTheSessionsResolvers(t *testing.T) {
 			}
 			add(cfg.DNS.NameServer)
 			add(cfg.DNS.DefaultNameserver)
-			add(cfg.DNS.ProxyServerNameserver)
+			if len(tc.dns.Servers) == 0 {
+				wantDefaultServerDials(t, cfg.DNS.ProxyServerNameserver)
+			} else {
+				add(cfg.DNS.ProxyServerNameserver)
+			}
 			add(cfg.DNS.DirectNameServer)
 			for _, policy := range append(cfg.DNS.NameServerPolicy, cfg.DNS.ProxyServerPolicy...) {
 				add(policy.NameServers)
