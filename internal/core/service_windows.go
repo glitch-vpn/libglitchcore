@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -121,7 +122,7 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) int {
 		if ownTraffic && !subscriber.ownTraffic {
 			continue
 		}
-		if subscriber.push(msg, ownTraffic) {
+		if subscriber.push(msg) {
 			n++
 		}
 	}
@@ -130,10 +131,11 @@ func (h *serviceEventHub) publish(msg string, ownTraffic bool) int {
 
 // push queues msg. A traffic-block event replaces an older one still queued
 // and keeps notKept from the one it replaces, so that notice is still sent.
-// A full queue drops the oldest frame that is neither an own-traffic
-// invalidation nor a 601. If every frame is one of those, the subscriber is
-// cancelled: losing an invalidation must tear the stream down.
-func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
+// A full queue sheds its oldest connection, statistics or log event. With none
+// of those left, another of them is dropped, and any other event ends the
+// subscription: a client told of a gap asks for the replay, one that is not
+// goes on with a state that is no longer true.
+func (s *serviceEventSubscriber) push(msg string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -147,31 +149,25 @@ func (s *serviceEventSubscriber) push(msg string, ownTraffic bool) bool {
 				return true
 			}
 		}
-		if len(s.queue) >= serviceEventQueueCap && !s.dropOldestOrdinaryFrame() {
-			s.cancel()
-			return false
-		}
 	}
 	if len(s.queue) >= serviceEventQueueCap {
-		if ownTraffic {
-			s.cancel()
+		oldest := slices.IndexFunc(s.queue, serviceEventMayBeShed)
+		if oldest < 0 {
+			if !serviceEventMayBeShed(msg) {
+				s.cancel()
+			}
+			return false
 		}
-		return false
+		s.queue = slices.Delete(s.queue, oldest, oldest+1)
 	}
 	s.queue = append(s.queue, msg)
 	s.notify()
 	return true
 }
 
-func (s *serviceEventSubscriber) dropOldestOrdinaryFrame() bool {
-	for i, queued := range s.queue {
-		if queued == ownTrafficInvalidationFrame || serviceEventIsTrafficBlock(queued) {
-			continue
-		}
-		s.queue = append(s.queue[:i], s.queue[i+1:]...)
-		return true
-	}
-	return false
+func serviceEventMayBeShed(msg string) bool {
+	code, _, ok := serviceEventParts(msg)
+	return ok && (code == StatsEvent || code == StatsError || describesTraffic(code))
 }
 
 func (s *serviceEventSubscriber) notify() {
