@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Level is a line's severity as its engine reported it. The names are the
@@ -128,7 +132,8 @@ type Access struct {
 // "in >> out" by how the route was picked, or as the outbound alone.
 var detourSeparators = []string{" -> ", " ==> ", " >> "}
 
-// ParseAccess: "from <net:src:port> accepted|rejected <net:host:port> [detour]".
+// ParseAccess: "from <net:src:port> accepted|rejected <net:host:port> [detour]",
+// with the request's URL as the destination for a client of the HTTP proxy.
 // ok=false for non-access lines.
 func ParseAccess(line string) (Access, bool) {
 	s := strings.TrimSpace(line)
@@ -156,7 +161,16 @@ func ParseAccess(line string) (Access, bool) {
 		a.Src = net.JoinHostPort(sh, sp)
 	}
 	if len(f) >= 4 {
-		a.Network, a.Host, a.Port = splitDest(f[3])
+		var ok bool
+		if a.Network, a.Host, a.Port, ok = splitProxyURL(f[3]); !ok {
+			a.Network, a.Host, a.Port = splitDest(f[3])
+		}
+		if !readsAsHost(a.Host) {
+			a.Host = ""
+		}
+		if _, err := strconv.ParseUint(a.Port, 10, 16); err != nil {
+			a.Port = ""
+		}
 	}
 	return a, true
 }
@@ -168,6 +182,44 @@ func splitDetour(detour string) (inbound, outbound string) {
 		}
 	}
 	return "", strings.TrimSpace(detour)
+}
+
+// splitProxyURL reads the site out of the URL an HTTP proxy's client asked for:
+// "http://host/path", or "//host:port" for a CONNECT. xray lets through URLs
+// net/url refuses, so only the part that names the site is parsed. One that
+// still cannot be read is left out: the rest can carry a login.
+func splitProxyURL(d string) (network, host, port string, ok bool) {
+	scheme, rest, found := strings.Cut(d, "//")
+	if !found || scheme != "" && (!strings.HasSuffix(scheme, ":") || strings.ContainsAny(scheme, "/?#")) {
+		return "", "", "", false
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	rest = rest[strings.LastIndex(rest, "@")+1:]
+	u, err := url.Parse("//" + rest)
+	if err != nil {
+		return "tcp", "", "", true
+	}
+	port = u.Port()
+	if port == "" {
+		port = "80"
+		if strings.EqualFold(scheme, "https:") {
+			port = "443"
+		}
+	}
+	return "tcp", u.Hostname(), port, true
+}
+
+// readsAsHost is true of an address and of what can be a site's name. A client
+// of the HTTP proxy can name anything as the site, a path with a token too.
+func readsAsHost(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	return host != "" && len(host) <= 253 && !strings.ContainsFunc(host, func(r rune) bool {
+		return r != '.' && r != '-' && r != '_' && !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsDigit(r)
+	})
 }
 
 // splitDest breaks a net.Destination string ("tcp:host:port", "udp:[v6]:port",
