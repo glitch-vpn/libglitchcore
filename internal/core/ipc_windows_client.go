@@ -206,6 +206,10 @@ func relayServiceEvents(conn net.Conn, servedBy uint32, version uint64, invalida
 		if parseErr == nil {
 			if evt.Type == ownTrafficInvalidationType {
 				invalidate()
+			} else if evt.Code == ConnEvent {
+				if recording := relayedConnRecording(evt.Message); recording != 0 {
+					deliverEvent(statusEvent{code: ConnEvent, message: evt.Message, recording: recording}, true)
+				}
 			} else if evt.Code != OwnTrafficEvent {
 				// The client owns leases and their generation counter.
 				if ctl := globalController.Load(); ctl != nil && relayedLogPasses(evt.Code, evt.Message) {
@@ -334,9 +338,17 @@ func serviceSetVerbosity(level int) error {
 	return err
 }
 
-func serviceSetConnInspector(enabled bool) error {
-	_, err := callServiceWithin(serviceAnswerLimit, "set_conn_inspector", map[string]any{"enabled": enabled})
-	return err
+// serviceSetConnInspector returns the service's number for the recording.
+func serviceSetConnInspector(enabled bool) (recording uint64, err error) {
+	resp, err := callServiceWithin(serviceAnswerLimit, "set_conn_inspector", map[string]any{"enabled": enabled})
+	if err != nil || len(resp.Data) == 0 {
+		return 0, err
+	}
+	var answer struct {
+		Recording uint64 `json:"recording"`
+	}
+	err = json.Unmarshal(resp.Data, &answer)
+	return answer.Recording, err
 }
 
 func serviceSetMemoryLimit(bytes int64) error {

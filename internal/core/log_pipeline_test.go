@@ -411,11 +411,11 @@ func TestEmitLog_ReplacingTheControllerDoesNotRace(t *testing.T) {
 func TestDeferredStatus_ShedsOnlyLogAndConnEventsWhenFull(t *testing.T) {
 	var q statusQueue
 	sink := newStalledSink()
-	q.offer(statusEvent{sink.deliver, EngineConnecting, ""}, true)
+	q.offer(statusEvent{callback: sink.deliver, code: EngineConnecting}, true)
 	for i := 0; i < maxDeferredStatus+100; i++ {
-		q.offer(statusEvent{sink.deliver, LogEvent, ""}, true)
+		q.offer(statusEvent{callback: sink.deliver, code: LogEvent}, true)
 	}
-	q.offer(statusEvent{sink.deliver, EngineConnected, ""}, true)
+	q.offer(statusEvent{callback: sink.deliver, code: EngineConnected}, true)
 
 	got := sink.delivered(t, EngineConnected)
 	if got[0] != EngineConnecting {
@@ -429,9 +429,9 @@ func TestDeferredStatus_ShedsOnlyLogAndConnEventsWhenFull(t *testing.T) {
 func TestDeferredStatus_DropsQueuedTrafficEventsButKeepsTheRest(t *testing.T) {
 	var q statusQueue
 	sink := newStalledSink()
-	q.offer(statusEvent{sink.deliver, EngineConnecting, ""}, true)
+	q.offer(statusEvent{callback: sink.deliver, code: EngineConnecting}, true)
 	for _, code := range []int32{LogEvent, ConnEvent, LogError, EngineConnected} {
-		q.offer(statusEvent{sink.deliver, code, ""}, true)
+		q.offer(statusEvent{callback: sink.deliver, code: code}, true)
 	}
 	q.dropTrafficEvents()
 

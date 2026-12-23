@@ -121,10 +121,14 @@ func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata
 	dial, done := o.run.dialContext(ctx)
 	defer done()
 	conn, err := o.dialLeaf(dial, metadata)
-	if err != nil || ofNoUser(metadata) {
-		return conn, err
+	if err != nil {
+		return nil, err
 	}
-	flow := &mihomoTCPFlow{Conn: conn, outbound: o}
+	if ofNoUser(metadata) {
+		o.reportOwn(metadata, conn.Chains())
+		return conn, nil
+	}
+	flow := &mihomoTCPFlow{Conn: conn, outbound: o, route: routeOf(metadata)}
 	if !o.run.flows.add(flow) {
 		_ = conn.Close()
 		return nil, errSessionEnded
@@ -175,11 +179,15 @@ func (o *followedOutbound) listenPacket(ctx context.Context, metadata *C.Metadat
 	dial, done := o.run.dialContext(ctx)
 	defer done()
 	conn, err := o.ProxyAdapter.ListenPacketContext(dial, metadata)
-	if err != nil || ofNoUser(metadata) {
-		return conn, err
+	if err != nil {
+		return nil, err
+	}
+	if ofNoUser(metadata) {
+		o.reportOwn(metadata, conn.Chains())
+		return conn, nil
 	}
 	_, fromTunnel := metadata.RawSrcAddr.(mihomoUDPSource)
-	flow := &mihomoUDPFlow{PacketConn: conn, outbound: o, fromTunnel: fromTunnel}
+	flow := &mihomoUDPFlow{PacketConn: conn, outbound: o, fromTunnel: fromTunnel, route: routeOf(metadata)}
 	if !o.run.flows.add(flow) {
 		_ = flow.Close()
 		return nil, errSessionEnded
@@ -215,6 +223,7 @@ func (c *mihomoCount) received(n int64) {
 type mihomoTCPFlow struct {
 	C.Conn
 	outbound *followedOutbound
+	route    *mihomoRoute // nil unless the inspector recorded as a rule took it
 }
 
 func (c *mihomoTCPFlow) carrier() *followedOutbound { return c.outbound }
@@ -269,6 +278,7 @@ type mihomoUDPFlow struct {
 	C.PacketConn
 	outbound   *followedOutbound
 	fromTunnel bool
+	route      *mihomoRoute // as mihomoTCPFlow's
 }
 
 func (c *mihomoUDPFlow) carrier() *followedOutbound { return c.outbound }

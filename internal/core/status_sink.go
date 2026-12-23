@@ -4,6 +4,8 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+
+	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
 
 var statusSink atomic.Value
@@ -26,24 +28,39 @@ func setStatusSink(fn func(int32, string)) {
 	statusCallbackRegistered.Store(true)
 }
 
+// registeredSink is the callback events go to now, nil for none.
+func registeredSink() func(int32, string) {
+	if !statusCallbackRegistered.Load() {
+		return nil
+	}
+	callback, _ := statusSink.Load().(func(int32, string))
+	return callback
+}
+
 // deferredStatus delivers the events emitted while an FFI export runs, on its
 // own goroutine and in the order they were emitted. While it holds any, later
 // events queue behind them, so one sent after the export returns cannot
 // overtake one sent during it.
 var deferredStatus statusQueue
 
+// maxDeferredStatus is where the queue begins to shed. Events that may not be
+// shed can pass it.
 const maxDeferredStatus = 2048
 
 type statusEvent struct {
 	callback func(int32, string)
 	code     int32
 	message  string
+	// recording is a connection's, 0 for any other event.
+	recording uint64
 }
 
 type statusQueue struct {
 	mu       sync.Mutex
 	pending  []statusEvent
 	draining bool
+	// dropped counts the traffic events shed since the queue was last empty.
+	dropped int
 }
 
 // offer queues ev when it must not run on the caller's goroutine or when
@@ -71,7 +88,11 @@ func (q *statusQueue) offer(ev statusEvent, mustDefer bool) bool {
 func (q *statusQueue) dropOldestDroppable() {
 	for i, ev := range q.pending {
 		if describesTraffic(ev.code) && ev.code != LogError {
-			q.pending = append(q.pending[:i], q.pending[i+1:]...)
+			// The few before it move, not the many behind it.
+			copy(q.pending[1:i+1], q.pending[:i])
+			q.pending[0] = statusEvent{}
+			q.pending = q.pending[1:]
+			q.dropped++
 			return
 		}
 	}
@@ -97,12 +118,20 @@ func (q *statusQueue) drain() {
 		if len(q.pending) == 0 {
 			q.pending = nil
 			q.draining = false
+			dropped := q.dropped
+			q.dropped = 0
 			q.mu.Unlock()
+			if dropped > 0 {
+				logfmt.Warnf("[core] %d log and connection events dropped: the listener fell behind", dropped)
+			}
 			return
 		}
 		ev := q.pending[0]
+		q.pending[0] = statusEvent{}
 		q.pending = q.pending[1:]
 		q.mu.Unlock()
-		ev.callback(ev.code, ev.message)
+		if ev.recording == 0 || ev.recording == connInspectEnabled.recording() {
+			ev.callback(ev.code, ev.message)
+		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/conninspect"
 	"golang.org/x/sys/windows"
 )
 
@@ -395,6 +396,28 @@ func TestFullQueueOfLifecycleEventsLetsTheSubscriberGo(t *testing.T) {
 	hub.Publish(`{"type":"status","code":504,"message":""}`)
 	if !letGo {
 		t.Error("the subscriber goes on without an event it was not told of")
+	}
+}
+
+// What is still queued for a client when its recording ends is not sent to it.
+func TestQueuedConnectionsOfAPastRecordingAreNotSent(t *testing.T) {
+	replaceController(t, &CoreController{})
+	hub := newServiceEventHub()
+	_, sub := hub.addSubscriber(func() {}, false)
+	setStatusSink(func(code int32, message string) {
+		frame, _ := json.Marshal(serviceStatusEvent{Type: "status", Code: code, Message: message})
+		hub.Publish(string(frame))
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	applyConnInspector(true)
+	t.Cleanup(func() { applyConnInspector(false) })
+	record := func(host string) { globalController.Load().emitConn(conninspect.Record{Host: host}) }
+	record("past.test")
+	applyConnInspector(false)
+	applyConnInspector(true)
+	record("present.test")
+	if msg, ok := sub.next(t.Context()); !ok || !strings.Contains(msg, "present.test") {
+		t.Errorf("sent %s, want the present recording's connection", msg)
 	}
 }
 

@@ -20,7 +20,7 @@ func serviceEngineStatus(id string) (bool, error) { return false, nil }
 
 func serviceSetVerbosity(level int) error { return nil }
 
-func serviceSetConnInspector(enabled bool) error { return nil }
+func serviceSetConnInspector(enabled bool) (uint64, error) { return 0, nil }
 
 func serviceSetMemoryLimit(bytes int64) error { return nil }
 
