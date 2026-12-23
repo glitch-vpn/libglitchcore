@@ -3,6 +3,7 @@ package xrayconfig
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"slices"
 	"strings"
 
@@ -33,8 +34,18 @@ func requireVLESSSecurity(address string, secured bool) error {
 	if secured || !isPublicHost(address) {
 		return nil
 	}
-	return linkverdict.New(linkverdict.Unsafe, "vless: no TLS, REALITY or VLESS encryption to a public server; xray refuses to carry it in the clear")
+	refusal := linkverdict.New(linkverdict.Unsafe, "vless: no TLS, REALITY or VLESS encryption to a public server; xray refuses to carry it in the clear")
+	if net.ParseIP(address) == nil {
+		return unresolvedServerError{refusal}
+	}
+	return refusal
 }
+
+// unresolvedServerError is the refusal of a server in the clear by a name that
+// does not show it private: its address still could.
+type unresolvedServerError struct{ error }
+
+func (e unresolvedServerError) Unwrap() error { return e.error }
 
 func certificatePin(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)

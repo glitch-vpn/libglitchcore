@@ -81,6 +81,7 @@ type BuildResult struct {
 	OutboundTags    []string // proxy-traffic-carrying tags, summed for stats
 	Servers         []string // server hostnames, in link order
 	PoolLinks       []string // links that produced OutboundTags, in the same order
+	LeftOut         int      // pool links dropped for an unresolvedServerError
 	RouteTarget     string   // tag the tun2socks rule routes to
 	RouteIsBalancer bool
 	VisionTags      map[string]bool // proxy tags whose link uses XTLS Vision flow (mux-incompatible)
@@ -117,20 +118,6 @@ func BuildProbeConfig(ctx context.Context, link string) (*BuildResult, error) {
 	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(host string) (string, error) {
 		address, _ := resolveServerIPv4(ctx, host, lookupIPv4)
 		return address, ctx.Err()
-	})
-}
-
-var errPhysicalLookup = errors.New("resolve server on the physical interface")
-
-// BuildConfigWithServerIPv4Lookup uses the caller's bound resolver for first
-// hops and keeps the default pool's resolvable links.
-func BuildConfigWithServerIPv4Lookup(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string, lookup func(context.Context, string) ([]net.IP, error)) (*BuildResult, error) {
-	return buildConfig(links, opts, routing, logLevel, func(host string) (string, error) {
-		address, err := resolveServerIPv4(context.Background(), host, lookup)
-		if err != nil {
-			return "", fmt.Errorf("%w: %w", errPhysicalLookup, err)
-		}
-		return address, nil
 	})
 }
 
@@ -202,18 +189,21 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 		return nil, err
 	}
 
-	var lookupErr error
+	var firstLeftOut error
 	for i, link := range clean {
 		tag := fmt.Sprintf("%s%d", proxyTagPrefix, i)
 		ob, server, berr := outboundFromLink(link, tag, resolve)
 		if berr != nil {
-			if errors.Is(berr, errPhysicalLookup) {
-				if lookupErr == nil {
-					lookupErr = fmt.Errorf("link %d: %w", i, berr)
-				}
-				continue
+			berr = fmt.Errorf("link %d: %w", i, berr)
+			var unresolved unresolvedServerError
+			if managed || !errors.As(berr, &unresolved) {
+				return nil, berr
 			}
-			return nil, fmt.Errorf("link %d: %w", i, berr)
+			if firstLeftOut == nil {
+				firstLeftOut = berr
+			}
+			res.LeftOut++
+			continue
 		}
 		res.recordServerDial(ob, link, server, "")
 		cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
@@ -225,7 +215,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 		}
 	}
 	if len(res.OutboundTags) == 0 {
-		return nil, lookupErr
+		return nil, firstLeftOut
 	}
 
 	cfg.RouterConfig = &xrayConf.RouterConfig{
@@ -656,7 +646,7 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 			},
 		},
 	}
-	// The name stays for each dial. The lookup tells whether a pool keeps the link.
+	// The name stays for each dial. The lookup ends a ping whose time ran out.
 	if _, err := resolve(host); err != nil {
 		return nil, "", err
 	}

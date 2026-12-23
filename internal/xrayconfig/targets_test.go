@@ -23,26 +23,19 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
-func TestPhysicalLookupResolvesFirstHopsOnly(t *testing.T) {
+func TestPreResolvingAsksForFirstHopsOnly(t *testing.T) {
 	profile := namedProfile(routing.Route{To: "c1", Match: []string{"full:chain.example"}})
 	var asked []string
 	lookup := func(_ context.Context, host string) ([]net.IP, error) {
 		asked = append(asked, host)
 		return []net.IP{net.ParseIP("192.0.2.11")}, nil
 	}
-	res, err := BuildConfigWithServerIPv4Lookup([]string{poolLink}, BalancerOptions{}, profile, "none", lookup)
+	res, err := BuildConfigPreResolvedBy([]string{poolLink}, BalancerOptions{}, profile, "none", lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(asked, []string{"one.example"}) || dialedAddress(t, res, OutboundTag) != "192.0.2.10" {
 		t.Fatalf("queries %v, the pool's server is dialed at %s", asked, dialedAddress(t, res, OutboundTag))
-	}
-
-	unreachable := errors.New("resolver unreachable")
-	res, err = BuildConfigWithServerIPv4Lookup([]string{linkOne}, BalancerOptions{}, routing.Profile{}, "none",
-		func(context.Context, string) ([]net.IP, error) { return nil, unreachable })
-	if res != nil || !errors.Is(err, unreachable) {
-		t.Fatalf("config %v, error %v, want lookup failure", res, err)
 	}
 }
 
@@ -61,32 +54,6 @@ func TestPreResolvingKeepsTheNamesTheResolverDoesNotKnow(t *testing.T) {
 	dialed := []string{dialedAddress(t, res, "proxy-0"), dialedAddress(t, res, "proxy-1")}
 	if !slices.Equal(res.PoolLinks, links) || !slices.Equal(dialed, []string{"one.example", "192.0.2.12"}) {
 		t.Fatalf("pool = %v, dialed at %v, want both links and only the second by address", res.PoolLinks, dialed)
-	}
-}
-
-func TestPhysicalLookupSkipsUnresolvedPoolEntries(t *testing.T) {
-	unreachable := errors.New("resolver unreachable")
-	lookup := func(_ context.Context, host string) ([]net.IP, error) {
-		if host == "two.example" {
-			return []net.IP{net.ParseIP("192.0.2.12")}, nil
-		}
-		return nil, unreachable
-	}
-	res, err := BuildConfigWithServerIPv4Lookup([]string{linkOne, linkTwo, poolLink}, BalancerOptions{}, routing.Profile{}, "none", lookup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(res.PoolLinks, []string{linkTwo, poolLink}) ||
-		!slices.Equal(res.Servers, []string{"two.example", "192.0.2.10"}) {
-		t.Fatalf("pool = %v, servers = %v", res.PoolLinks, res.Servers)
-	}
-	if fallback := res.Config.RouterConfig.Balancers[0].FallbackTag; fallback != res.OutboundTags[0] {
-		t.Errorf("fallback = %q, want the first surviving tag %q", fallback, res.OutboundTags[0])
-	}
-	res, err = BuildConfigWithServerIPv4Lookup([]string{linkOne, strings.Replace(linkOne, "one.example", "offline.example", 1)},
-		BalancerOptions{}, routing.Profile{}, "none", lookup)
-	if res != nil || !errors.Is(err, unreachable) {
-		t.Fatalf("all lookups failed: config %v, error %v", res, err)
 	}
 }
 

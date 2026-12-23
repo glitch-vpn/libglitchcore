@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -23,6 +24,34 @@ func setTunnelStands(t *testing.T, stands bool) {
 	asked := tunnelStands
 	tunnelStands = func() bool { return stands }
 	t.Cleanup(func() { tunnelStands = asked })
+}
+
+// setTrafficBlockOn turns the kill switch on for the test, with no filter laid.
+func setTrafficBlockOn(t *testing.T) {
+	t.Helper()
+	trafficBlockMu.Lock()
+	defer trafficBlockMu.Unlock()
+	known, on := trafficBlock.known, trafficBlock.on
+	trafficBlock.known, trafficBlock.on = true, true
+	t.Cleanup(func() {
+		trafficBlockMu.Lock()
+		defer trafficBlockMu.Unlock()
+		trafficBlock.known, trafficBlock.on = known, on
+	})
+}
+
+// refuseServerNames makes every lookup of a build fail with reason and returns
+// the names it was asked for.
+func refuseServerNames(t *testing.T, reason error) (asked func() []string) {
+	t.Helper()
+	var names []string
+	resolver := lookupIPv4
+	lookupIPv4 = func(_ context.Context, host string) ([]net.IP, error) {
+		names = append(names, host)
+		return nil, reason
+	}
+	t.Cleanup(func() { lookupIPv4 = resolver })
+	return func() []string { return names }
 }
 
 // answerServerNames takes the place of the physical interface's resolvers.
@@ -101,8 +130,21 @@ func TestInterfaceOutside_IsTheOneOnTheAddressesNetwork(t *testing.T) {
 }
 
 // While a tunnel stands its own resolver would answer for a server, with a
-// fake address under fake-ip.
-func TestXrayServerRoute_AsksThePhysicalResolversWhileATunnelStands(t *testing.T) {
+// fake address under fake-ip, and the kill switch stops the system's lookup.
+func TestXrayServerRoute_AsksThePhysicalResolversWhileTheSystemsOwnAreCutOff(t *testing.T) {
+	for _, test := range []struct {
+		what   string
+		cutOff func(*testing.T)
+	}{
+		{"a tunnel stands", func(t *testing.T) { setTunnelStands(t, true) }},
+		{"the kill switch is on", setTrafficBlockOn},
+	} {
+		t.Run(test.what, func(t *testing.T) { requirePhysicalResolversOnce(t, test.cutOff) })
+	}
+}
+
+func requirePhysicalResolversOnce(t *testing.T, cutOffSystemResolvers func(*testing.T)) {
+	t.Helper()
 	if _, err := physicalDefault(); err != nil {
 		t.Skipf("no default route on this machine: %v", err)
 	}
@@ -117,9 +159,9 @@ func TestXrayServerRoute_AsksThePhysicalResolversWhileATunnelStands(t *testing.T
 	setTunnelStands(t, false)
 	dst := xrayNet.UDPDestination(xrayNet.DomainAddress("server.test"), 443)
 	if dialed, _, err := xrayServerRoute(t.Context(), dst); err != nil || dialed != dst || len(asked) != 0 {
-		t.Fatalf("with no tunnel: dialed %s, %v, asked %v, want the name left to the system", dialed, err, asked)
+		t.Fatalf("with neither: dialed %s, %v, asked %v, want the name left to the system", dialed, err, asked)
 	}
-	setTunnelStands(t, true)
+	cutOffSystemResolvers(t)
 	for range 2 {
 		dialed, _, err := xrayServerRoute(t.Context(), dst)
 		if want := xrayNet.UDPDestination(xrayNet.ParseAddress("203.0.113.7"), 443); err != nil || dialed != want {
@@ -161,30 +203,114 @@ func TestServerNames_AnAddressServesForAMinuteAndIPv6StandsInForIPv4(t *testing.
 	})
 }
 
-// A start beside a standing tunnel asks the physical interface's resolvers for
-// its server's name, and one they do not know is kept for the dial.
-func TestXrayStart_BesideATunnelAsksThePhysicalResolvers(t *testing.T) {
-	setTunnelStands(t, true)
-	var asked []string
-	resolver := lookupIPv4
-	lookupIPv4 = func(_ context.Context, host string) ([]net.IP, error) {
-		asked = append(asked, host)
-		return nil, errors.New("no such name")
+// A start whose server's name the physical interface's resolvers do not tell
+// comes up all the same, with the name kept for the dial: the network may come
+// after it.
+func TestXrayStart_KeepsAServerNameThePhysicalResolversDoNotTell(t *testing.T) {
+	for _, test := range []struct {
+		what   string
+		cutOff func(*testing.T)
+		reason error
+	}{
+		{"beside a tunnel", func(t *testing.T) { setTunnelStands(t, true) }, errors.New("no such name")},
+		{"with the kill switch on and no network", func(t *testing.T) {
+			setTunnelStands(t, false)
+			setTrafficBlockOn(t)
+		}, errNoPhysicalDefault},
+	} {
+		t.Run(test.what, func(t *testing.T) {
+			test.cutOff(t)
+			asked := refuseServerNames(t, test.reason)
+			request, _ := xrayProxyStart(t)
+			request.Config = "ss://chacha20-ietf-poly1305:pw@server.invalid:8388"
+			x := newXraySessionController(t)
+			options, err := optsFromRequest(request, "xray")
+			if err != nil {
+				t.Fatal(err)
+			}
+			options.routing = routing.Profile{}
+			if err := startOnly(x, "xray", []string{request.Config}, nil, options, x.sessionGen.Load()); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			if want := []string{"server.invalid"}; !slices.Equal(asked(), want) {
+				t.Fatalf("asked %v, want %v", asked(), want)
+			}
+		})
 	}
-	t.Cleanup(func() { lookupIPv4 = resolver })
-	request, _ := xrayProxyStart(t)
-	request.Config = "ss://chacha20-ietf-poly1305:pw@server.invalid:8388"
-	x := newXraySessionController(t)
-	options, err := optsFromRequest(request, "xray")
+}
+
+// silentServerLookup is the failure of a lookup whose DNS server, a socket that
+// never answers, let it run out of time.
+func silentServerLookup(t *testing.T) error {
+	t.Helper()
+	server, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.routing = routing.Profile{}
-	if err := startOnly(x, "xray", []string{request.Config}, nil, options, x.sessionGen.Load()); err != nil {
-		t.Fatalf("start: %v", err)
+	t.Cleanup(func() { _ = server.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err = queryPhysical(ctx, "one.invalid", dns.TypeA, 1, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
+		func(ctx context.Context, network, _ string, query *dns.Msg) (*dns.Msg, error) {
+			client := dns.Client{Net: network}
+			answer, _, err := client.ExchangeContext(ctx, query, server.LocalAddr().String())
+			return answer, err
+		})
+	if err == nil || !strings.Contains(err.Error(), "127.0.0.1:") {
+		t.Fatalf("lookup = %v, want a timeout that names both ends", err)
 	}
-	if want := []string{"server.invalid"}; !slices.Equal(asked, want) {
-		t.Fatalf("asked %v, want %v", asked, want)
+	return err
+}
+
+// A pool built with no network keeps the servers it knows only by name, and the
+// log says once why they have no address, with no name and no address in it.
+func TestXrayPool_KeepsEveryServerWithTheKillSwitchOnAndNoNetwork(t *testing.T) {
+	setTunnelStands(t, false)
+	setTrafficBlockOn(t)
+	for _, test := range []struct {
+		failure error
+		reason  string
+	}{
+		{errNoPhysicalDefault, "no physical default interface"},
+		{&net.DNSError{Err: "no such host", Name: "one.invalid"}, "no such host"},
+		{silentServerLookup(t), "no DNS server answered: i/o timeout"},
+	} {
+		refuseServerNames(t, test.failure)
+		logs := captureLogLines(t)
+		links := []string{
+			"ss://chacha20-ietf-poly1305:pw@one.invalid:8388",
+			"trojan://pw@two.invalid:443",
+			"ss://chacha20-ietf-poly1305:pw@192.0.2.10:8388",
+		}
+		res, err := (&engineSession{links: links}).buildXray()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(res.PoolLinks, links) {
+			t.Fatalf("pool = %v, want %v", res.PoolLinks, links)
+		}
+		if said := logs.String(); strings.Count(said, test.reason) != 1 || strings.Contains(said, ".invalid") || strings.Contains(said, "127.0.0.1") {
+			t.Fatalf("log = %q, want %q once, no name and no address", said, test.reason)
+		}
+		if logs.has("left out") {
+			t.Fatalf("log = %q, want no server left out", logs)
+		}
+	}
+}
+
+func TestXrayPool_SaysThatAServerIsLeftOut(t *testing.T) {
+	setTunnelStands(t, false)
+	setTrafficBlockOn(t)
+	refuseServerNames(t, errNoPhysicalDefault)
+	logs := captureLogLines(t)
+	kept := "ss://chacha20-ietf-poly1305:pw@192.0.2.10:8388"
+	links := []string{"vless://b831381d-6324-4d53-ad4f-8cda48b30811@one.example.org:443", kept}
+	res, err := (&engineSession{links: links}).buildXray()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.PoolLinks, []string{kept}) || !logs.has("left out of the pool") || logs.has("one.example.org") {
+		t.Fatalf("pool = %v, log = %q", res.PoolLinks, logs)
 	}
 }
 

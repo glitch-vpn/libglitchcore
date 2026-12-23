@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,34 @@ func TestTransportSecurity_DecidedOnTheAddressXrayGets(t *testing.T) {
 	_, err = BuildConfig([]string{"vless://" + testVMessUUID + "@cdn.example.org:443"}, BalancerOptions{}, RoutingProfile{}, "none")
 	if err == nil || !strings.Contains(err.Error(), "no TLS, REALITY or VLESS encryption") {
 		t.Fatalf("a name that resolves to a public address: %v", err)
+	}
+}
+
+// Where the name does not show a server private only its address can, so a pool
+// goes on without the one it has no address for. One known to be public still
+// fails the pool.
+func TestTransportSecurity_APoolLeavesOutAnUnresolvedServerInTheClear(t *testing.T) {
+	resolveAs(t, map[string]string{"cdn.example.org": "1.2.3.4"})
+	inTheClear := func(host string) string { return "vless://" + testVMessUUID + "@" + host + ":443" }
+	const refusal = "no TLS, REALITY or VLESS encryption"
+
+	res, err := BuildConfig([]string{inTheClear("lan.example.org"), inTheClear("nas.lan"), linkOne}, BalancerOptions{}, RoutingProfile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.PoolLinks, []string{inTheClear("nas.lan"), linkOne}) || res.LeftOut != 1 || !slices.Equal(res.Servers, []string{"nas.lan", "one.example"}) {
+		t.Fatalf("pool = %v, servers = %v, left out %d", res.PoolLinks, res.Servers, res.LeftOut)
+	}
+	if fallback := res.Config.RouterConfig.Balancers[0].FallbackTag; fallback != res.OutboundTags[0] {
+		t.Errorf("fallback = %q, want the first tag kept, %q", fallback, res.OutboundTags[0])
+	}
+	for _, links := range [][]string{
+		{inTheClear("lan.example.org"), inTheClear("nas.example.org")},
+		{inTheClear("cdn.example.org"), linkOne},
+	} {
+		if _, err := BuildConfig(links, BalancerOptions{}, RoutingProfile{}, "none"); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("%v: err = %v, want the no-TLS refusal", links, err)
+		}
 	}
 }
 

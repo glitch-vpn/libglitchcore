@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -169,17 +170,45 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 	switch {
 	case s.opts.managedServerDNS:
 		res, err = xrayconfig.BuildConfigWithManagedServerDials(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
-	case trafficBlockUsesPhysicalDNS():
-		res, err = xrayconfig.BuildConfigWithServerIPv4Lookup(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
-	case replaceHoldActive() || tunnelStands():
-		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, untilResolverSilent(lookupIPv4))
+	case systemResolverIsTunneled():
+		lookup := untilResolverSilent(lookupIPv4)
+		var unresolved error
+		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, func(ctx context.Context, host string) ([]net.IP, error) {
+			ips, err := lookup(ctx, host)
+			if unresolved == nil {
+				unresolved = err
+			}
+			return ips, err
+		})
+		if unresolved != nil {
+			logfmt.Warnf("[Xray] A server's name got no address: %s", lookupFailureReason(unresolved))
+		}
 	default:
 		res, err = xrayconfig.BuildConfig(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Link parse error: %w", err)
 	}
+	if res.LeftOut > 0 {
+		logfmt.Warnf("[Xray] Servers left out of the pool, VLESS in the clear to a name with no address: %d", res.LeftOut)
+	}
 	return res, nil
+}
+
+// lookupFailureReason is the text of a failed lookup for a log that people
+// share. The system resolver's error names the host, and a socket's the
+// addresses of the machine and of the DNS server.
+func lookupFailureReason(err error) string {
+	var lookup *net.DNSError
+	if errors.As(err, &lookup) {
+		return lookup.Err
+	}
+	reason := err.Error()
+	var socket *net.OpError
+	if errors.As(err, &socket) {
+		reason = strings.ReplaceAll(reason, socket.Error(), socket.Err.Error())
+	}
+	return reason
 }
 
 // startXray brings up an instance of the built profile, with its proxy

@@ -592,6 +592,12 @@ func (l *logLines) has(substr string) bool {
 	return false
 }
 
+func (l *logLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "")
+}
+
 func captureLogLines(t *testing.T) *logLines {
 	t.Helper()
 	l := &logLines{}
