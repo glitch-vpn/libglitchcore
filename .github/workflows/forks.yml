@@ -10,8 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {repo: sing-tun, fixed: 5f79863b436fea84ce037a5c2f39d20d48683a75, before: v0.4.30-glitch.1, tags: with_gvisor, tests: late_write_linux_test.go, package: ".", red: "^TestLateDNSAnswer$"}
-          - {repo: tun2socks, fixed: 62fa4ac19e960d45d59fca8dcd1f7eb06f143ff7, before: v2.7.6, tags: "", tests: core/device/fdbased/late_write_linux_test.go, package: ./core/device/fdbased, red: "^TestLateWrite$"}
+          - {repo: sing-tun, fixed: 8504a0e9d51188b3a6b6fadc8033c37992577838, before: v0.4.30-glitch.1, tags: with_gvisor, tests: late_write_linux_test.go, package: ".", red: "^TestLateDNSAnswer$"}
+          - {repo: tun2socks, fixed: d31f6e2cc43574f36fb18f411312abbfcf199621, before: v2.7.6, tags: "", tests: core/device/fdbased/late_write_linux_test.go, package: ./core/device/fdbased, red: "^TestLateWrite$"}
     steps:
       - uses: actions/checkout@v4
         with: {repository: "glitch-vpn/${{ matrix.repo }}", ref: "${{ matrix.fixed }}", fetch-depth: 0}
@@ -22,7 +22,7 @@ jobs:
       - name: The new tests under the race detector
         if: always()
         run: |
-          go test -race -count=10 -timeout 10m -tags "${{ matrix.tags }}" -run 'TestLate|TestCloseDuring|TestWriteGate|TestInboundDispatcher|TestGVisorClose|TestDispatcherEventFDs|TestCloseDoesNotLeakEventFDs' $([ "${{ matrix.repo }}" = tun2socks ] && echo "./core/device/fdbased ./core/device/tun" || echo .)
+          go test -race -count=10 -timeout 10m -tags "${{ matrix.tags }}" -run 'TestLate|TestCloseDuring|TestWriteGate|TestInboundDispatcher|TestGVisorClose|TestTunnel|TestDispatcherEventFDs|TestCloseDoesNotLeakEventFDs' $([ "${{ matrix.repo }}" = tun2socks ] && echo "./core/device/fdbased ./core/device/tun" || echo .)
       - name: The new test fails on the code before
         if: always()
         run: |
