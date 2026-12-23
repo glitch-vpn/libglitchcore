@@ -230,8 +230,7 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 	if in.MixedPort > 0 {
 		// No app asks this resolver, so it has no listener and maps no name to a
 		// fake address; it resolves what the engine dials, on the session's
-		// resolvers. Left off, mihomo falls back to the system's resolver, and
-		// on Android to public servers of its own.
+		// resolvers. Left off, mihomo falls back to the system resolver.
 		proxyDNS := in.DNS
 		proxyDNS.Mode = dnsconfig.ModeNormal
 		raw.DNS.IPv6 = !proxyDNS.DisableIPv6
@@ -663,7 +662,7 @@ func applyAnsweredDNS(raw *config.RawConfig, dns dnsconfig.Config, prof routing.
 	} else {
 		raw.DNS.EnhancedMode = C.DNSNormal
 	}
-	routeQueries(raw, dns, prof, target)
+	routeQueries(raw, dns, prof, target, runtime.GOOS)
 }
 
 // dns is the intent a session's resolver reads, whichever inbound carries it.
@@ -692,11 +691,11 @@ func DefaultServerResolvers(goos string) []string {
 // rule decides its query as it decides its flow. A direct name with no direct
 // resolvers named stays on the proxied path in proxy-all. The target's own
 // address resolves plain: that query cannot travel through it.
-func routeQueries(raw *config.RawConfig, dns dnsconfig.Config, prof routing.Profile, target string) {
+func routeQueries(raw *config.RawConfig, dns dnsconfig.Config, prof routing.Profile, target, goos string) {
 	general := dns.NormalizedServers("")
 	raw.DNS.ProxyServerNameserver = general
 	if len(general) == 0 {
-		raw.DNS.ProxyServerNameserver = DefaultServerResolvers(runtime.GOOS)
+		raw.DNS.ProxyServerNameserver = DefaultServerResolvers(goos)
 		general = []string{dnsconfig.DefaultResolver}
 	}
 	through := make([]string, len(general))

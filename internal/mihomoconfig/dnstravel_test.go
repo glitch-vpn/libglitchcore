@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	mihomoDNS "github.com/metacubex/mihomo/dns"
 
@@ -27,14 +28,36 @@ func wantDials(t *testing.T, what string, servers []mihomoDNS.NameServer, addrs 
 	}
 }
 
-func TestDefaultServerResolvers(t *testing.T) {
-	for platform, want := range map[string][]string{
-		"android": {"1.1.1.1", "8.8.8.8"},
-		"windows": {"1.1.1.1"},
-		"linux":   {"1.1.1.1"},
+func wantDefaultServerDials(t *testing.T, servers []mihomoDNS.NameServer) {
+	t.Helper()
+	want := DefaultServerResolvers(runtime.GOOS)
+	for i := range want {
+		want[i] += ":53"
+	}
+	wantDials(t, "proxy-server-nameserver", servers, want, "")
+}
+
+func TestPlatformServerResolvers(t *testing.T) {
+	pair := []string{"1.1.1.1", "8.8.8.8"}
+	cloudflare := []string{"1.1.1.1"}
+	for _, tc := range []struct {
+		platform string
+		dns      dnsconfig.Config
+		want     []string
+	}{
+		{"android", dnsconfig.Config{}, pair},
+		{"android", dnsconfig.Config{DirectServers: []string{"127.0.0.1:5353"}}, pair},
+		{"android", dnsconfig.Config{Servers: cloudflare}, cloudflare},
+		{"windows", dnsconfig.Config{}, cloudflare},
+		{"linux", dnsconfig.Config{}, cloudflare},
 	} {
-		if got := DefaultServerResolvers(platform); !slices.Equal(got, want) {
-			t.Errorf("%s server resolvers = %v, want %v", platform, got, want)
+		raw := config.DefaultRawConfig()
+		routeQueries(raw, tc.dns, routing.Profile{}, "exit", tc.platform)
+		if got := raw.DNS.ProxyServerNameserver; !slices.Equal(got, tc.want) {
+			t.Errorf("%s with %+v: server resolvers = %v, want %v", tc.platform, tc.dns, got, tc.want)
+		}
+		if got := raw.DNS.NameServer; !slices.Equal(got, []string{"1.1.1.1#exit"}) {
+			t.Errorf("%s app resolvers = %v", tc.platform, got)
 		}
 	}
 }
@@ -278,11 +301,7 @@ func TestBuildConfig_FakeIPUpstreamQueriesTravelWithTheirFlows(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		wantDials(t, name+" nameserver", cfg.DNS.NameServer, []string{"1.1.1.1:53"}, "three")
-		servers := DefaultServerResolvers(runtime.GOOS)
-		for i := range servers {
-			servers[i] += ":53"
-		}
-		wantDials(t, name+" proxy-server-nameserver", cfg.DNS.ProxyServerNameserver, servers, "")
+		wantDefaultServerDials(t, cfg.DNS.ProxyServerNameserver)
 	}
 }
 
