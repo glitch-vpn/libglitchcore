@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 	"github.com/metacubex/mihomo/adapter/outbound"
@@ -26,6 +27,10 @@ type mihomoDNSRelay struct {
 	mu     sync.Mutex
 	paused bool
 	active *mihomoDNSWork
+	// applying is set while a reset has mihomo replace the resolver service. The
+	// config's own lookups run then. An app's query, let through just before the
+	// gate shut, does not.
+	applying atomic.Bool
 }
 
 type mihomoDNSWork struct {
@@ -75,6 +80,11 @@ func (d *mihomoDNSRelay) resume() {
 func (r *mihomoRun) relayDNS(query *buf.Buffer, destination metadata.Socksaddr, replies func(network.PacketConn) network.PacketWriter) {
 	work := r.admitDNS(nil)
 	if work == nil {
+		query.Release()
+		return
+	}
+	if r.dns.applying.Load() {
+		work.jobs.Done()
 		query.Release()
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -209,6 +210,55 @@ func TestMihomoDNSRetiresTheListenerBeforeChangingService(t *testing.T) {
 			t.Fatal("late answer reached the TUN or its query buffer was retained")
 		}
 	})
+}
+
+func TestMihomoResetRefusesAQueryWhileItAppliesTheConfig(t *testing.T) {
+	skipWhereMihomoRaces(t)
+	mihomoTestHome(t)
+	t.Cleanup(mihomoTeardown)
+	run := runningMihomo(t, mihomoTeardownConfig)
+	service := heldDNSService{started: make(chan struct{}), release: make(chan struct{})}
+	close(service.release)
+	resolver.DefaultService = service
+	wire, err := new(D.Msg).SetQuestion("late.example.", D.TypeA).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := buf.NewSize(len(wire))
+	_, _ = query.Write(wire)
+	writer := &dnsTestWriter{}
+	retired := run.admitDNS(nil)
+	retired.jobs.Done()
+
+	// Applying a config first waits for the fake addresses.
+	mihomoFakePools.mu.Lock()
+	apply := sync.OnceFunc(mihomoFakePools.mu.Unlock)
+	defer apply()
+	done := make(chan struct{})
+	go func() { defer close(done); run.resetConnections() }()
+	var resumed *mihomoDNSWork
+	waitFor(t, "the reset to resume the session's lookups", func() bool {
+		if resumed = run.admitDNS(nil); resumed == nil {
+			return false
+		}
+		resumed.jobs.Done()
+		return resumed != retired
+	})
+	run.relayDNS(query, metadata.ParseSocksaddr("192.0.2.53:53"), func(network.PacketConn) network.PacketWriter { return writer })
+	resumed.jobs.Wait()
+	select {
+	case <-service.started:
+		t.Error("the query reached the service being replaced")
+	default:
+	}
+	if writer.writes.Load() != 0 || query.Len() != 0 {
+		t.Errorf("writes=%d retained query bytes=%d", writer.writes.Load(), query.Len())
+	}
+	apply()
+	<-done
+	if run.dns.applying.Load() {
+		t.Error("the reset left the apps' queries refused")
+	}
 }
 
 func TestMihomoDNSReturnsTheAnswerToTheTUN(t *testing.T) {
