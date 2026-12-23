@@ -35,6 +35,38 @@ func TestParseAccess(t *testing.T) {
 			line: "from tcp:127.0.0.1:6003 accepted tcp:example.org:80 [proxy]",
 			ok:   true, net: "tcp", host: "example.org", port: "80", out: "proxy", status: "accepted", inbound: "",
 		},
+		{
+			line: "from 127.0.0.1:6004 accepted http://user:secret@example.org/page?q=1 [socks -> proxy]",
+			ok:   true, net: "tcp", host: "example.org", port: "80", out: "proxy", status: "accepted", inbound: "socks",
+		},
+		{
+			line: "from 127.0.0.1:6005 accepted //example.org:443 [socks -> proxy]",
+			ok:   true, net: "tcp", host: "example.org", port: "443", out: "proxy", status: "accepted", inbound: "socks",
+		},
+		{
+			line: "from 127.0.0.1:6006 accepted http://[2001:db8::1]:8080/ [socks -> direct]",
+			ok:   true, net: "tcp", host: "2001:db8::1", port: "8080", out: "direct", status: "accepted", inbound: "socks",
+		},
+		{
+			line: "from 127.0.0.1:6007 accepted http://user:secret@example.org:8080/page?q=%zz\x01 [socks -> proxy]",
+			ok:   true, net: "tcp", host: "example.org", port: "8080", out: "proxy", status: "accepted", inbound: "socks",
+		},
+		{
+			line: "from 127.0.0.1:6008 accepted http://user:pa/ss@example.org/page [socks -> proxy]",
+			ok:   true, net: "tcp", host: "", port: "", out: "proxy", status: "accepted", inbound: "socks",
+		},
+		{
+			line: "from 127.0.0.1:6009 accepted /private?token=secret [socks -> proxy]",
+			ok:   true, net: "", host: "", port: "", out: "proxy", status: "accepted", inbound: "socks",
+		},
+		{
+			line: "from 127.0.0.1:6010 accepted tcp:/private?token=secret:443 [socks -> proxy]",
+			ok:   true, net: "tcp", host: "", port: "443", out: "proxy", status: "accepted", inbound: "socks",
+		},
+		{
+			line: "from 127.0.0.1:6011 accepted /private?back=http://example.org/ [socks -> proxy]",
+			ok:   true, net: "", host: "", port: "", out: "proxy", status: "accepted", inbound: "socks",
+		},
 		{line: "some ordinary [app] log line", ok: false},
 		{line: "from nowhere in particular", ok: false},
 	}
