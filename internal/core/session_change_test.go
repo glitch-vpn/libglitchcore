@@ -663,13 +663,20 @@ func TestSessionChange_MihomoServerResolvers(t *testing.T) {
 	if restored == automatic {
 		t.Fatal("failed change did not rebuild the session")
 	}
-	want := mihomoconfig.DefaultServerResolvers(runtime.GOOS)
+	want := []string{"1.1.1.1"}
+	if runtime.GOOS == "android" || runtime.GOOS == "windows" {
+		want = append(want, "8.8.8.8", "easytier://device")
+	}
 	for _, run := range []*mihomoRun{automatic, restored} {
 		if got := run.session.opts.dns.Servers; len(got) != 0 {
 			t.Errorf("automatic became an explicit choice of %v", got)
 		}
 		if got := run.raw.DNS.ProxyServerNameserver; !slices.Equal(got, want) {
 			t.Errorf("server resolvers = %v, want %v", got, want)
+		}
+		servers := run.config.DNS.ProxyServerNameserver
+		if len(want) == 3 && (len(servers) != 3 || servers[2].Net != "easytier" || servers[2].Addr != "device" || servers[2].ProxyAdapter != nil) {
+			t.Errorf("expected unbound device resolver, got %v", servers)
 		}
 	}
 }

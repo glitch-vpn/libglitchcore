@@ -4,7 +4,6 @@ package mihomoconfig
 
 import (
 	"context"
-	"net"
 	"net/netip"
 	"runtime"
 	"sync/atomic"
@@ -22,9 +21,9 @@ func systemNameservers(goos string) []dns.NameServer {
 	if goos != "android" {
 		return []dns.NameServer{{Net: "system"}}
 	}
-	var servers []dns.NameServer
-	for _, host := range DefaultServerResolvers(goos) {
-		servers = append(servers, dns.NameServer{Addr: net.JoinHostPort(host, "53")})
+	servers, err := dns.ParseNameServer(DefaultServerResolvers(goos))
+	if err != nil {
+		panic(err) // Only built-in addresses reach this parser.
 	}
 	return servers
 }

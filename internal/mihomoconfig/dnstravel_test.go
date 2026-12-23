@@ -30,25 +30,35 @@ func wantDials(t *testing.T, what string, servers []mihomoDNS.NameServer, addrs 
 
 func wantDefaultServerDials(t *testing.T, servers []mihomoDNS.NameServer) {
 	t.Helper()
-	want := DefaultServerResolvers(runtime.GOOS)
-	for i := range want {
-		want[i] += ":53"
+	if runtime.GOOS == "android" || runtime.GOOS == "windows" {
+		wantDeviceServerDials(t, servers)
+		return
 	}
-	wantDials(t, "proxy-server-nameserver", servers, want, "")
+	wantDials(t, "proxy-server-nameserver", servers, []string{"1.1.1.1:53"}, "")
+}
+
+func wantDeviceServerDials(t *testing.T, servers []mihomoDNS.NameServer) {
+	t.Helper()
+	wantDials(t, "server resolvers", servers, []string{"1.1.1.1:53", "8.8.8.8:53", "device"}, "")
+	if servers[2].Net != "easytier" {
+		t.Errorf("device transport = %q", servers[2].Net)
+	}
 }
 
 func TestPlatformServerResolvers(t *testing.T) {
-	pair := []string{"1.1.1.1", "8.8.8.8"}
+	automatic := []string{"1.1.1.1", "8.8.8.8", "easytier://device"}
 	cloudflare := []string{"1.1.1.1"}
 	for _, tc := range []struct {
 		platform string
 		dns      dnsconfig.Config
 		want     []string
 	}{
-		{"android", dnsconfig.Config{}, pair},
-		{"android", dnsconfig.Config{DirectServers: []string{"127.0.0.1:5353"}}, pair},
+		{"android", dnsconfig.Config{}, automatic},
+		{"android", dnsconfig.Config{DirectServers: []string{"127.0.0.1:5353"}}, automatic},
 		{"android", dnsconfig.Config{Servers: cloudflare}, cloudflare},
-		{"windows", dnsconfig.Config{}, cloudflare},
+		{"windows", dnsconfig.Config{}, automatic},
+		{"windows", dnsconfig.Config{DirectServers: []string{"127.0.0.1:5353"}}, automatic},
+		{"windows", dnsconfig.Config{Servers: cloudflare}, cloudflare},
 		{"linux", dnsconfig.Config{}, cloudflare},
 	} {
 		raw := config.DefaultRawConfig()

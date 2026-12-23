@@ -29,7 +29,7 @@ func TestSystemResolverReplacedBeforeFirstDial(t *testing.T) {
 }
 
 func TestSystemDNSWithoutSession(t *testing.T) {
-	wantDials(t, "android", systemNameservers("android"), []string{"1.1.1.1:53", "8.8.8.8:53"}, "")
+	wantDeviceServerDials(t, systemNameservers("android"))
 	for _, platform := range []string{"windows", "linux"} {
 		ns := systemNameservers(platform)
 		if len(ns) != 1 || ns[0].Net != "system" || ns[0].Addr != "" {

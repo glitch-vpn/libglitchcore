@@ -673,10 +673,12 @@ func (in Inbound) dns() dnsconfig.Config {
 	return in.DNS
 }
 
-// Mihomo asks every resolver at once. Each learns the server's name.
+const DeviceResolverName = "device"
+
+// Mihomo starts all clients together. The device client waits one second.
 func DefaultServerResolvers(goos string) []string {
-	if goos == "android" {
-		return []string{dnsconfig.DefaultResolver, "8.8.8.8"}
+	if goos == "android" || goos == "windows" {
+		return []string{dnsconfig.DefaultResolver, "8.8.8.8", "easytier://" + DeviceResolverName}
 	}
 	return []string{dnsconfig.DefaultResolver}
 }
