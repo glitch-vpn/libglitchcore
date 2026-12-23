@@ -124,6 +124,7 @@ func (r *mihomoRun) bindDNS(config *mihomoConfig.Config) error {
 		for i := range servers {
 			server := &servers[i]
 			if server.Net == "easytier" && server.Addr == mihomoconfig.DeviceResolverName {
+				server.Addr = r.deviceResolverName()
 				continue
 			}
 			name := server.ProxyName

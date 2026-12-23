@@ -675,8 +675,8 @@ func TestSessionChange_MihomoServerResolvers(t *testing.T) {
 			t.Errorf("server resolvers = %v, want %v", got, want)
 		}
 		servers := run.config.DNS.ProxyServerNameserver
-		if len(want) == 3 && (len(servers) != 3 || servers[2].Net != "easytier" || servers[2].Addr != "device" || servers[2].ProxyAdapter != nil) {
-			t.Errorf("expected unbound device resolver, got %v", servers)
+		if len(want) == 3 && (len(servers) != 3 || servers[2].Net != "easytier" || run.deviceResolver == "" || servers[2].Addr != run.deviceResolver || servers[2].ProxyAdapter != nil) {
+			t.Errorf("expected the run's device resolver %q, got %v", run.deviceResolver, servers)
 		}
 	}
 }
