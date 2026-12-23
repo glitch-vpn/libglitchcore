@@ -4,6 +4,7 @@ package main
 #include <stdlib.h>
 int confirmAndroidSessionGuard(const char *swapId);
 void finishAndroidSessionGuard(const char *swapId);
+void tellAndroidSessionOver(long long session);
 */
 import "C"
 
@@ -22,5 +23,7 @@ func init() {
 		id := C.CString(swapID)
 		defer C.free(unsafe.Pointer(id))
 		C.finishAndroidSessionGuard(id)
+	}, func(session int64) {
+		C.tellAndroidSessionOver(C.longlong(session))
 	})
 }

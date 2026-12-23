@@ -104,6 +104,9 @@ type engineOpts struct {
 	resolveIP bool
 	ipEchoV4  string // "" = default echo service
 	ipEchoV6  string
+	// What the platform that opened the session calls it, 0 for no name. A
+	// change of session keeps the platform's session, so it does not read this.
+	platformSession int64
 }
 
 func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) {
@@ -164,7 +167,17 @@ func optsFromRequest(req EngineStartRequest, engine string) (engineOpts, error) 
 		resolveIP:        resolveIP,
 		ipEchoV4:         probeURLOpt(o["ipv4EchoUrl"]),
 		ipEchoV6:         probeURLOpt(o["ipv6EchoUrl"]),
+		platformSession:  platformSessionOf(req),
 	}, nil
+}
+
+// platformSessionOf is 0 for anything but a positive number.
+func platformSessionOf(req EngineStartRequest) int64 {
+	session, err := strconv.ParseInt(strings.TrimSpace(req.Opts["platformSession"]), 10, 64)
+	if err != nil || session < 0 {
+		return 0
+	}
+	return session
 }
 
 func intOpt(s string) int {
@@ -335,10 +348,12 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 		reason := owntraffic.Reason(seedErr)
 		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", reason)
 		if ownTrafficEnabled() && ownTrafficAdapterFor(id).open != nil {
-			if x != nil {
-				x.emitEngineError(engineDisplayName(id), "invalid opts: ownTraffic", reason)
+			if x == nil {
+				return glitchCoreResultError
 			}
-			return glitchCoreResultError
+			return x.refuseStart(platformSessionOf(req), func() {
+				x.emitEngineError(engineDisplayName(id), "invalid opts: ownTraffic", reason)
+			})
 		}
 	} else if err := installOwnTrafficPolicy(policy); err != nil {
 		logfmt.Warnf("[Engine] own traffic policy seed refused: %v", owntraffic.Reason(err))

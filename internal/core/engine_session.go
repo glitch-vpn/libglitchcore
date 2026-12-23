@@ -21,7 +21,10 @@ import (
 //     a start queued behind it brought that one up;
 //   - a stop reports Disconnected only once the starts it ended have returned,
 //     since until then the engine still counts as running, and not at all when
-//     a later start owns an engine by then: that start reports for it.
+//     a later start owns an engine by then: that start reports for it;
+//   - a start for a newer session of the platform ends the starts in flight for
+//     an older one as a stop does, and one for an older session is not run.
+//     Nothing is said of either: a client could not tell whose event it is.
 type engineStarts struct {
 	// A leaf lock, never held across a call.
 	mu sync.Mutex
@@ -32,9 +35,10 @@ type engineStarts struct {
 }
 
 type engineStart struct {
-	engine       string
-	mark         int64
-	geoAssetsDir string
+	engine          string
+	mark            int64
+	geoAssetsDir    string
+	platformSession int64
 }
 
 // errStopSuperseded: the instance running was started after the stop was
@@ -143,16 +147,27 @@ func (x *CoreController) engaged(engine string) bool {
 // goroutine returns. Connecting goes out with the count, so that a stop's
 // Disconnecting cannot get in front of it. errSessionRuns when a start brought
 // its session up meanwhile: Connecting would then come after its Connected.
+// errSessionEnded when the platform has moved on from the start's session.
 func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, tun *tunCopy, done func(), err error) {
 	if tun, err = copyRequestTun(tunFd); err != nil {
 		return 0, nil, nil, err
 	}
 	x.turn.Lock()
-	if s := x.current.Load(); s != nil && s.mark == x.sessionGen.Load() {
+	older, newer := x.comparePlatformSession(start.platformSession)
+	s := x.current.Load()
+	runs := s != nil && s.mark == x.sessionGen.Load() && (!newer || x.connected(s))
+	if older || runs {
 		x.turn.Unlock()
 		tun.release()
+		if older {
+			return 0, nil, nil, errSessionEnded
+		}
 		return 0, nil, nil, errSessionRuns
 	}
+	if _, starting := x.starts.startingUnder(x.sessionGen.Load()); newer && starting {
+		x.endCurrentSession()
+	}
+	x.platformSession = start.platformSession
 	// Keep a terminal failure replayable until a fresh start is accepted.
 	// Even a start that fails before Connected must report its own outcome.
 	if x.current.Load() == nil && x.lastSwap != nil {
@@ -169,8 +184,26 @@ func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, t
 		x.turn.Lock()
 		defer x.turn.Unlock()
 		x.starts.end(start)
-		x.settleSnapshot()
+		x.settle()
 	}, nil
+}
+
+// comparePlatformSession says whether the session is older or newer than the
+// newest accepted. One without a name is neither. Caller holds turn.
+func (x *CoreController) comparePlatformSession(session int64) (older, newer bool) {
+	return session != 0 && session < x.platformSession, session > x.platformSession
+}
+
+// refuseStart answers a start that is not to be run and says why, unless the
+// platform has moved on from its session.
+func (x *CoreController) refuseStart(session int64, say func()) int32 {
+	x.turn.Lock()
+	defer x.turn.Unlock()
+	if older, _ := x.comparePlatformSession(session); older {
+		return glitchCoreResultSuccess
+	}
+	say()
+	return glitchCoreResultError
 }
 
 // The dup and close of a start's TUN copy; tests stand in for them, as a dup
@@ -222,14 +255,19 @@ func (x *CoreController) connected(s *engineSession) bool {
 	return s != nil && s.mark == x.sessionGen.Load() && s.connectedAtUnixMs.Load() != 0
 }
 
-// replyAlreadyRunning answers a start of the session already running.
-func (x *CoreController) replyAlreadyRunning(s *engineSession) int32 {
+// replyAlreadyRunning answers a start of the session already running, which is
+// the start's platform session from here, unless that is an older one.
+func (x *CoreController) replyAlreadyRunning(s *engineSession, session int64) int32 {
 	x.turn.Lock()
 	defer x.turn.Unlock()
+	if older, _ := x.comparePlatformSession(session); older {
+		return glitchCoreResultSuccess
+	}
 	if x.current.Load() != s || x.sessionGen.Load() != s.mark ||
 		x.change != nil && x.change.closing != nil {
 		return glitchCoreResultError
 	}
+	x.platformSession = session
 	endReplaceHold("the session is up already")
 	if !x.connected(s) {
 		return glitchCoreResultSuccess
@@ -246,37 +284,44 @@ func (x *CoreController) replyAlreadyRunning(s *engineSession) int32 {
 // config, and launch is the engine's own start (runStart).
 func (x *CoreController) startSession(engine string, request EngineStartRequest, links func(config string) ([]string, error), launch func(s *engineSession, tun *tunCopy) error) int32 {
 	label := engineDisplayName(engine)
+	session := platformSessionOf(request)
 	current := x.current.Load()
+	x.turn.Lock()
+	_, newer := x.comparePlatformSession(session)
+	x.turn.Unlock()
+	if newer && current != nil && !x.connected(current) {
+		current = nil // Still starting, or ended: this start takes its place.
+	}
 	if current != nil && current.engine != engine {
-		x.emitStatus(EngineConflictOtherCore, fmt.Sprintf("[%s] Start rejected: another engine is running", label))
-		return glitchCoreResultError
+		return x.refuseStart(session, func() {
+			x.emitStatus(EngineConflictOtherCore, fmt.Sprintf("[%s] Start rejected: another engine is running", label))
+		})
 	}
 	o, err := optsFromRequest(request, engine)
 	if err != nil {
-		x.emitEngineError(label, "invalid opts", err)
-		return glitchCoreResultError
+		return x.refuseStart(session, func() { x.emitEngineError(label, "invalid opts", err) })
 	}
 	if current != nil && current.mark == x.sessionGen.Load() {
 		if o.proxyPort <= 0 {
 			if err := noteTrafficBlockTunnel(); err != nil {
-				x.emitEngineError(label, "traffic block", err)
-				return glitchCoreResultError
+				return x.refuseStart(session, func() { x.emitEngineError(label, "traffic block", err) })
 			}
 		}
-		return x.replyAlreadyRunning(current)
+		return x.replyAlreadyRunning(current, session)
 	}
 	s := &engineSession{x: x, engine: engine, opts: o, platformTun: request.TunFD > 0}
 	if s.links, err = links(request.Config); err != nil {
-		x.emitEngineError(label, "invalid config", err)
-		return glitchCoreResultError
+		return x.refuseStart(session, func() { x.emitEngineError(label, "invalid config", err) })
 	}
-	mark, tun, done, err := x.beginStart(engineStart{engine: engine, geoAssetsDir: o.geoAssetsDir}, request.TunFD)
+	mark, tun, done, err := x.beginStart(engineStart{engine: engine, geoAssetsDir: o.geoAssetsDir, platformSession: session}, request.TunFD)
 	if errors.Is(err, errSessionRuns) {
 		return x.startSession(engine, request, links, launch)
 	}
+	if errors.Is(err, errSessionEnded) {
+		return glitchCoreResultSuccess
+	}
 	if err != nil {
-		x.emitStatus(EngineError, startFailureText(label, err))
-		return glitchCoreResultError
+		return x.refuseStart(session, func() { x.emitStatus(EngineError, startFailureText(label, err)) })
 	}
 	s.mark = mark
 	go func() {
@@ -304,16 +349,19 @@ func (x *CoreController) runStart(s *engineSession, launch func() error) (err er
 }
 
 // prepareStartLocked opens a session's start under coreMutex. errSessionEnded
-// when a stop came in before the start took the lock; already when the
-// generation's own instance runs; an instance an earlier one left is stopped
-// with its loops, or this session would report connected on its TUN.
+// when a stop or a newer session came in before the start took the lock;
+// already when the generation's own instance runs; an instance an earlier one
+// left is stopped with its loops, or this session would report connected on its
+// TUN. The other engine's is stopped only for a session the platform names.
 func (x *CoreController) prepareStartLocked(s *engineSession) (already bool, err error) {
 	if x.sessionGen.Load() != s.mark {
 		return false, errSessionEnded
 	}
 	if left := x.current.Load(); left != nil {
-		if left.engine != s.engine {
-			x.emitStatus(EngineConflictOtherCore, fmt.Sprintf("[%s] Start rejected: another engine is running", engineDisplayName(s.engine)))
+		if left.engine != s.engine && (left.mark == s.mark || s.opts.platformSession == 0) {
+			x.refuseStart(s.opts.platformSession, func() {
+				x.emitStatus(EngineConflictOtherCore, fmt.Sprintf("[%s] Start rejected: another engine is running", engineDisplayName(s.engine)))
+			})
 			return false, errEngineConflict
 		}
 		if left.mark == s.mark {
@@ -337,8 +385,15 @@ type sessionWatches struct {
 // watch makes the session the controller's current one and begins what the
 // core keeps beside its engine. The exit echo is armed before the liveness loop
 // starts: a link-up that comes first finds nothing armed and is dropped, and
-// the session never gets an IPEvent.
+// the session never gets an IPEvent. One already overtaken is closed here
+// instead: nobody else knows of it.
 func (x *CoreController) watch(s *engineSession, w sessionWatches) {
+	if s.overtaken() {
+		x.closeTunnelLayer()
+		s.run.close()
+		x.endProxySession()
+		return
+	}
 	x.current.Store(s)
 	if x.sessionGen.Load() != s.mark {
 		s.over.Store(true)
@@ -500,17 +555,30 @@ func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 // stopSettled ends the count of a stop. Caller holds turn.
 func (x *CoreController) stopSettled() {
 	x.stopping--
-	x.settleSnapshot()
+	x.settle()
 }
 
-// settleSnapshot sends the snapshot a replay is owed once nothing is left that
-// could: a stop leaves its end to a later start, and that start can have failed
-// before the replay came, or have found another engine. Caller holds turn.
-func (x *CoreController) settleSnapshot() {
-	if _, starting := x.starts.startingUnder(x.sessionGen.Load()); !starting && x.stopping == 0 && x.current.Load() == nil {
+// settle runs as each start and each stop ends. Caller holds turn.
+func (x *CoreController) settle() {
+	if x.stopping != 0 || x.current.Load() != nil {
+		return
+	}
+	// The snapshot a replay is still owed: a stop leaves its end to a later
+	// start, and that start can have failed before the replay came, or have
+	// found another engine.
+	if _, starting := x.starts.startingUnder(x.sessionGen.Load()); !starting {
 		x.emitPendingSessionSnapshot("")
 	}
+	if !x.starts.underWay() && platformSessionOver != nil && x.platformSession != 0 {
+		platformSessionOver(x.platformSession)
+	}
 }
+
+// platformSessionOver tells the platform that a session of its own is over,
+// whether or not a client hears the core; it can be told so twice. Android's
+// JNI bridge installs it at library initialization. It runs under turn, so it
+// must return at once and call nothing of the core.
+var platformSessionOver func(session int64)
 
 // tunStillOpen: a stop gave up waiting for the tunnel to close, so a reader
 // of the platform's TUN can be left. The caller holds coreMutex.
