@@ -1,0 +1,33 @@
+name: forks
+on: push
+permissions:
+  contents: read
+jobs:
+  fork:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {repo: sing-tun, fixed: 5f79863b436fea84ce037a5c2f39d20d48683a75, before: v0.4.30-glitch.1, tags: with_gvisor, tests: late_write_linux_test.go, package: ".", red: "^TestLateDNSAnswer$"}
+          - {repo: tun2socks, fixed: 62fa4ac19e960d45d59fca8dcd1f7eb06f143ff7, before: v2.7.6, tags: "", tests: core/device/fdbased/late_write_linux_test.go, package: ./core/device/fdbased, red: "^TestLateWrite$"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: "glitch-vpn/${{ matrix.repo }}", ref: "${{ matrix.fixed }}", fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.3'}
+      - name: All tests
+        run: go test -tags "${{ matrix.tags }}" ./...
+      - name: The new tests under the race detector
+        if: always()
+        run: |
+          go test -race -count=10 -timeout 10m -tags "${{ matrix.tags }}" -run 'TestLate|TestCloseDuring|TestWriteGate|TestInboundDispatcher|TestGVisorClose|TestDispatcherEventFDs|TestCloseDoesNotLeakEventFDs' $([ "${{ matrix.repo }}" = tun2socks ] && echo "./core/device/fdbased ./core/device/tun" || echo .)
+      - name: The new test fails on the code before
+        if: always()
+        run: |
+          cp "${{ matrix.tests }}" /tmp/late_test.go
+          git checkout -q "${{ matrix.before }}"
+          cp /tmp/late_test.go "${{ matrix.tests }}"
+          if go test -tags "${{ matrix.tags }}" -run '${{ matrix.red }}' -v "${{ matrix.package }}" > /tmp/red.log 2>&1; then cat /tmp/red.log; echo "passed without the fix"; exit 1; fi
+          tail -25 /tmp/red.log
