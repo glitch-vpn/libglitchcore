@@ -274,9 +274,6 @@ func mihomoTunnelInbound(dns *dnsconfig.Config, ownAdapter bool) mihomoconfig.In
 	if strings.TrimSpace(dns.Mode) == "" {
 		dns.Mode = dnsconfig.ModeFakeIP
 	}
-	if len(dns.NormalizedServers("")) == 0 {
-		dns.Servers = []string{dnsconfig.DefaultResolver}
-	}
 	return mihomoconfig.Inbound{Tun: &mihomoconfig.TunInbound{DNS: *dns, ProcessFirst: ownAdapter}}
 }
 

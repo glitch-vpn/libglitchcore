@@ -2,12 +2,15 @@
 
 package core
 
-import mihomoDNS "github.com/metacubex/mihomo/dns"
+import (
+	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
+	mihomoDNS "github.com/metacubex/mihomo/dns"
+)
 
 // Under cmfa, mihomo's system resolver is empty unless UpdateSystemDNS is fed.
 func seedMihomoSystemDNS(servers []string) {
 	if len(servers) == 0 {
-		servers = []string{"1.1.1.1", "8.8.8.8"}
+		servers = mihomoconfig.DefaultServerResolvers("android")
 	}
 	mihomoDNS.UpdateSystemDNS(servers)
 }

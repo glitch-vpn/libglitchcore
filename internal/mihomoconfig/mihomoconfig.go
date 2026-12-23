@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -673,6 +674,14 @@ func (in Inbound) dns() dnsconfig.Config {
 	return in.DNS
 }
 
+// Mihomo asks every resolver at once. Each learns the server's name.
+func DefaultServerResolvers(goos string) []string {
+	if goos == "android" {
+		return []string{dnsconfig.DefaultResolver, "8.8.8.8"}
+	}
+	return []string{dnsconfig.DefaultResolver}
+}
+
 // routeQueries places the resolvers for the queries that go upstream: every
 // one with fake-ip off, the filter's names and the record types the pool does
 // not answer with it on. A query travels as its flow would: through the
@@ -684,7 +693,12 @@ func (in Inbound) dns() dnsconfig.Config {
 // resolvers named stays on the proxied path in proxy-all. The target's own
 // address resolves plain: that query cannot travel through it.
 func routeQueries(raw *config.RawConfig, dns dnsconfig.Config, prof routing.Profile, target string) {
-	general := dns.NormalizedServers(dnsconfig.DefaultResolver)
+	general := dns.NormalizedServers("")
+	raw.DNS.ProxyServerNameserver = general
+	if len(general) == 0 {
+		raw.DNS.ProxyServerNameserver = DefaultServerResolvers(runtime.GOOS)
+		general = []string{dnsconfig.DefaultResolver}
+	}
 	through := make([]string, len(general))
 	for i, server := range general {
 		// A bare IPv6 address needs its brackets once a fragment follows.
@@ -694,7 +708,6 @@ func routeQueries(raw *config.RawConfig, dns dnsconfig.Config, prof routing.Prof
 		through[i] = server + "#" + target
 	}
 	direct := dns.NormalizedDirectServers()
-	raw.DNS.ProxyServerNameserver = general
 
 	var plain []string
 	if prof.ResolvedMode() == routing.ModeDirectAll {

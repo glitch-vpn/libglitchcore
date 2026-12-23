@@ -26,6 +26,7 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/transport/socks5"
 	tun "github.com/metacubex/sing-tun"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
+	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 )
 
 // The addresses the apps of these tests dial: one a server is asked for, one
@@ -518,6 +520,69 @@ func changeRounds() int {
 		return min(sessionChangeRounds, 10)
 	}
 	return sessionChangeRounds
+}
+
+func TestSessionChange_MihomoServerResolvers(t *testing.T) {
+	r := newChangeRig(t, "mihomo")
+	silent, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	answer := answerDNS(t, map[string]string{"server.test.": "127.0.0.1"})
+	swap := func(servers ...string) *mihomoRun {
+		t.Helper()
+		req := r.request("B")
+		req.DNS = "1.1.1.1"
+		req.DNSConfig.Servers = servers
+		before := r.events.checkpoint()
+		if got := r.x.engineStart("mihomo", req); got != glitchCoreResultSuccess {
+			t.Fatalf("change = %d", got)
+		}
+		r.waitForChange(t, before, "mihomo")
+		return r.x.current.Load().run.(*mihomoRun)
+	}
+	for _, pair := range [][]string{{silent.LocalAddr().String(), answer}, {answer, silent.LocalAddr().String()}} {
+		run := swap(pair...)
+		for i := range 2 {
+			if i == 1 {
+				run.resetConnections()
+			}
+			mihomoConfigMu.RLock()
+			servers, lookup := run.config.DNS.ProxyServerNameserver, resolver.ProxyServerHostResolver
+			mihomoConfigMu.RUnlock()
+			if len(servers) != 2 || servers[0].Addr != pair[0] || servers[1].Addr != pair[1] || lookup == nil {
+				t.Fatalf("server resolvers = %v, want %v", servers, pair)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			ips, err := lookup.LookupIPv4(ctx, "server.test")
+			cancel()
+			if err != nil || len(ips) != 1 || !ips[0].IsLoopback() {
+				t.Fatalf("lookup with %v = %v, %v", pair, ips, err)
+			}
+		}
+	}
+
+	automatic := swap()
+	req := r.request("A")
+	req.Config = "nonsense://x"
+	if got := r.x.engineStart("mihomo", req); got != glitchCoreResultSuccess {
+		t.Fatalf("change = %d", got)
+	}
+	r.events.waitFor(t, "failed mihomo>mihomo start", 1)
+	restored := r.x.current.Load().run.(*mihomoRun)
+	if restored == automatic {
+		t.Fatal("failed change did not rebuild the session")
+	}
+	want := mihomoconfig.DefaultServerResolvers(runtime.GOOS)
+	for _, run := range []*mihomoRun{automatic, restored} {
+		if got := run.session.opts.dns.Servers; len(got) != 0 {
+			t.Errorf("automatic became an explicit choice of %v", got)
+		}
+		if got := run.raw.DNS.ProxyServerNameserver; !slices.Equal(got, want) {
+			t.Errorf("server resolvers = %v, want %v", got, want)
+		}
+	}
 }
 
 func TestSessionChange_LosesNoFlow(t *testing.T) {
