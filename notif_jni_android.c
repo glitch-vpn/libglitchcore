@@ -1,6 +1,7 @@
 // Android-only (compiled solely for GOOS=android via the _android.c filename
 // suffix). JNI wrappers for notification stats, the underlying network, the
-// status port, same-tunnel session changes and the end of a session.
+// status port, the stop of a session, same-tunnel session changes and the end
+// of a session.
 //
 // This lives in a .c file rather than a Go cgo preamble so that <jni.h> never
 // reaches the cgo-generated C header (libglitchcore.h): a //export function's
@@ -18,6 +19,7 @@
 extern char *glitchEngineTraffic(void);
 extern void glitchEngineUnderlyingNetwork(int transport, long long networkID, int notice, int reset);
 extern void RegisterStatusPort(int64_t port);
+extern int EngineStopSession(int64_t platformSession);
 
 // com.glitch_vpn.core.GlitchVpnService.nativeEngineTraffic(): String
 //
@@ -51,6 +53,14 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeSendEventsTo(JNIEnv *env, jclas
     (void)env;
     (void)service;
     RegisterStatusPort((int64_t)port);
+}
+
+// For a session that no isolate is left to stop.
+JNIEXPORT void JNICALL
+Java_com_glitch_1vpn_core_GlitchVpnService_nativeStopSession(JNIEnv *env, jclass service, jlong session) {
+    (void)env;
+    (void)service;
+    EngineStopSession((int64_t)session);
 }
 
 static pthread_mutex_t guardMutex = PTHREAD_MUTEX_INITIALIZER;

@@ -552,7 +552,9 @@ comes, so the service learns what it needs without one.
   stop is under way already, and 1 with nothing touched or said for another name
   or with nothing to stop. The comparison and the acceptance of a start both
   hold `turn`. No Windows start names a session, so the service has no command
-  for it.
+  for it. `GlitchVpnService.nativeStopSession(long)` is the same call for the
+  Android service, whose session may have no isolate left to stop it. It says
+  nothing of the answer and waits for `turn`, so never on the main thread.
 
 ### Controller concurrency
 
