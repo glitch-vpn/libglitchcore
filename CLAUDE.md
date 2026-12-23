@@ -367,7 +367,7 @@ session, and for each session the core's tunnel feeds under a name of its
 own (`easytier://device-3`), which `bindDNS` puts into the parsed config.
 A session's lookup is admitted and ended with its other DNS work, since a
 Hysteria2 dial waiting on it holds a lock that a reset needs. The client
-uses `lookupIPv4`, drops known fake addresses and
+uses `lookupIPv4`, drops known fake addresses, `0.0.0.0` and loopback, and
 gives real answers a 60-second TTL. An empty result must be an error so
 the public clients can still answer. Return on cancellation even if the
 device read is blocked. Mihomo waits for every client to return.
