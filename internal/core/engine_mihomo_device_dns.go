@@ -48,7 +48,9 @@ func (r *mihomoRun) deviceResolverName() string {
 
 func (c deviceDNSClient) ExchangeContext(ctx context.Context, q *D.Msg) (*D.Msg, error) {
 	if len(q.Question) != 1 || q.Question[0].Qtype != D.TypeA {
-		return nil, errors.New("device DNS needs one A question")
+		// Returned at once, this is the one error mihomo logs when every
+		// resolver fails an AAAA or HTTPS lookup.
+		return nil, errors.New("device DNS is not asked for this record type, the lookup failed at the other resolvers")
 	}
 	if c.run != nil {
 		work := c.run.admitDNS(nil)
@@ -91,7 +93,8 @@ func (c deviceDNSClient) ExchangeContext(ctx context.Context, q *D.Msg) (*D.Msg,
 		for _, ip := range answer.ips {
 			ip = ip.To4()
 			addr, ok := netip.AddrFromSlice(ip)
-			if !ok {
+			// Networks that block a name answer with such an address.
+			if !ok || addr.IsUnspecified() || addr.IsLoopback() {
 				continue
 			}
 			if _, fake := fakeAddressName(addr); fake {

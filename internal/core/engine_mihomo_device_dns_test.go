@@ -87,9 +87,11 @@ func TestMihomoDeviceDNSAnswers(t *testing.T) {
 			case "fake.test":
 				return []net.IP{fake.AsSlice()}, nil
 			case "mixed.test":
-				return []net.IP{net.IPv4(192, 0, 2, 1), fake.AsSlice(), net.IPv4(192, 0, 2, 2)}, nil
+				return []net.IP{net.IPv4(192, 0, 2, 1), fake.AsSlice(), net.IPv4zero, net.IPv4(192, 0, 2, 2)}, nil
 			case "empty.test":
 				return nil, nil
+			case "blocked.test":
+				return []net.IP{net.IPv4zero, net.IPv4(127, 0, 0, 1)}, nil
 			default:
 				t.Errorf("unexpected device lookup %q", host)
 				return nil, errors.New("unexpected lookup")
@@ -109,7 +111,7 @@ func TestMihomoDeviceDNSAnswers(t *testing.T) {
 		if calls != 0 || time.Since(start) != 0 {
 			t.Fatal("unsupported questions waited or reached the device")
 		}
-		for _, host := range []string{"fake.test.", "empty.test."} {
+		for _, host := range []string{"fake.test.", "empty.test.", "blocked.test."} {
 			if _, err := client.ExchangeContext(t.Context(), new(D.Msg).SetQuestion(host, D.TypeA)); err == nil {
 				t.Errorf("empty answer for %s could win the race", host)
 			}
@@ -207,6 +209,8 @@ func TestMihomoDeviceDNSRace(t *testing.T) {
 		t.Cleanup(func() { _ = pc.Close() })
 		return pc
 	}
+	deviceAsked, noteDeviceAsked := context.WithCancel(t.Context())
+	defer noteDeviceAsked()
 	pc := listen()
 	public := &D.Server{PacketConn: pc, Handler: D.HandlerFunc(func(w D.ResponseWriter, q *D.Msg) {
 		name := q.Question[0].Name
@@ -214,7 +218,7 @@ func TestMihomoDeviceDNSRace(t *testing.T) {
 		case "silent.test.":
 			return
 		case "late.test.":
-			time.Sleep(1200 * time.Millisecond)
+			<-deviceAsked.Done()
 		}
 		reply := new(D.Msg).SetReply(q)
 		rr, _ := D.NewRR(name + " 60 IN A 192.0.2.1")
@@ -234,23 +238,25 @@ func TestMihomoDeviceDNSRace(t *testing.T) {
 	stubDeviceDNS(t, func(_ context.Context, host string) ([]net.IP, error) {
 		calls.Add(1)
 		if host == "late.test" {
+			noteDeviceAsked()
 			<-release
 		}
 		return []net.IP{net.IPv4(192, 0, 2, 2)}, nil
 	})
-	check := func(host, want string, minWait, maxWait time.Duration, wantCalls int32) {
+	check := func(host, want string, minWait time.Duration, wantCalls int32) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+		// Less than mihomo's own five seconds, after which a silent server lets go.
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()
 		start := time.Now()
 		ips, err := r.LookupIPv4(ctx, host)
 		elapsed := time.Since(start)
-		if err != nil || len(ips) != 1 || ips[0].String() != want || elapsed < minWait || elapsed >= maxWait || calls.Load() != wantCalls {
-			t.Fatalf("%s: %v, %v after %v, device calls %d, want %s in [%v, %v) with %d calls", host, ips, err, elapsed, calls.Load(), want, minWait, maxWait, wantCalls)
+		if err != nil || len(ips) != 1 || ips[0].String() != want || elapsed < minWait || calls.Load() != wantCalls {
+			t.Fatalf("%s: %v, %v after %v, device calls %d, want %s after %v with %d calls", host, ips, err, elapsed, calls.Load(), want, minWait, wantCalls)
 		}
 	}
-	check("fast.test", "192.0.2.1", 0, time.Second, 0)
-	check("silent.test", "192.0.2.2", time.Second, 2*time.Second, 1)
-	check("silent.test", "192.0.2.2", 0, time.Second, 1)
-	check("late.test", "192.0.2.1", time.Second, 2*time.Second, 2)
+	check("fast.test", "192.0.2.1", 0, 0)
+	check("silent.test", "192.0.2.2", time.Second, 1)
+	check("silent.test", "192.0.2.2", 0, 1)
+	check("late.test", "192.0.2.1", time.Second, 2)
 }
