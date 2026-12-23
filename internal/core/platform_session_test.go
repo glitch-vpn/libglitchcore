@@ -461,6 +461,9 @@ func TestPlatformSession_AStartThatNamesNoneTakesNoName(t *testing.T) {
 	r.requireOver(t, 9)
 	r.mustStart(t, 0, nil)
 	r.life.waitFor(t, EngineConnected, 1)
+	if got := EngineStopSession(9); got != ResultError {
+		t.Fatalf("stop of the session before it = %d, want it refused", got)
+	}
 	r.mustStop(t)
 	r.settled(t)
 	r.requireOver(t, 9)
@@ -471,4 +474,124 @@ func TestPlatformSession_NothingIsSaidOfAStartThatNamesNone(t *testing.T) {
 	r.mustStart(t, 0, errTestStart)
 	r.settled(t)
 	r.requireOver(t)
+}
+
+func TestEngineStopSession_StopsTheSessionItNames(t *testing.T) {
+	r := newPlatformRig(t)
+	r.mustStart(t, 1, nil)
+	r.life.waitFor(t, EngineConnected, 1)
+	if got := EngineStopSession(1); got != ResultSuccess {
+		t.Fatalf("stop of the running session = %d", got)
+	}
+	r.life.waitFor(t, EngineDisconnected, 1)
+	r.settled(t)
+	r.requireOver(t, 1)
+}
+
+func TestEngineStopSession_StopsAClosingSessionOnce(t *testing.T) {
+	r := newPlatformRig(t)
+	r.mustStart(t, 1, nil)
+	r.life.waitFor(t, EngineConnected, 1)
+	r.x.coreMutex.Lock()
+	for _, call := range []string{"first", "second"} {
+		if got := EngineStopSession(1); got != ResultSuccess {
+			t.Errorf("the %s stop = %d", call, got)
+		}
+	}
+	r.x.coreMutex.Unlock()
+	r.life.waitFor(t, EngineDisconnected, 1)
+	r.settled(t)
+	r.requireLifecycle(t, EngineConnecting, ServerEvent, EngineConnected, EngineDisconnecting, EngineDisconnected)
+	r.requireOver(t, 1)
+}
+
+func TestEngineStopSession_LeavesALaterSession(t *testing.T) {
+	r := newPlatformRig(t)
+	release := holdStarts(t, "xray")
+	r.mustStart(t, 1, nil)
+	release(0)
+	r.life.waitFor(t, EngineConnected, 1)
+	r.mustStop(t)
+	r.mustStart(t, 2, nil)
+	r.stopsSettled(t)
+
+	refuse := func(when string) {
+		t.Helper()
+		before := r.life.snapshot()
+		if got := EngineStopSession(1); got != ResultError {
+			t.Fatalf("stop of an earlier session %s = %d, want it refused", when, got)
+		}
+		if after := r.life.snapshot(); !slices.Equal(after, before) {
+			t.Fatalf("the refused stop %s was heard: %v after %v", when, after, before)
+		}
+	}
+	refuse("during the start of the next")
+	release(1)
+	r.life.waitFor(t, EngineConnected, 2)
+	refuse("while the next runs")
+	if !r.x.runsUnder("xray", 1) {
+		t.Fatal("the later session was stopped")
+	}
+}
+
+// The engine that was starting first closes, and leaves the newer start alone in
+// flight.
+func TestEngineStopSession_AsksForNoEngine(t *testing.T) {
+	r := newPlatformRig(t)
+	releaseMihomo := make(chan struct{})
+	startGates.set(func(engine string, _ int64) {
+		if engine == "mihomo" {
+			<-releaseMihomo
+		}
+	})
+	t.Cleanup(func() { startGates.set(nil) })
+	finish := r.holdLaunch(t, 9, false)
+	r.mustStartMihomo(t, 10, comesUp)
+	finish(nil)
+	waitStartsInFlight(t, r.x, "xray", 0)
+	if left := r.open.Load(); left != 0 {
+		t.Fatalf("%d engines were left open by the older start", left)
+	}
+	if got := EngineStopSession(10); got != ResultSuccess {
+		t.Fatalf("stop of the start in flight = %d", got)
+	}
+	if got := EngineStopSession(10); got != ResultSuccess {
+		t.Fatalf("a second stop while the first is under way = %d", got)
+	}
+	close(releaseMihomo)
+	r.life.waitFor(t, EngineDisconnected, 1)
+	r.settled(t)
+	r.requireLifecycle(t, EngineConnecting, EngineConnecting, EngineDisconnecting, EngineDisconnected)
+	r.requireOver(t, 10)
+	if got := EngineStopSession(10); got != ResultError {
+		t.Fatalf("stop with nothing left to stop = %d", got)
+	}
+}
+
+// Neither start has the core yet, so either could be the one to come up.
+func TestEngineStopSession_EndsEveryStartInFlight(t *testing.T) {
+	r := newPlatformRig(t)
+	release := holdAllStarts(t)
+	r.mustStart(t, 9, nil)
+	r.mustStartMihomo(t, 10, comesUp)
+	if got := EngineStopSession(9); got != ResultError {
+		t.Fatalf("stop of the older session = %d, want it refused", got)
+	}
+	if got := EngineStopSession(10); got != ResultSuccess {
+		t.Fatalf("stop of the newer session = %d", got)
+	}
+	release()
+	r.life.waitFor(t, EngineDisconnected, 1)
+	r.settled(t)
+	r.requireLifecycle(t, EngineConnecting, EngineConnecting, EngineDisconnecting, EngineDisconnected)
+	r.requireOver(t, 10)
+}
+
+func TestEngineStopSession_NamesNoSessionThatHasNoName(t *testing.T) {
+	r := newPlatformRig(t)
+	r.mustStart(t, 0, nil)
+	r.life.waitFor(t, EngineConnected, 1)
+	if got := EngineStopSession(0); got != ResultError || !r.x.runs("xray") {
+		t.Fatalf("stop of session 0 = %d, engine runs: %v", got, r.x.runs("xray"))
+	}
 }

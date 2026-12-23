@@ -188,6 +188,18 @@ func EngineStop(engineID string) int32 {
 	})
 }
 
+// EngineStopSession stops whatever starts or runs while platformSession is the
+// name of the start accepted last. Refused, it touches and says nothing.
+func EngineStopSession(platformSession int64) int32 {
+	x := globalController.Load()
+	if x == nil {
+		return ResultError
+	}
+	return runFFICall(func() int32 {
+		return x.stopPlatformSession(platformSession)
+	})
+}
+
 func EngineIsRunning(engineID string) int32 {
 	x := globalController.Load()
 	if x == nil {

@@ -167,6 +167,15 @@ func EngineStop(cEngineID *C.char) C.int {
 	return C.int(core.EngineStop(C.GoString(cEngineID)))
 }
 
+// EngineStopSession stops whatever starts or runs while platformSession is what
+// the start accepted last gave as the opt of that name. It answers 1 and does
+// nothing for another name, or with nothing to stop.
+//
+//export EngineStopSession
+func EngineStopSession(platformSession C.int64_t) C.int {
+	return C.int(core.EngineStopSession(int64(platformSession)))
+}
+
 //export EngineIsRunning
 func EngineIsRunning(cEngineID *C.char) C.int {
 	return C.int(core.EngineIsRunning(C.GoString(cEngineID)))
