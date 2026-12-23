@@ -48,6 +48,8 @@ type tunnel struct {
 	flows          flowSwitch
 	device         tun.Tun
 	stack          tun.Stack
+	lost           func() // called when the tunnel's routes are gone
+	stopWatch      func() // nil while the routes are not watched
 }
 
 // tunnelState is what the controller holds of the tunnel, guarded by coreMutex.
@@ -66,6 +68,7 @@ var (
 // keeper's create, and fails when another process holds the name.
 func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 	t := &tunnel{spec: spec, platform: platform, releaseAdapter: func() {}}
+	t.lost = func() { x.endLostTunnel(t) }
 	if platform.fd < 0 {
 		started := time.Now()
 		release, err := claimDesktopAdapter()
@@ -133,7 +136,11 @@ func (t *tunnel) open(session sessionFlows) error {
 	t.device = device
 	logTunStep("adapter opened and configured", started)
 	t.flows.use(session)
-	return t.startStack(options)
+	if err := t.startStack(options); err != nil {
+		return err
+	}
+	t.startWatch(options)
+	return nil
 }
 
 // startStack runs the gVisor stack of sing-tun over the device.
@@ -157,6 +164,9 @@ func (t *tunnel) startStack(options tun.Options) error {
 }
 
 func (t *tunnel) close() {
+	if t.stopWatch != nil {
+		t.stopWatch()
+	}
 	t.flows.close()
 	if t.stack != nil {
 		started := time.Now()

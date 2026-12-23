@@ -84,6 +84,11 @@ used. Whoever stops it second waits on `stopped` instead of returning early, so
 a stop always returns with the link released. An accept error that is not a stop
 ends the relay through the same path.
 
+The fourth is a tunnel's watch of its routes (`tunnel_watch.go`). The tunnel's
+close ends it with `quit` and does not wait: the watch may be what closes the
+tunnel, and a loss it still reports ends nothing, since `endLostTunnel` acts only
+on the tunnel that stands.
+
 A start that races a stop is caught by `sessionGen`: the start captures the
 generation, the stop bumps it in `endCurrentSession`, and the start's tail
 (`finishStart`) ends the loops its session armed after that. Without it a stop

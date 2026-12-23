@@ -174,6 +174,12 @@ answer, and dials only the addresses it checked.
 * TUN needs elevation. Without the shipped system service the caller must run
   elevated; with it, engine commands cross a named pipe and the user sees no
   prompt. Proxy mode needs neither.
+* In the main variant a session whose TUN no longer has its routes ends within
+  a few seconds, with event 502 `[<engine>] Tunnel lost: …`; it does not
+  connect again by itself. A TUN whose routes the core cannot read is not
+  watched, and the log says so when that is so from the start. Another
+  adapter's route that wins over the TUN's does not count as a loss. The
+  tun2socks variant does not watch its TUN's routes.
 * In the main variant sing-tun creates the adapter, its routes and its DNS for
   both engines, and its strict route (Windows filtering rules) keeps DNS and
   IPv6 from leaving by another interface than the TUN; only the engine's own

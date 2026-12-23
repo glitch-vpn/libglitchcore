@@ -134,6 +134,9 @@ type CoreController struct {
 	// stoppingLabel names the engine of the last.
 	stopping      int
 	stoppingLabel string
+	// losingTunnel: a session is being ended by the loss of its tunnel, and
+	// its error is still to come. Guarded by turn.
+	losingTunnel bool
 
 	statsMu     sync.Mutex
 	statsTicker *time.Ticker

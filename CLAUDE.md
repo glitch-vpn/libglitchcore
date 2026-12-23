@@ -232,6 +232,19 @@ the tunnel last, so the first flow meets a running engine; a stop closes the
 tunnel first. `outsideNetwork` exists only where the core routes the tunnel
 itself: netlink, which its monitor needs, is closed to apps on Android.
 
+On Windows each tunnel watches its own routes from its opening to its close
+(`tunnel_watch.go`): every 2 s it reads the route table for the prefixes the
+session's options put on the adapter, and nothing else of the route or the
+adapter. Two reads in a row that miss one end the session (`endLostTunnel`); a
+read that fails counts as neither, and one read alone can fall in the moment
+Windows sets the routes anew. The client hears 502 with
+`[<engine>] Tunnel lost: <reason>`, without 503 or 504, and then the 511 a
+replay is owed: one asked for while the tunnel closes sends nothing at once. A stop or a start asked for while the tunnel closes reports in its place.
+The core does not connect again, and the traffic block stays as it was. The
+tun2socks variant's tunnel is not watched, and neither is one the platform
+routes or one whose adapter could not be found at its opening, which the log
+says. A route of another adapter that wins over the tunnel's is no loss.
+
 ### Changing the session
 
 `EngineStart` with `"swap":"1"` and a unique `swapId` in the options requests
@@ -281,7 +294,7 @@ underscores or hyphens. The library and the Windows service both advertise
   the core restarts the old configuration before sending `failed` with reason
   `start`. Its counters, duration and last exit address carry on. A superseded
   change ends with `failed` and reason `superseded`. After a stop's 503 no 510
-  comes.
+  comes, and none after the 502 of a lost tunnel (*The tunnel*).
 - Under `coreMutex`, the flow switch holds new TCP connections and queues
   datagrams while the old engine closes and the new one starts. The tunnel and
   its routes stand throughout. All old connections close, including direct

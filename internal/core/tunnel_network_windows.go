@@ -39,3 +39,26 @@ func adapterHasIPv6(adapter winipcfg.LUID) bool {
 	_, err := adapter.IPInterface(windows.AF_INET6)
 	return err == nil
 }
+
+// tunnelRouteReader reads the routes of the adapter the tunnel has just opened.
+func tunnelRouteReader() (routeReader, error) {
+	adapter, err := winipcfg.LUIDFromGUID(adapterGUID(desktopAdapterName))
+	if err != nil {
+		return nil, err
+	}
+	return func() (map[netip.Prefix]bool, error) { return routesOn(adapter) }, nil
+}
+
+func routesOn(adapter winipcfg.LUID) (map[netip.Prefix]bool, error) {
+	rows, err := winipcfg.GetIPForwardTable2(windows.AF_UNSPEC)
+	if err != nil {
+		return nil, err
+	}
+	routes := map[netip.Prefix]bool{}
+	for i := range rows {
+		if rows[i].InterfaceLUID == adapter {
+			routes[rows[i].DestinationPrefix.Prefix()] = true
+		}
+	}
+	return routes, nil
+}

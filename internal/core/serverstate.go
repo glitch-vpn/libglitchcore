@@ -63,7 +63,8 @@ func (x *CoreController) replaySession() bool {
 
 // replayUnconnected replays a start as Connecting and a stop as
 // Disconnecting. The event that ends either goes to whoever is attached by
-// then, with the snapshot owed here. Caller holds turn.
+// then, with the snapshot owed here. A tunnel being lost is replayed as nothing
+// until its error. Caller holds turn.
 func (x *CoreController) replayUnconnected(s *engineSession) bool {
 	// A start whose stop or failure was reported has left its generation,
 	// though it is in flight until it returns.
@@ -71,7 +72,7 @@ func (x *CoreController) replayUnconnected(s *engineSession) bool {
 		x.emitStatus(EngineConnecting, fmt.Sprintf("[%s] Connecting", engineDisplayName(engine)))
 	} else if x.stopping > 0 {
 		x.emitStatus(EngineDisconnecting, fmt.Sprintf("[%s] Disconnecting", x.stoppingLabel))
-	} else if s == nil {
+	} else if s == nil && !x.losingTunnel {
 		// A Windows client replays the service after checking for a local proxy.
 		if !useServiceIPC {
 			x.emitSessionSnapshot("")
