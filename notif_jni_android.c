@@ -1,6 +1,6 @@
 // Android-only (compiled solely for GOOS=android via the _android.c filename
-// suffix). JNI wrappers for notification stats, the underlying network and
-// same-tunnel session changes.
+// suffix). JNI wrappers for notification stats, the underlying network, the
+// status port, same-tunnel session changes and the end of a session.
 //
 // This lives in a .c file rather than a Go cgo preamble so that <jni.h> never
 // reaches the cgo-generated C header (libglitchcore.h): a //export function's
@@ -10,12 +10,14 @@
 
 #include <jni.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 // Defined in Go via //export glitchEngineTraffic. Returns a malloc'd "rx,tx,link",
 // "starting" or "", which we must free().
 extern char *glitchEngineTraffic(void);
 extern void glitchEngineUnderlyingNetwork(int transport, long long networkID, int notice, int reset);
+extern void RegisterStatusPort(int64_t port);
 
 // com.glitch_vpn.core.GlitchVpnService.nativeEngineTraffic(): String
 //
@@ -42,11 +44,21 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeEngineUnderlyingNetwork(
     glitchEngineUnderlyingNetwork((int)transport, (long long)networkId, (int)notice, (int)reset);
 }
 
+// The service picks the isolate that hears the core. port is 0 for none, or of
+// an isolate that has called InitDartApiDL.
+JNIEXPORT void JNICALL
+Java_com_glitch_1vpn_core_GlitchVpnService_nativeSendEventsTo(JNIEnv *env, jclass service, jlong port) {
+    (void)env;
+    (void)service;
+    RegisterStatusPort((int64_t)port);
+}
+
 static pthread_mutex_t guardMutex = PTHREAD_MUTEX_INITIALIZER;
 static JavaVM *guardVM;
 static jclass guardClass;
 static jmethodID guardMethod;
 static jmethodID finishGuardMethod;
+static jmethodID sessionOverMethod;
 
 static int clearException(JNIEnv *env) {
     if (!(*env)->ExceptionCheck(env)) {
@@ -76,6 +88,11 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeBindSessionGuard(JNIEnv *env, j
     if (clearException(env) || !finish) {
         return JNI_FALSE;
     }
+    // A service that names no session in its starts has no such method.
+    jmethodID over = (*env)->GetStaticMethodID(env, local, "sessionOver", "(J)V");
+    if (clearException(env)) {
+        over = NULL;
+    }
     jclass global = (*env)->NewGlobalRef(env, local);
     if (clearException(env) || !global) {
         return JNI_FALSE;
@@ -86,6 +103,7 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeBindSessionGuard(JNIEnv *env, j
         guardClass = global;
         guardMethod = method;
         finishGuardMethod = finish;
+        sessionOverMethod = over;
         global = NULL;
     }
     pthread_mutex_unlock(&guardMutex);
@@ -93,6 +111,18 @@ Java_com_glitch_1vpn_core_GlitchVpnService_nativeBindSessionGuard(JNIEnv *env, j
         (*env)->DeleteGlobalRef(env, global);
     }
     return JNI_TRUE;
+}
+
+// The JNIEnv of this thread, NULL when the VM gives none. A thread attached
+// here is the caller's to detach.
+static JNIEnv *threadEnv(JavaVM *vm, int *attached) {
+    JNIEnv *env = NULL;
+    jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    *attached = status == JNI_EDETACHED;
+    if (*attached) {
+        status = (*vm)->AttachCurrentThread(vm, &env, NULL);
+    }
+    return status == JNI_OK ? env : NULL;
 }
 
 static int callSessionGuard(const char *swapId, int terminal) {
@@ -104,13 +134,9 @@ static int callSessionGuard(const char *swapId, int terminal) {
     if (!klass) {
         return 0;
     }
-    JNIEnv *env = NULL;
-    jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
-    int attached = status == JNI_EDETACHED;
-    if (attached) {
-        status = (*vm)->AttachCurrentThread(vm, &env, NULL);
-    }
-    if (status != JNI_OK) {
+    int attached;
+    JNIEnv *env = threadEnv(vm, &attached);
+    if (!env) {
         return 0;
     }
     jboolean allowed = JNI_FALSE;
@@ -138,4 +164,25 @@ int confirmAndroidSessionGuard(const char *swapId) {
 
 void finishAndroidSessionGuard(const char *swapId) {
     callSessionGuard(swapId, 1);
+}
+
+void tellAndroidSessionOver(long long session) {
+    pthread_mutex_lock(&guardMutex);
+    JavaVM *vm = guardVM;
+    jclass klass = guardClass;
+    jmethodID method = sessionOverMethod;
+    pthread_mutex_unlock(&guardMutex);
+    if (!method) {
+        return;
+    }
+    int attached;
+    JNIEnv *env = threadEnv(vm, &attached);
+    if (!env) {
+        return;
+    }
+    (*env)->CallStaticVoidMethod(env, klass, method, (jlong)session);
+    clearException(env);
+    if (attached) {
+        (*vm)->DetachCurrentThread(vm);
+    }
 }

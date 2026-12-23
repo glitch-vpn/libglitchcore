@@ -30,7 +30,8 @@ func platformInit(_ string) {
 	C.relax_fdsan()
 }
 
-func SetAndroidSessionGuard(confirm func(string) bool, finish func(string)) {
+func SetAndroidSessionGuard(confirm func(string) bool, finish func(string), over func(int64)) {
 	confirmSessionGuard = confirm
 	finishSessionGuard = finish
+	platformSessionOver = over
 }

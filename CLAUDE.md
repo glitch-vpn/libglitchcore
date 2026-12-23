@@ -80,7 +80,8 @@ can take the place of while the tunnel stands (*Changing the session*).
 ```
 main.go                    # the entire cgo/FFI shell (//export functions)
 notif_stats_android.go     # Go exports for Android notification and reset JNI
-notif_jni_android.c        # Android GlitchVpnService JNI methods
+notif_jni_android.c        # Android GlitchVpnService JNI methods, and the calls into it
+session_guard_android.go   # binds those calls: the session guard and the session's end
 internal/
   core/                    # controller, engines, stats, liveness, ipresolve,
                            # session state, Windows service + IPC, platform TUN
@@ -500,6 +501,38 @@ the session's tracked TCP and UDP sockets. Mihomo parses its session config
 again, closes the old outbounds and the tracked flows that end at a server
 outbound, and applies the new outbounds with `force=false`. The tunnel stands
 through it.
+
+### The Android service
+
+Several isolates share the process, and any of them can be gone when an event
+comes, so the service learns what it needs without one.
+
+- `GlitchVpnService.nativeSendEventsTo(port)` is `RegisterStatusPort` for the
+  service, which picks the isolate that hears the core. The port's isolate has
+  called `InitDartApiDL` first; one handed over earlier is dropped at the first
+  event. `InitDartApiDL` leaves the status port alone.
+- A start's opt `platformSession` names the session the service holds for it:
+  a positive decimal in a string, and anything else counts as none. The names
+  only grow. The controller keeps the name of the start accepted last, a start
+  of the session already running included; one without a name clears it. A
+  change of session does not read the opt.
+- A start for a newer session ends an older one's start still in flight, of
+  either engine, as a stop does, and takes its place. A start for an older
+  session answers 0 and is not run. Nothing is said of either, a refusal
+  included (`refuseStart`, `engineSession.emit`), since a client could not tell
+  whose event it is, and an engine that comes up late never becomes the current
+  one (`watch`). A session already up is not replaced: a newer start gets 505 or
+  506, as one without a name does.
+- Once nothing starts, stops or runs, which is when `glitchEngineTraffic`
+  answers an empty string, the core calls the static
+  `GlitchVpnService.sessionOver(long)` with the name it keeps (`settle`). It is
+  called under `turn`, on a thread of the core, and can come twice: it posts
+  and returns. A start refused before it was accepted and a change that failed
+  for good (`finishSessionGuard`) are not told this way.
+- The call and the status port have no order between them: a queued 502 or 504
+  can be posted after it. The service's end must not wait for either event.
+- `nativeBindSessionGuard` binds `sessionOver` with the guard's two methods. A
+  service without it is told nothing, and so is one whose start names none.
 
 ### Controller concurrency
 

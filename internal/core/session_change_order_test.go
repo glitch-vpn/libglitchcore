@@ -742,7 +742,7 @@ func TestSessionChange_RequiresConnected(t *testing.T) {
 		t.Fatalf("change before Connected returned %d", got)
 	}
 	x.replaySession()
-	x.replyAlreadyRunning(s)
+	x.replyAlreadyRunning(s, 0)
 	s.connectedAtUnixMs.Store(1)
 	for _, id := range []string{"", "two words", strings.Repeat("a", 65)} {
 		if got := x.refuseChange("xray", id, "invalid"); got != glitchCoreResultReplace {
@@ -752,7 +752,7 @@ func TestSessionChange_RequiresConnected(t *testing.T) {
 	x.coreMutex.Lock()
 	x.stopSession("xray")
 	x.replaySession()
-	x.replyAlreadyRunning(s)
+	x.replyAlreadyRunning(s, 0)
 	x.coreMutex.Unlock()
 	life.waitFor(t, EngineDisconnected, 1)
 	if got := life.snapshot(); !slices.Equal(got, []int32{EngineDisconnecting, EngineDisconnecting, EngineDisconnected}) {

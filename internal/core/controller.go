@@ -121,6 +121,9 @@ type CoreController struct {
 	// that calls back into the core for one of these would wait for itself. Taken
 	// after coreMutex and before statsMu and mihomoConfigMu.
 	turn sync.Mutex
+	// platformSession is the platform's own name for the session of the start
+	// accepted last, 0 when it gave none. The names only grow. Guarded by turn.
+	platformSession int64
 	// change is the change of session under way; guarded by turn.
 	change          *sessionChange
 	swapInstance    string

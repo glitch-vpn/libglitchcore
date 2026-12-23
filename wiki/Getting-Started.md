@@ -23,8 +23,8 @@ How you load the library is up to you:
 
 * **Android** — put the `.so` files under `src/main/jniLibs/<abi>/` (or wrap
   them in an AAR) and call them through JNI, JNA or your framework's FFI.
-  The core supplies private JNI entries for notification traffic and server
-  connection reset in `GlitchVpnService`.
+  The core supplies private JNI entries for notification traffic, server
+  connection reset and the choice of the status port in `GlitchVpnService`.
 * **Desktop** — load the `.dll`/`.so` with your language's FFI.
 * **Flutter** — use the [plugin](https://github.com/glitch-vpn/glitch_vpn_core_plugin),
   which already carries the platform glue (TUN, Windows service, foreground
@@ -50,6 +50,19 @@ question the service did not answer.
 
 `CoreCapabilities()` returns the engines this particular binary contains, so a
 UI can hide what is not there.
+
+On Android, a start can name the session your `VpnService` opened for it:
+`"opts": {"platformSession": "7"}`, a positive number written as a string, like
+every value in `opts`. Give each session a greater number than the one before:
+a start for a newer session takes the place of an older one's that is still
+starting, and a start for an older session returns 0 and does nothing. Once the
+engine of the newest session is gone,
+whether it failed or was stopped, the core calls the static method
+`GlitchVpnService.sessionOver(long)` with that number, so the service can close
+the TUN when no status port is listening. The call comes on a thread of the
+core, before or after the event that says the same, and may repeat or name an
+earlier session; compare the number, post the work and return. Call
+`nativeBindSessionGuard()` first.
 
 ## Recovering a stalled link
 

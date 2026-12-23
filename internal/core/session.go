@@ -94,9 +94,15 @@ type engineRun interface {
 // emit is emitStatus for the session the client is told about; another one is
 // silent.
 func (s *engineSession) emit(code int32, message string) {
-	if s.x.current.Load() == s {
+	if s.x.current.Load() == s && !s.overtaken() {
 		s.x.emitStatus(code, message)
 	}
+}
+
+// overtaken: a stop or a newer session ended this one, which the platform
+// named. Its engine can still be on its way up or down.
+func (s *engineSession) overtaken() bool {
+	return s.opts.platformSession != 0 && s.mark != s.x.sessionGen.Load()
 }
 
 // end is the first half of a session's end: no dial of its own and no loop
