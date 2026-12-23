@@ -347,6 +347,19 @@ the one caller of mihomo's `ApplyConfig` besides the teardown), and mihomo's
 host mapper is wrapped to look in xray's pools too. The four pools share no
 address (`xrayconfig/dns.go`, `mihomoconfig.go`).
 
+### Mihomo server names
+
+Keep an empty general DNS list empty in session options so a change or
+rollback can distinguish it from an explicit choice of Cloudflare.
+`routeQueries` sends a server's own name to the general resolvers outside
+the tunnel in all three modes. When the list is empty, even if the caller
+set `directServers`, `DefaultServerResolvers` supplies the list. On Android
+mihomo asks Cloudflare and Google in parallel. Both can see the server's
+name. Windows and Linux ask Cloudflare alone. The Android CMFA system
+resolver uses the same pair when there are no plain servers to seed it
+with. Keep the pair out of the defaults for app queries, direct dials and
+resolver hostnames.
+
 ### Server sockets (Windows)
 
 The tunnel's routes name no server, so a server's socket left unbound enters
@@ -365,11 +378,11 @@ too leave by the interface that is the default as they open. A server-connection
 reset leaves direct sockets open. Ending the session closes them. A direct name is dialed at its IPv4 address where it has one
 (`DirectIPv4First`).
 
-While a tunnel stands, as with the switch on or a hold, a server's name is asked
-of the physical interface's resolvers, at the start and at a dial by name
-(Shadowsocks, SOCKS5, HTTP and an XHTTP download server keep their names): the
-system's lookup would be answered through the tunnel, with a fake address under
-fake-ip.
+Xray uses the physical interface's resolvers for server names while a
+tunnel stands, the switch is on or a hold applies. It asks at start and
+at each dial by name (Shadowsocks, SOCKS5, HTTP and an XHTTP download
+server keep their names). The system lookup would go through the tunnel
+and return a fake address under fake-ip.
 
 ### Traffic block (Windows)
 
@@ -424,9 +437,8 @@ nothing is held, the old session runs on untouched, and the caller goes on.
   included, are held as at boot.
 - While the switch is on the hold lays nothing. A turn-off during a hold lays
   its filters before the switch's go, and a turn-on lifts them after.
-- Names of the new session's servers are asked of the physical interface's
-  resolvers, as with the switch on, and one that does not resolve is kept for
-  the dial, as with it off.
+- Xray uses the physical interface's resolvers for the new session's servers,
+  as with the switch on. It keeps unresolved names for the dial, as with it off.
 - The client refuses it (4) without the service and over a proxy session of its
   own process, and ends the service's when a proxy session takes over.
 

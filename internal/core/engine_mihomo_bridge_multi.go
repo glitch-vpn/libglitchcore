@@ -52,9 +52,6 @@ func mihomoBridgeInbound(dns *dnsconfig.Config, prof routing.Profile) (mihomocon
 	if strings.TrimSpace(dns.Mode) == "" {
 		dns.Mode = dnsconfig.ModeFakeIP
 	}
-	if len(dns.NormalizedServers("")) == 0 {
-		dns.Servers = []string{dnsconfig.DefaultResolver}
-	}
 	b := &bridgeSetup{
 		forceProxy:  routingHasForceProxy(prof),
 		forceDirect: routingHasForceDirect(prof),

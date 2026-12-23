@@ -3,6 +3,8 @@ package mihomoconfig
 import (
 	"encoding/base64"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +23,62 @@ func wantDials(t *testing.T, what string, servers []mihomoDNS.NameServer, addrs 
 	for i, ns := range servers {
 		if ns.Addr != addrs[i] || ns.ProxyName != through {
 			t.Fatalf("%s[%d] = %s through %q, want %s through %q", what, i, ns.Addr, ns.ProxyName, addrs[i], through)
+		}
+	}
+}
+
+func TestDefaultServerResolvers(t *testing.T) {
+	for platform, want := range map[string][]string{
+		"android": {"1.1.1.1", "8.8.8.8"},
+		"windows": {"1.1.1.1"},
+		"linux":   {"1.1.1.1"},
+	} {
+		if got := DefaultServerResolvers(platform); !slices.Equal(got, want) {
+			t.Errorf("%s server resolvers = %v, want %v", platform, got, want)
+		}
+	}
+}
+
+func TestBuildConfig_ServerResolvers(t *testing.T) {
+	automatic := DefaultServerResolvers(runtime.GOOS)
+	for _, tc := range []struct {
+		name string
+		dns  dnsconfig.Config
+		want []string
+	}{
+		{"automatic", dnsconfig.Config{}, automatic},
+		{"direct only", dnsconfig.Config{Servers: []string{" "}, DirectServers: []string{"127.0.0.1:5353"}}, automatic},
+		{"explicit Cloudflare", dnsconfig.Config{Servers: []string{" 1.1.1.1 "}}, []string{"1.1.1.1"}},
+		{"encrypted", dnsconfig.Config{Servers: []string{"tls://dns.example:8853", "https://dns.example/query#h3=true"}}, []string{"tls://dns.example:8853", "https://dns.example/query#h3=true"}},
+	} {
+		for mode, in := range map[string]Inbound{
+			"tun":    {Tun: &TunInbound{DNS: tc.dns}},
+			"bridge": {Bridge: true, DNS: tc.dns},
+			"proxy":  {MixedPort: 1080, DNS: tc.dns},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				raw, _, err := buildRaw([]string{namedLinkThr}, in, Options{}, routing.Profile{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := raw.DNS.ProxyServerNameserver; !slices.Equal(got, tc.want) {
+					t.Errorf("server resolvers = %v, want %v", got, tc.want)
+				}
+				if len(tc.dns.NormalizedServers("")) != 0 {
+					return
+				}
+				if got := raw.DNS.NameServer; !slices.Equal(got, []string{"1.1.1.1#three"}) {
+					t.Errorf("app resolvers = %v", got)
+				}
+				direct, bootstrap := []string{"1.1.1.1"}, []string{"1.1.1.1"}
+				if len(tc.dns.DirectServers) != 0 {
+					direct = tc.dns.DirectServers
+					bootstrap = append(bootstrap, direct...)
+				}
+				if !slices.Equal(raw.DNS.DirectNameServer, direct) || !slices.Equal(raw.DNS.DefaultNameserver, bootstrap) {
+					t.Errorf("direct = %v, bootstrap = %v", raw.DNS.DirectNameServer, raw.DNS.DefaultNameserver)
+				}
+			})
 		}
 	}
 }
@@ -220,7 +278,11 @@ func TestBuildConfig_FakeIPUpstreamQueriesTravelWithTheirFlows(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		wantDials(t, name+" nameserver", cfg.DNS.NameServer, []string{"1.1.1.1:53"}, "three")
-		wantDials(t, name+" proxy-server-nameserver", cfg.DNS.ProxyServerNameserver, []string{"1.1.1.1:53"}, "")
+		servers := DefaultServerResolvers(runtime.GOOS)
+		for i := range servers {
+			servers[i] += ":53"
+		}
+		wantDials(t, name+" proxy-server-nameserver", cfg.DNS.ProxyServerNameserver, servers, "")
 	}
 }
 

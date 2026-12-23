@@ -122,6 +122,14 @@ func socksRelay(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+func TestMihomoBridgeKeepsAutomaticDNS(t *testing.T) {
+	var dns dnsconfig.Config
+	in, _ := mihomoBridgeInbound(&dns, routing.Profile{})
+	if len(in.DNS.Servers) != 0 || len(dns.Servers) != 0 {
+		t.Fatalf("automatic DNS became %v", in.DNS.Servers)
+	}
+}
+
 func TestMihomoBridge_CarriesTCPAndUDP(t *testing.T) {
 	skipWhereMihomoRaces(t)
 	app, _ := startMihomoBridge(t, &engineSession{})
