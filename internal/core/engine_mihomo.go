@@ -170,6 +170,10 @@ type mihomoRun struct {
 
 	ipv6Answers directIPv6Answers
 
+	// deviceResolver names the run's own client of the device's DNS, empty until
+	// a config asks for one; guarded by mihomoParseMu.
+	deviceResolver string
+
 	// home is the geo folder the session's configs are read with, and parsed how
 	// many were; guarded by mihomoParseMu.
 	home   string

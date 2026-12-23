@@ -362,11 +362,15 @@ server defaults separate from app, direct and bootstrap DNS.
 
 `easytier://device` in a debug log means the device resolver. Mihomo logs
 the client when the race starts, before the delay. The core registers it
-once through `dns.RegisterEasyTierDnsClient`. It uses `lookupIPv4`, drops
-known fake addresses and gives real answers a 60-second TTL. An empty
-result must be an error so the public clients can still answer. Return
-on cancellation even if the device read is blocked. Mihomo waits for
-every client to return.
+through `dns.RegisterEasyTierDnsClient`: once for lookups outside a
+session, and for each session the core's tunnel feeds under a name of its
+own (`easytier://device-3`), which `bindDNS` puts into the parsed config.
+A session's lookup is admitted and ended with its other DNS work, since a
+Hysteria2 dial waiting on it holds a lock that a reset needs. The client
+uses `lookupIPv4`, drops known fake addresses and
+gives real answers a 60-second TTL. An empty result must be an error so
+the public clients can still answer. Return on cancellation even if the
+device read is blocked. Mihomo waits for every client to return.
 
 `MeasurePings` and `OpenLinkRelay` carry no DNS selection. A mihomo dial
 uses the running config's server resolver in the same process. Before a

@@ -5,9 +5,11 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
@@ -20,7 +22,9 @@ const (
 	deviceAnswerTTL   = 60
 )
 
-type deviceDNSClient struct{}
+type deviceDNSClient struct {
+	run *mihomoRun // nil for a lookup outside a session
+}
 
 func init() {
 	dns.RegisterEasyTierDnsClient(mihomoconfig.DeviceResolverName, deviceDNSClient{})
@@ -29,9 +33,34 @@ func init() {
 func (deviceDNSClient) Address() string  { return mihomoconfig.DeviceResolverName }
 func (deviceDNSClient) ResetConnection() {}
 
-func (deviceDNSClient) ExchangeContext(ctx context.Context, q *D.Msg) (*D.Msg, error) {
+var deviceResolverSequence atomic.Uint64
+
+// deviceResolverName is the name under which mihomo finds the run's own client.
+// Mihomo passes a client no config, and a lookup it retries after a stop would
+// pass for one outside a session. The caller holds mihomoParseMu.
+func (r *mihomoRun) deviceResolverName() string {
+	if r.deviceResolver == "" {
+		r.deviceResolver = fmt.Sprintf("%s-%d", mihomoconfig.DeviceResolverName, deviceResolverSequence.Add(1))
+		context.AfterFunc(r.life, dns.RegisterEasyTierDnsClient(r.deviceResolver, deviceDNSClient{run: r}))
+	}
+	return r.deviceResolver
+}
+
+func (c deviceDNSClient) ExchangeContext(ctx context.Context, q *D.Msg) (*D.Msg, error) {
 	if len(q.Question) != 1 || q.Question[0].Qtype != D.TypeA {
 		return nil, errors.New("device DNS needs one A question")
+	}
+	if c.run != nil {
+		work := c.run.admitDNS(nil)
+		if work == nil {
+			return nil, errSessionEnded
+		}
+		defer work.jobs.Done()
+		lookup, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(work.life, cancel)
+		defer stop()
+		ctx = lookup
 	}
 	select {
 	case <-ctx.Done():
