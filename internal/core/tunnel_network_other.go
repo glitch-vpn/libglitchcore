@@ -40,6 +40,9 @@ func interfaceOnNetworkOf(destination netip.Addr, interfaces []control.Interface
 	return name
 }
 
+// tunnelRouteReader: only Windows' routes are watched.
+func tunnelRouteReader() (routeReader, error) { return nil, nil }
+
 // tunnelTakesIPv6 is false with IPv6 switched off for the whole machine, where
 // an adapter takes no IPv6 address.
 func tunnelTakesIPv6() bool {

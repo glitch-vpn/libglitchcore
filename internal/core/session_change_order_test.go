@@ -1127,3 +1127,32 @@ func TestSessionChange_LeavesNothingBehind(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionChange_EndsWithALostTunnel(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows' routes are watched")
+	}
+	for _, engine := range []string{"xray", "mihomo"} {
+		t.Run(engine, func(t *testing.T) {
+			table := useRouteTable(t, readWhole)
+			r := newChangeRig(t, engine)
+			r.events.forget()
+			useFakeReplaceFilters(t)
+			askReplaceHold(t, 30)
+			asked, release := make(chan struct{}), make(chan struct{})
+			atStep(t, "asked", func() { close(asked); <-release })
+			if got := r.x.engineStart(engine, r.request("B")); got != glitchCoreResultSuccess {
+				t.Fatalf("change = %d", got)
+			}
+			<-asked
+			table.then(readMissing)
+			r.events.waitFor(t, "502", 1)
+			close(release)
+			waitFor(t, "the change to give up", func() bool {
+				return !r.x.starts.any(func(engineStart) bool { return true })
+			})
+			r.requireEvents(t, "switching "+engine+">"+engine, "502")
+			r.requireNothingLeft(t)
+		})
+	}
+}

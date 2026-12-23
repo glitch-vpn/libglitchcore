@@ -583,7 +583,7 @@ func (x *CoreController) stopSettled() {
 
 // settle runs as each start and each stop ends. Caller holds turn.
 func (x *CoreController) settle() {
-	if x.stopping != 0 || x.current.Load() != nil {
+	if x.stopping != 0 || x.losingTunnel || x.current.Load() != nil {
 		return
 	}
 	// The snapshot a replay is still owed: a stop leaves its end to a later
