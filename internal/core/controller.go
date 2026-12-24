@@ -204,6 +204,10 @@ func deliverEvent(ev statusEvent, enqueue bool) {
 	if ev.callback = registeredSink(); ev.callback == nil {
 		return
 	}
+	// Dart rejects invalid UTF-8 just like a dead port. A NUL would end
+	// the C string early, hiding the rest of the event.
+	ev.message = strings.ToValidUTF8(ev.message, "\uFFFD")
+	ev.message = strings.ReplaceAll(ev.message, "\x00", "\uFFFD")
 	if deferredStatus.offer(ev, enqueue || inFFICall.Load() != 0 || ev.code == OwnTrafficEvent || ev.code == PingResultEvent) {
 		return
 	}

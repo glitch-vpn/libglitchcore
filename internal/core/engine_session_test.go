@@ -14,11 +14,32 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 )
+
+func TestStatusPortReceivesTextAndKeepsTheNextEvent(t *testing.T) {
+	replaceController(t, nil)
+	t.Cleanup(func() { RegisterStatusPort(0, nil) })
+	var received []string
+	RegisterStatusPort(1, func(_ int64, _ int32, message string) bool {
+		if !utf8.ValidString(message) || strings.ContainsRune(message, 0) {
+			t.Errorf("invalid Dart string %q", message)
+			return false
+		}
+		received = append(received, message)
+		return true
+	})
+	postStatus(EngineError, "invalid IP: \x68\x10\x84")
+	postStatus(LogError, "failed\x00detail")
+	postStatus(EngineConnecting, "connecting")
+	if !slices.Equal(received, []string{"invalid IP: h\x10\uFFFD", "failed\uFFFDdetail", "connecting"}) {
+		t.Fatalf("got %q", received)
+	}
+}
 
 func TestStartFailureText(t *testing.T) {
 	for _, test := range []struct {
