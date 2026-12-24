@@ -70,9 +70,21 @@ func lookupPhysical(ctx context.Context, host string, record uint16) ([]net.IP, 
 	dialer := &net.Dialer{Control: control.BindToInterface(nil, "", int(physical.index))}
 	return queryPhysical(ctx, host, record, physical.index, servers, func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error) {
 		client := dns.Client{Net: network, Dialer: dialer, UDPSize: 1232}
-		answer, _, err := client.ExchangeContext(ctx, query, server)
-		return answer, err
+		return exchangeDNS(ctx, &client, server, query)
 	})
+}
+
+// exchangeDNS closes its socket when ctx is canceled: the client's own exchange
+// minds the deadline alone.
+func exchangeDNS(ctx context.Context, client *dns.Client, server string, query *dns.Msg) (*dns.Msg, error) {
+	conn, err := client.DialContext(ctx, server)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	answer, _, err := client.ExchangeWithConnContext(ctx, query, conn)
+	return answer, err
 }
 
 // physicalAdapter is the one the machine's own traffic leaves by.
