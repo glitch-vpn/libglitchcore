@@ -232,11 +232,11 @@ if v, ok := o["resolveExternalIp"]; ok && strings.TrimSpace(v) != "" {
 - Routing payloads are the exception to forgiving parsing: malformed
   `routingTiers` fails the connect instead of degrading — silently dropping
   block rules would bypass the kill-switch. `domainStrategy` is the other
-  exception (rejected in `buildXray`): a typo silently falling back to AsIs
-  would disable IP-rule matching for domain-form requests. The two reject
-  through different channels — `routingTiers` synchronously (error return +
-  `EngineError`), `domainStrategy` asynchronously (`EngineError` only), because
-  untagged `engine.go` cannot import `xrayconfig` to learn the value set.
+  exception: a typo silently falling back to AsIs would disable IP-rule
+  matching for domain-form requests. The two reject through different channels
+  — `routingTiers` synchronously (error return + `EngineError`),
+  `domainStrategy` asynchronously (`EngineError` only), in each engine's own
+  build, because mihomo does not carry `ipondemand`.
 - A matcher one engine cannot carry intact is refused for all of them, in
   `routing.Profile.Validate` (run by `routingFromOpts`), never inside one
   engine's config builder: the same rule list must mean the same on every

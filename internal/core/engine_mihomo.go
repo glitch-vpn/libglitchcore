@@ -17,6 +17,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 	"github.com/metacubex/mihomo/common/observable"
 	"github.com/metacubex/mihomo/component/geodata"
@@ -282,6 +283,11 @@ var mihomoDNSPlatform = runtime.GOOS
 
 // build makes the session's first config.
 func (r *mihomoRun) build() error {
+	strategy, ok := routing.NormalizeDomainStrategy(r.session.opts.routing.DomainStrategy)
+	if !ok || strategy == routing.StrategyIPOnDemand {
+		return fmt.Errorf("invalid domainStrategy %q (want asis|ipifnonmatch)", r.session.opts.routing.DomainStrategy)
+	}
+	r.session.opts.routing.DomainStrategy = strategy
 	o := r.session.opts
 	mihomoConfigMu.Lock()
 	if mihomoLogSub == nil {

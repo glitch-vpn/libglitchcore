@@ -17,6 +17,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 	"github.com/xtls/xray-core/common/session"
@@ -157,23 +158,23 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 	dropXrayGeoMatchersOnFolderChange()
 
 	log.Printf("[Xray] Parsing link(s)")
-	routing := &s.opts.routing
-	routing.DirectIPv4First = runtime.GOOS == "windows"
-	ds, ok := xrayconfig.NormalizeDomainStrategy(routing.DomainStrategy)
+	prof := &s.opts.routing
+	prof.DirectIPv4First = runtime.GOOS == "windows"
+	ds, ok := routing.NormalizeDomainStrategy(prof.DomainStrategy)
 	if !ok {
-		return nil, fmt.Errorf("[Xray] invalid domainStrategy %q (want asis|ipifnonmatch|ipondemand)", routing.DomainStrategy)
+		return nil, fmt.Errorf("[Xray] invalid domainStrategy %q (want asis|ipifnonmatch|ipondemand)", prof.DomainStrategy)
 	}
-	routing.DomainStrategy = ds
+	prof.DomainStrategy = ds
 	balancer := xrayconfig.BalancerOptions{Strategy: s.opts.strategy, ProbeURL: s.opts.probeURL}
 	var res *xrayconfig.BuildResult
 	var err error
 	switch {
 	case s.opts.managedServerDNS:
-		res, err = xrayconfig.BuildConfigWithManagedServerDials(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
+		res, err = xrayconfig.BuildConfigWithManagedServerDials(s.links, balancer, *prof, xrayconfig.InstanceLogLevel)
 	case systemResolverIsTunneled():
 		lookup := untilResolverSilent(lookupIPv4)
 		var unresolved error
-		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, func(ctx context.Context, host string) ([]net.IP, error) {
+		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *prof, xrayconfig.InstanceLogLevel, func(ctx context.Context, host string) ([]net.IP, error) {
 			ips, err := lookup(ctx, host)
 			if unresolved == nil {
 				unresolved = err
@@ -184,7 +185,7 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 			logfmt.Warnf("[Xray] A server's name got no address: %s", lookupFailureReason(unresolved))
 		}
 	default:
-		res, err = xrayconfig.BuildConfig(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
+		res, err = xrayconfig.BuildConfig(s.links, balancer, *prof, xrayconfig.InstanceLogLevel)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Link parse error: %w", err)

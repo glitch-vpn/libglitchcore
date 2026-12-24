@@ -281,28 +281,6 @@ func TestApply_TwoTierOrdering(t *testing.T) {
 	}
 }
 
-func TestNormalizeDomainStrategy(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-		ok   bool
-	}{
-		{"", "", true},
-		{"asis", "AsIs", true},
-		{"AsIs", "AsIs", true},
-		{"IPIfNonMatch", "IPIfNonMatch", true},
-		{" ipondemand ", "IPOnDemand", true},
-		{"useip", "", false},
-		{"bogus", "", false},
-	}
-	for _, c := range cases {
-		got, ok := NormalizeDomainStrategy(c.in)
-		if got != c.want || ok != c.ok {
-			t.Errorf("NormalizeDomainStrategy(%q) = (%q,%v), want (%q,%v)", c.in, got, ok, c.want, c.ok)
-		}
-	}
-}
-
 func TestApply_DomainStrategy(t *testing.T) {
 	cfg, _ := applyTo(t, RoutingProfile{DomainStrategy: "IPIfNonMatch"}, "proxy", false)
 	if cfg.RouterConfig.DomainStrategy == nil || *cfg.RouterConfig.DomainStrategy != "IPIfNonMatch" {

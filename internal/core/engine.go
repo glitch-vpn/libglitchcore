@@ -263,8 +263,8 @@ func routingFromOpts(o map[string]string) (routing.Profile, error) {
 	}
 	p := routing.Profile{
 		Mode: o["routingMode"],
-		// Raw: only xray knows the value set, and engine.go cannot import
-		// xrayconfig (untagged file), so xrayStart normalizes it in place.
+		// Raw: the engines take different values, so each one's start normalizes
+		// it in place.
 		DomainStrategy: strings.TrimSpace(o["domainStrategy"]),
 		LocalNetworks:  boolOpt(o["localNetworksDirect"]),
 		DisableIPv6:    boolOpt(o["disableIPv6"]),

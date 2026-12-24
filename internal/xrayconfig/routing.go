@@ -24,13 +24,6 @@ const (
 	ModeDirectAll = routing.ModeDirectAll
 )
 
-// xray's router domain strategies.
-const (
-	strategyAsIs         = "AsIs"
-	strategyIPIfNonMatch = "IPIfNonMatch"
-	strategyIPOnDemand   = "IPOnDemand"
-)
-
 // RoutingProfile aliases the engine-neutral routing type. The home is
 // internal/routing; mihomoconfig consumes the same type (no cross-import).
 type RoutingProfile = routing.Profile
@@ -197,7 +190,7 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 	// matches a name on the first pass, so under IPIfNonMatch its names are
 	// never looked up and its blocks by address take a flow addressed by IP.
 	var appResolveIP []string
-	if strategy, _ := NormalizeDomainStrategy(p.DomainStrategy); strategy == strategyIPIfNonMatch && tiersHoldIPs(p.Tiers) {
+	if strategy, _ := routing.NormalizeDomainStrategy(p.DomainStrategy); strategy == routing.StrategyIPIfNonMatch && tiersHoldIPs(p.Tiers) {
 		appResolveIP = anyIP
 	}
 
@@ -334,24 +327,6 @@ func tiersHoldIPs(tiers []routing.Tier) bool {
 		}
 	}
 	return false
-}
-
-// NormalizeDomainStrategy maps a caller value onto xray's router strategies
-// ("" = leave the engine default, AsIs). Unknown values are reported instead
-// of inheriting xray's silent AsIs fallback - a typo would silently disable
-// IP-rule matching for domain-form requests.
-func NormalizeDomainStrategy(s string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "":
-		return "", true
-	case "asis":
-		return strategyAsIs, true
-	case "ipifnonmatch":
-		return strategyIPIfNonMatch, true
-	case "ipondemand":
-		return strategyIPOnDemand, true
-	}
-	return "", false
 }
 
 func hasProcessTarget(p RoutingProfile, want string) bool {

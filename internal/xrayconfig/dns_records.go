@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 )
 
@@ -64,7 +65,7 @@ func recordDialMarker(dns dnsconfig.Config, prof RoutingProfile, hosts *xrayConf
 		DirectAll:   prof.ResolvedMode() == ModeDirectAll,
 	}
 	if tiersHoldIPs(prof.Tiers) {
-		options.AddressStrategy, _ = NormalizeDomainStrategy(prof.DomainStrategy)
+		options.AddressStrategy, _ = routing.NormalizeDomainStrategy(prof.DomainStrategy)
 		if hosts != nil {
 			if cfg, err := (&xrayConf.DNSConfig{Hosts: hosts}).Build(); err == nil {
 				options.Hosts, _ = proto.Marshal(cfg)
@@ -152,8 +153,8 @@ func (p recordPolicy) answer(ctx context.Context, inst *xrayCore.Instance, query
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if p.AddressStrategy == strategyIPOnDemand ||
-		(route == "" && p.AddressStrategy == strategyIPIfNonMatch) {
+	if p.AddressStrategy == routing.StrategyIPOnDemand ||
+		(route == "" && p.AddressStrategy == routing.StrategyIPIfNonMatch) {
 		// The name alone couldn't establish a direct route. Only ask for the
 		// addresses needed by the router through the main exit.
 		route = ""
@@ -262,7 +263,7 @@ func (p recordPolicy) answerAAAA(ctx context.Context, inst *xrayCore.Instance, r
 		if observe, _ := ctx.Value(appAAAAObserverKey{}).(func(netip.Addr, uint32, bool)); observe != nil {
 			if addr, ok := netip.AddrFromSlice(ip); ok {
 				outbound := route
-				if p.AddressStrategy == strategyIPOnDemand || outbound == "" && p.AddressStrategy == strategyIPIfNonMatch {
+				if p.AddressStrategy == routing.StrategyIPOnDemand || outbound == "" && p.AddressStrategy == routing.StrategyIPIfNonMatch {
 					outbound = nameRoute(ctx, inst, name, []xnet.IP{ip})
 				}
 				literal := nameRoute(ctx, inst, "", []xnet.IP{ip})

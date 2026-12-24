@@ -150,8 +150,8 @@ func routeModuleQueries(cfg *xrayConf.Config) {
 // routerResolves: the router's lookups ask the same resolvers freedom asks to
 // dial a direct name.
 func routerResolves(prof RoutingProfile) bool {
-	strategy, _ := NormalizeDomainStrategy(prof.DomainStrategy)
-	return strategy == strategyIPIfNonMatch || strategy == strategyIPOnDemand
+	strategy, _ := routing.NormalizeDomainStrategy(prof.DomainStrategy)
+	return strategy == routing.StrategyIPIfNonMatch || strategy == routing.StrategyIPOnDemand
 }
 
 // The DNS outbound writes forwarded queries to an in-process stream.

@@ -10,6 +10,8 @@ import (
 
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	mihomoLog "github.com/metacubex/mihomo/log"
+
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 func TestEngineRegistry_HasMihomo(t *testing.T) {
@@ -130,5 +132,26 @@ func TestGeoHome_RefusesWithoutADir(t *testing.T) {
 	_, err := geoHome("")
 	if err == nil || !strings.Contains(err.Error(), "geoAssetsDir") {
 		t.Fatalf("geoHome(\"\") = %v, want an error naming geoAssetsDir", err)
+	}
+}
+
+// mihomo takes the strategies it can carry and fails the start on any other.
+func TestMihomoBuild_TakesTheStrategiesItCarries(t *testing.T) {
+	mihomoTestHome(t)
+	for strategy, want := range map[string]string{"": "", "asis": "AsIs", "ipifnonmatch": "IPIfNonMatch", "ipondemand": "refused", "bogus": "refused"} {
+		run := newMihomoRun(&engineSession{links: []string{mihomoSessionTestLink}, opts: engineOpts{
+			geoAssetsDir: mihomoHomeDir,
+			routing:      routing.Profile{DomainStrategy: strategy},
+		}})
+		run.inbound = mihomoTunnelInbound(&run.session.opts.dns, false)
+		err := run.build()
+		got := run.session.opts.routing.DomainStrategy
+		if err != nil {
+			got = "refused"
+		}
+		if got != want || err != nil && !strings.Contains(err.Error(), "invalid domainStrategy") {
+			t.Errorf("%q: %s, %v; want %s", strategy, got, err, want)
+		}
+		run.close()
 	}
 }

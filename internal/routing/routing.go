@@ -14,6 +14,30 @@ const (
 	ModeDirectAll = "direct-all" // unlisted traffic -> direct
 )
 
+// The domain strategies, spelled as xray's router reads them.
+const (
+	StrategyAsIs         = "AsIs"
+	StrategyIPIfNonMatch = "IPIfNonMatch"
+	StrategyIPOnDemand   = "IPOnDemand"
+)
+
+// NormalizeDomainStrategy maps a caller value onto a strategy ("" stays "",
+// which is AsIs). An unknown value is reported, never taken for AsIs: a typo
+// would silently keep names from the rules by address.
+func NormalizeDomainStrategy(s string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return "", true
+	case "asis":
+		return StrategyAsIs, true
+	case "ipifnonmatch":
+		return StrategyIPIfNonMatch, true
+	case "ipondemand":
+		return StrategyIPOnDemand, true
+	}
+	return "", false
+}
+
 const (
 	TargetProxy  = "proxy"
 	TargetDirect = "direct"
