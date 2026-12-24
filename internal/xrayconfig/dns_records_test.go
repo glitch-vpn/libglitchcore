@@ -1,9 +1,13 @@
 package xrayconfig
 
 import (
+	"context"
 	"encoding/json"
+	"net"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	mdns "github.com/miekg/dns"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
@@ -64,5 +68,31 @@ func TestParseRecordResolver(t *testing.T) {
 		if err != nil || transport != tc.transport || address.Host != tc.endpoint {
 			t.Errorf("%s resolver parsed as %s %v, err %v", tc.raw, transport, address, err)
 		}
+	}
+}
+
+func TestALostRecordQueryIsSentAgain(t *testing.T) {
+	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	go func() {
+		wire := make([]byte, 512)
+		_, _, _ = socket.ReadFrom(wire) // lost
+		n, from, err := socket.ReadFrom(wire)
+		query := new(mdns.Msg)
+		if err != nil || query.Unpack(wire[:n]) != nil {
+			return
+		}
+		reply, _ := new(mdns.Msg).SetReply(query).Pack()
+		_, _ = socket.WriteTo(reply, from)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	query := new(mdns.Msg).SetQuestion("front.test.", mdns.TypeHTTPS)
+	reply, err := exchangeRecordOver(ctx, (&net.Dialer{}).DialContext, "udp", &url.URL{Host: socket.LocalAddr().String()}, query)
+	if err != nil || reply.Id != query.Id {
+		t.Errorf("reply %v, %v", reply, err)
 	}
 }
