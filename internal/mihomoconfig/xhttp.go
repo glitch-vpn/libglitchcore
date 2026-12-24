@@ -59,7 +59,7 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 			opts[k] = v
 		}
 	}
-	_, extra, err := xhttplink.ParseExtra(q.Get("extra"), nil)
+	_, extra, err := xhttplink.ParseExtra(q.Get("extra"))
 	if err != nil {
 		return nil, linkverdict.Wrap(linkverdict.Invalid, "invalid XHTTP extra settings", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,7 +14,6 @@ import (
 type Field struct {
 	Name  string
 	Value any
-	raw   string
 }
 
 // Object retains member order so an overwritten environment reference is still checked.
@@ -40,8 +38,7 @@ func FoldName(s string) string {
 }
 
 // ParseExtra returns the normalized JSON for xray and the decoded fields for mihomo.
-// checkMask can additionally check an engine's typed finalmask configuration.
-func ParseExtra(raw string, checkMask func([]byte) error) (json.RawMessage, Object, error) {
+func ParseExtra(raw string) (json.RawMessage, Object, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil, nil
@@ -55,7 +52,7 @@ func ParseExtra(raw string, checkMask func([]byte) error) (json.RawMessage, Obje
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
-	value, err := readValue(dec, raw)
+	value, err := readValue(dec)
 	if err != nil {
 		return nil, nil, errors.New("invalid xhttp extra JSON")
 	}
@@ -63,7 +60,7 @@ func ParseExtra(raw string, checkMask func([]byte) error) (json.RawMessage, Obje
 	if !readNullable(value, &fields) {
 		return nil, nil, errDownload
 	}
-	download, err := inspectExtra(fields, checkMask)
+	download, err := inspectExtra(fields)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -71,14 +68,14 @@ func ParseExtra(raw string, checkMask func([]byte) error) (json.RawMessage, Obje
 		if err := ValidateEndpoint(download.address, download.port, download.network, download.method); err != nil {
 			return nil, nil, err
 		}
-		if err := download.validateEnvironment(checkMask); err != nil {
+		if err := download.validateEnvironment(); err != nil {
 			return nil, nil, err
 		}
 	}
 	return json.RawMessage(raw), fields, nil
 }
 
-func readValue(dec *json.Decoder, raw string) (any, error) {
+func readValue(dec *json.Decoder) (any, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
@@ -91,23 +88,18 @@ func readValue(dec *json.Decoder, raw string) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			start := dec.InputOffset()
-			value, err := readValue(dec, raw)
+			value, err := readValue(dec)
 			if err != nil {
 				return nil, err
 			}
-			field := Field{Name: key.(string), Value: value}
-			if strings.EqualFold(field.Name, "finalmask") {
-				_, field.raw, _ = strings.Cut(raw[start:dec.InputOffset()], ":")
-			}
-			obj = append(obj, field)
+			obj = append(obj, Field{Name: key.(string), Value: value})
 		}
 		_, err = dec.Token()
 		return obj, err
 	case json.Delim('['):
 		items := []any{}
 		for dec.More() {
-			value, err := readValue(dec, raw)
+			value, err := readValue(dec)
 			if err != nil {
 				return nil, err
 			}
@@ -158,7 +150,6 @@ type downloadSettings struct {
 	address          string
 	port             uint16
 	network, method  *string
-	finalMask        Object
 	xhttp, splithttp *transportSettings
 }
 
@@ -168,13 +159,13 @@ type transportSettings struct {
 	hasExtra bool
 }
 
-func inspectExtra(fields Object, checkMask func([]byte) error) (*downloadSettings, error) {
+func inspectExtra(fields Object) (*downloadSettings, error) {
 	var transport transportSettings
-	err := transport.read(fields, checkMask)
+	err := transport.read(fields)
 	return transport.download, err
 }
 
-func (s *transportSettings) read(fields Object, checkMask func([]byte) error) error {
+func (s *transportSettings) read(fields Object) error {
 	for _, field := range fields {
 		switch FoldName(field.Name) {
 		case "downloadsettings":
@@ -187,7 +178,7 @@ func (s *transportSettings) read(fields Object, checkMask func([]byte) error) er
 				if s.download == nil {
 					s.download = &downloadSettings{}
 				}
-				if err := s.download.read(obj, checkMask); err != nil {
+				if err := s.download.read(obj); err != nil {
 					return err
 				}
 			}
@@ -198,7 +189,7 @@ func (s *transportSettings) read(fields Object, checkMask func([]byte) error) er
 	return nil
 }
 
-func (d *downloadSettings) read(fields Object, checkMask func([]byte) error) error {
+func (d *downloadSettings) read(fields Object) error {
 	for _, field := range fields {
 		value := field.Value
 		switch FoldName(field.Name) {
@@ -233,22 +224,12 @@ func (d *downloadSettings) read(fields Object, checkMask func([]byte) error) err
 			if !readStringPointer(value, &d.method) {
 				return errDownload
 			}
-		case "finalmask":
-			var mask Object
-			if !readNullable(value, &mask) || (checkMask != nil && checkMask([]byte(field.raw)) != nil) {
-				return errDownload
-			}
-			if mask == nil {
-				d.finalMask = nil
-			} else {
-				d.finalMask = append(d.finalMask, mask...)
-			}
 		case "xhttpsettings":
-			if err := readTransport(value, &d.xhttp, checkMask); err != nil {
+			if err := readTransport(value, &d.xhttp); err != nil {
 				return err
 			}
 		case "splithttpsettings":
-			if err := readTransport(value, &d.splithttp, checkMask); err != nil {
+			if err := readTransport(value, &d.splithttp); err != nil {
 				return err
 			}
 		}
@@ -281,7 +262,7 @@ func readStringPointer(value any, out **string) bool {
 	return true
 }
 
-func readTransport(value any, out **transportSettings, checkMask func([]byte) error) error {
+func readTransport(value any, out **transportSettings) error {
 	var obj Object
 	if !readNullable(value, &obj) {
 		return errDownload
@@ -293,63 +274,10 @@ func readTransport(value any, out **transportSettings, checkMask func([]byte) er
 	if *out == nil {
 		*out = &transportSettings{}
 	}
-	return (*out).read(obj, checkMask)
+	return (*out).read(obj)
 }
 
-type udpMask struct {
-	kind     string
-	settings Object
-}
-
-func (d *downloadSettings) validateEnvironment(checkMask func([]byte) error) error {
-	var masks []udpMask
-	for _, field := range d.finalMask {
-		if FoldName(field.Name) != "udp" {
-			continue
-		}
-		var udp []any
-		if !readNullable(field.Value, &udp) {
-			return errDownload
-		}
-		if len(udp) == 0 {
-			masks = nil
-			continue
-		}
-		// encoding/json reuses struct elements when a repeated array overwrites a slice.
-		masks = slices.Grow(masks, len(udp)-min(len(udp), len(masks)))[:len(udp)]
-		for i, value := range udp {
-			var mask Object
-			if !readNullable(value, &mask) {
-				return errDownload
-			}
-			for _, field := range mask {
-				switch FoldName(field.Name) {
-				case "type":
-					if field.Value != nil && !readNullable(field.Value, &masks[i].kind) {
-						return errDownload
-					}
-				case "settings":
-					masks[i].settings, _ = field.Value.(Object)
-				}
-			}
-		}
-	}
-	for _, mask := range masks {
-		if !strings.EqualFold(mask.kind, "udphop") {
-			continue
-		}
-		for _, field := range mask.settings {
-			if FoldName(field.Name) != "remoteports" {
-				continue
-			}
-			ports, _ := field.Value.(string)
-			for port := range strings.SplitSeq(ports, ",") {
-				if strings.HasPrefix(strings.TrimSpace(port), "env:") {
-					return errors.New("xhttp UDP hop remotePorts does not support environment references")
-				}
-			}
-		}
-	}
+func (d *downloadSettings) validateEnvironment() error {
 	next := d.xhttp
 	if next == nil {
 		next = d.splithttp
@@ -364,13 +292,13 @@ func (d *downloadSettings) validateEnvironment(checkMask func([]byte) error) err
 			return errDownload
 		}
 		var err error
-		download, err = inspectExtra(obj, checkMask)
+		download, err = inspectExtra(obj)
 		if err != nil {
 			return err
 		}
 	}
 	if download != nil {
-		return download.validateEnvironment(checkMask)
+		return download.validateEnvironment()
 	}
 	return nil
 }

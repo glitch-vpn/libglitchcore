@@ -134,7 +134,7 @@ func TestManagedXHTTPValidatesDownloadTransport(t *testing.T) {
 		name, settings string
 		want           error
 	}{
-		{"socket mask", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"udp":[{}]}}`, owntraffic.Unsupported},
+		{"socket mask", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"udp":[{"type":"noise"}]}}`, owntraffic.Unsupported},
 		{"QUIC parameters", `{"address":"dl.test","port":443,"method":"splithttp","finalmask":{"quicParams":{}}}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

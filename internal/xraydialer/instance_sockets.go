@@ -33,6 +33,7 @@ type instanceSocketDial struct {
 	hasOptions    bool
 	session       bool
 	via           string
+	widestAnswer  int
 }
 
 // SocketRoute is asked before each socket of an instance is opened, whichever
@@ -137,6 +138,10 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 		// A stream's options also reach transport redials with detached contexts.
 		marker := instanceSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
 		dial.interfaceName, dial.hasOptions = opts.GetInterface(), opts != nil
+		var err error
+		if dial.widestAnswer, err = xrayconfig.WidestAnswer(stream); err != nil {
+			return err
+		}
 		instanceSocketDials.Store(marker, dial)
 		s.markers = append(s.markers, marker)
 		if opts == nil {
@@ -210,7 +215,14 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 	}
 	marked := entry.(instanceSocketDial)
 	if marked.via != "" {
-		return marked.sockets.dialSessionHop(ctx, dst, marked.via)
+		conn, err := marked.sockets.dialSessionHop(ctx, dst, marked.via)
+		if err == nil && marked.widestAnswer > 0 && dst.Network == xrayNet.Network_UDP {
+			return &xrayNet.PacketConnWrapper{
+				PacketConn: boundedAnswers{&internet.FakePacketConn{Conn: conn}, marked.widestAnswer},
+				Dest:       &net.UDPAddr{IP: net.IPv4zero},
+			}, nil
+		}
+		return conn, err
 	}
 	if marked.hasOptions {
 		opts = proto.CloneOf(opts)
@@ -249,9 +261,27 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 		if udp, ok := c.PacketConn.(*net.UDPConn); ok {
 			rememberSocket(s, udp, (*net.UDPConn).Close)
 		}
+		if marked.widestAnswer > 0 {
+			c.PacketConn = boundedAnswers{c.PacketConn, marked.widestAnswer}
+		}
 	}
 	s.mu.Unlock()
 	return conn, nil
+}
+
+// boundedAnswers drops a datagram longer than its masks may be handed.
+type boundedAnswers struct {
+	net.PacketConn
+	widest int
+}
+
+func (c boundedAnswers) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.PacketConn.ReadFrom(p)
+		if err != nil || n <= c.widest {
+			return n, addr, err
+		}
+	}
 }
 
 type socketOpener func(*internet.DefaultSystemDialer, context.Context, xrayNet.Address, xrayNet.Destination, *internet.SocketConfig) (net.Conn, error)

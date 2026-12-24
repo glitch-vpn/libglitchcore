@@ -362,7 +362,6 @@ func TestVlessXHTTPRefusesUncarriedExtra(t *testing.T) {
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{},"splithttpSettings":{}}}`, "cannot combine xhttpSettings and splithttpSettings"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{"extra":{"downloadSettings":{}}}}}`, "xhttpSettings.extra.downloadSettings is not supported"},
 		{`{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":{"extra":{"downloadSettings":{"address":"env:secret-value"}}}}}`, "address does not support environment references"},
-		{`{"downloadSettings":{` + xhttpTestDownload + `,"finalmask":{"udp":[{"type":"udphop","settings":{"remotePorts":"443, env:secret-value"}}]}}}`, "remotePorts does not support environment references"},
 	}
 	for _, field := range []string{"host", "path", "mode", "noSSEHeader", "scMaxBufferedPosts", "scStreamUpServerSecs", "serverMaxHeaderBytes", "h2Params", "extra"} {
 		tests = append(tests, struct{ raw, reason string }{fmt.Sprintf(`{%q:"secret-value"}`, field), "extra." + field + " is not supported"})

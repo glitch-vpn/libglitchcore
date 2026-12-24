@@ -398,7 +398,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			Path: q.Get("path"),
 			Mode: q.Get("mode"), // "packet-up", "stream-up", "auto"
 		}
-		extra, _, err := xhttplink.ParseExtra(q.Get("extra"), checkXHTTPFinalMask)
+		extra, _, err := xhttplink.ParseExtra(q.Get("extra"))
 		if err != nil {
 			return nil, nil, linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp extra settings", err)
 		}
@@ -486,6 +486,17 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		stream.REALITYSettings = r
 	default:
 		return nil, nil, linkverdict.New(linkverdict.Unsupported, "link security is not supported")
+	}
+
+	if stream.FinalMask, err = linkFinalMask(q); err != nil {
+		return nil, nil, err
+	}
+	leaveOutUnused(stream.FinalMask, stream.XHTTPSettings != nil && xhttpRunsQUIC(stream))
+	if err := checkFinalMask(stream.FinalMask); err != nil {
+		return nil, nil, err
+	}
+	if stream.GRPCSettings != nil && stream.Security == "" && deadlocksPlainGRPC(stream.FinalMask) {
+		return nil, nil, linkverdict.New(linkverdict.Unsupported, "a custom header is not supported over gRPC without TLS")
 	}
 
 	// TCP keepalive to prevent carrier NAT timeout on idle connections.

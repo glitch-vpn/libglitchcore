@@ -10,8 +10,10 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	xrayNet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/serial"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
 )
 
 func TestInstanceSocketResetClosesTCPAndUDP(t *testing.T) {
@@ -148,5 +150,56 @@ func TestProbeCloseLeavesASessionsSocketsOpen(t *testing.T) {
 		t.Fatalf("the session can no longer dial: %v", err)
 	} else {
 		_ = again.Close()
+	}
+}
+
+// A custom header tells QUIC the whole length of what it read, so a datagram
+// QUIC has no room for must not reach it.
+func TestAnswerPastQUICsBufferIsDropped(t *testing.T) {
+	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sockets.Close)
+	header := &custom.UDPConfig{Client: []*custom.UDPItem{{Rand: 4}}, Server: []*custom.UDPItem{{Packet: []byte("ok")}}}
+	stream := &internet.StreamConfig{Udpmasks: []*serial.TypedMessage{serial.ToTypedMessage(header)}}
+	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets}); err != nil {
+		t.Fatal(err)
+	}
+	server, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	dest, err := xrayNet.ParseDestination("udp:" + server.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := (&managedSystemDialer{}).Dial(t.Context(), nil, dest, stream.SocketSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	masked, err := header.WrapPacketConnClient(conn.(*xrayNet.PacketConnWrapper).PacketConn, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := masked.WriteTo([]byte("hello"), server.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, 4096)
+	_, client, err := server.ReadFrom(buffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const quicBuffer = 1452
+	for _, size := range []int{quicBuffer + 1, 3000, quicBuffer} {
+		if _, err := server.WriteTo(append([]byte("ok"), make([]byte, size)...), client); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, _, err := masked.ReadFrom(buffer[:quicBuffer]); n != quicBuffer || err != nil {
+		t.Errorf("read %d bytes, %v; want the one packet that fits", n, err)
 	}
 }
