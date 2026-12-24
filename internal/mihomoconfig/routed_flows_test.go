@@ -462,6 +462,36 @@ func TestBuildConfig_AddressDoesNotBeatANameBlock(t *testing.T) {
 	})
 }
 
+// A country sent direct by its whole zone still meets the tier's ads category,
+// as one sent direct by a category does, and the ad host's query is refused.
+func TestBuildConfig_BlockedCategoryTakesItsNamesOutOfAZone(t *testing.T) {
+	app, tcp := "", C.TCP
+	tier := routing.Tier{
+		Block:  []string{"geosite:ads-test"},
+		Direct: []string{"domain:test", "geoip:glitch-test"},
+	}
+	routeTierFlows(t, tier, []routedFlow{
+		{"ad host of the zone", app, tcp, "x.ads.test", "", "", "REJECT"},
+		{"ad host of the zone sniffed on the country's address", app, tcp, "x.ads.test", "198.51.100.7", "", "REJECT"},
+		{"another name of the zone", app, tcp, "shop.test", "", "", "DIRECT"},
+		{"the country's address", app, tcp, "", "198.51.100.7", "", "DIRECT"},
+	})
+
+	useGeoFiles(t)
+	for _, mode := range []string{dnsconfig.ModeFakeIP, dnsconfig.ModeNormal} {
+		dns := dnsconfig.Config{Mode: mode, Servers: []string{"1.1.1.1"}, DirectServers: []string{"9.9.9.9"}}
+		cfg, err := BuildConfig([]string{forceFlowLink}, Inbound{Tun: &TunInbound{DNS: dns}}, Options{}, routing.Profile{Tiers: []routing.Tier{tier}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := cfg.DNS.NameServerPolicy
+		if len(policy) != 2 || policy[0].Matcher == nil || !policy[0].Matcher.MatchDomain("x.ads.test") ||
+			len(policy[0].NameServers) != 1 || policy[0].NameServers[0].Net != "rcode" || policy[1].Domain != "+.test" {
+			t.Errorf("%s: policies = %+v, want the ads refused ahead of the zone", mode, policy)
+		}
+	}
+}
+
 // With an exception in each plane, a flow takes a direct exception only where
 // no block of the other plane holds it.
 func TestBuildConfig_ExceptionsInBothPlanes(t *testing.T) {

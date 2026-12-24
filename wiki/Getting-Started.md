@@ -149,8 +149,10 @@ when an engine gains an option:
   wins. Within a tier the more specific entry wins whatever its outcome, so
   `domain:vk.com` sent through the proxy is an exception to `geoip:ru` sent
   direct: `full:`, then `domain:` (more labels first), then an IP or CIDR (the
-  narrower first), then `keyword:` and `regexp:`, then `geosite:` and `geoip:`
-  as one rank. At equal rank block beats direct beats proxy. A block yields
+  narrower first), then `keyword:` and `regexp:`, then `geosite:`, `geoip:`
+  and a `domain:` of one label (`domain:by`, a country's whole zone) as one
+  rank. At equal rank block beats direct beats proxy, so `geosite:` ads in
+  `block` take the ad hosts of a country sent direct. A block yields
   only to a more specific entry of its own kind, names or addresses: a flow
   whose name the tier sends direct is still blocked when its address is
   blocked in the same tier, and the other way round. A `process:`

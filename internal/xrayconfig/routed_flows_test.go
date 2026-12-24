@@ -757,6 +757,21 @@ func TestApply_AddressDoesNotBeatANameBlock(t *testing.T) {
 	})
 }
 
+// A country sent direct by its whole zone still meets the tier's ads category,
+// as one sent direct by a category does.
+func TestApply_BlockedCategoryTakesItsNamesOutOfAZone(t *testing.T) {
+	app := AppTrafficTag
+	routeTierFlows(t, routing.Tier{
+		Block:  []string{"geosite:ads-test"},
+		Direct: []string{"domain:test", "geoip:glitch-test"},
+	}, nil, []tierFlow{
+		{"ad host of the zone", app, "x.ads.test", "", everyStrategy(toBlock)},
+		{"ad host of the zone sniffed on the country's address", app, "198.51.100.7", "x.ads.test", everyStrategy(toBlock)},
+		{"another name of the zone", app, "shop.test", "", everyStrategy(toDirect)},
+		{"the country's address", app, "198.51.100.7", "", everyStrategy(toDirectByAddress)},
+	})
+}
+
 // With an exception in each plane, a flow takes a direct exception only where
 // no block of the other plane holds it.
 func TestApply_ExceptionsInBothPlanes(t *testing.T) {
