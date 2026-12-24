@@ -162,7 +162,7 @@ func TestAnswerPastQUICsBufferIsDropped(t *testing.T) {
 	}
 	t.Cleanup(sockets.Close)
 	header := &custom.UDPConfig{Client: []*custom.UDPItem{{Rand: 4}}, Server: []*custom.UDPItem{{Packet: []byte("ok")}}}
-	stream := &internet.StreamConfig{Udpmasks: []*serial.TypedMessage{serial.ToTypedMessage(header)}}
+	stream := &internet.StreamConfig{ProtocolName: "splithttp", Udpmasks: []*serial.TypedMessage{serial.ToTypedMessage(header)}}
 	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets}); err != nil {
 		t.Fatal(err)
 	}

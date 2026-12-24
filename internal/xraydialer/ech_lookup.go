@@ -62,7 +62,7 @@ func (s *InstanceSockets) markECHLookup(stream *internet.StreamConfig, dial inst
 		if server == "" {
 			continue
 		}
-		dial.echServer, dial.widestAnswer = server, 0
+		dial.echServer, dial.widestAnswer, dial.mkcp = server, 0, false
 		config.EchConfigList = name + inProcessResolver
 		config.EchSocketSettings = proto.CloneOf(stream.SocketSettings)
 		config.EchSocketSettings.Interface = s.newMarker(dial)
