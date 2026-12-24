@@ -165,6 +165,10 @@ when an engine gains an option:
   `regexp:expr`, `process:app.exe` or a bare IP/CIDR. A start fails on a
   domain, `full:` or `keyword:` matcher holding a comma, and on a regexp with
   a space beside a comma: mihomo splits its rule lines there.
+* `opts.domainStrategy` — when a flow opened by a name meets the tiers'
+  `geoip:` and CIDR entries: `asis` (the default) never, `ipifnonmatch` once no
+  entry by name took it, `ipondemand`, on xray alone, at the first such entry.
+  See [Bottlenecks](Bottlenecks#domainstrategy-privacy-and-matching).
 * `opts.routingTargets` and a tier's `routes` — a route sends what it matches
   to a named server, group or chain instead of the pool. Inside a tier the
   outcomes rank block, direct, routes in the order given, proxy. The targets

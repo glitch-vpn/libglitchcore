@@ -369,6 +369,30 @@ the one caller of mihomo's `ApplyConfig` besides the teardown), and mihomo's
 host mapper is wrapped to look in xray's pools too. The four pools share no
 address (`xrayconfig/dns.go`, `mihomoconfig.go`).
 
+### Names and the rules by address
+
+Under `ipifnonmatch` a name no rule by name took is looked up by the core
+(`nameAddresses`), never by an engine's router. Both engines keep to the same:
+
+- The lookup asks no resolver that would not hear the name without it, but the
+  session's general ones through the proxy: on xray a DNS module of its own
+  (`xrayconfig.NameLookups`), whose tag always leads to the main exit, on mihomo
+  the general resolver, with the sub-rule left out when one of the servers
+  could be asked another way. In direct-all the direct resolvers are asked.
+- A flow waits 1.5 s at most, and none waits while the resolvers are silent. A
+  name without an answer is no silence: only the resolvers' saying nothing to a
+  made-up `.invalid` name is (`nameAddresses.doubt`).
+- The name looked up is the one the app asked for, not a sniffed one.
+- Over UDP only port 443 meets the rules by address, and on xray's proxy port
+  no UDP: one socket keeps one way.
+- The lookups are not the user's traffic: neither the counters nor liveness see
+  them.
+- Private addresses never count, and in proxy-all a name sent direct is dialed
+  at the address its rule matched, with no second lookup (`xrayNameRoutes`,
+  `directAtAddressOutbound`).
+- Without the core's part the name goes to the proxy: xray's router is given
+  `AsIs`, and mihomo matches nothing in the sub-rule.
+
 ### Mihomo server names
 
 Keep an empty general DNS list empty in session options so a change or

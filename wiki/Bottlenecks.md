@@ -73,7 +73,8 @@ set by the app process would not.
   TXT, MX, SRV and other queries go through the tunnel for a proxied name or
   to the direct resolvers for a direct name. A DNS rule can refuse the query
   for a blocked name before it goes upstream. In xray, an address lookup
-  needed to choose a route for one of these queries goes through the tunnel.
+  needed to choose a route for one of these queries asks the resolvers a flow
+  to the name would (*domainStrategy* below).
   The xray address module resolves the filter's names through the proxy and otherwise
   looks a name up only to dial it direct (`asis`, or `direct-all`), so the
   direct resolvers answer those lookups, the general ones behind them, and
@@ -85,9 +86,9 @@ set by the app process would not.
   `direct-nameserver` - the direct resolvers, or the general ones plain when
   none are named: a direct flow is seen on the way anyway - and a resolver
   given by name is found through the session's resolvers that are addresses
-  (`default-nameserver`), not mihomo's own four. A direct app's names do
-  reach the proxy on xray, whose router lookups under
-  `ipifnonmatch`/`ipondemand` in `proxy-all` precede the route; on mihomo the
+  (`default-nameserver`), not mihomo's own four. Under
+  `ipondemand` in `proxy-all` a direct app's names do reach the proxy on xray,
+  whose router looks them up before the route is known; on mihomo the
   direct app's flow looks the name up once through `direct-nameserver` and
   checks the address blocks against what it gets, so the names stay direct,
   and a name a block names is refused before any lookup. A server's own hostname
@@ -113,32 +114,74 @@ set by the app process would not.
 
 ## domainStrategy: privacy and matching
 
-`asis` (the default) never resolves for routing. `ipifnonmatch` and
-`ipondemand` make xray's router resolve domain-form requests so IP rules can
-match them. In `proxy-all` those lookups travel through the proxy, as the
-names they are for will unless an address rule takes them, and `directServers`
-are left out (logged), so a direct tier's name is resolved through the proxy
-too when freedom dials it. In `direct-all` the direct resolvers answer them,
-direct, and a proxied name a tier lists after an address rule is looked up
-direct under `ipondemand`.
+A flow opened by a name, which is every flow under fake-ip and in proxy mode,
+has no address for a `geoip:` or CIDR entry to match. The strategy says when it
+gets one. A profile with no such entry looks nothing up.
 
-`ipifnonmatch` resolves a name that no domain rule matched; `ipondemand`
-resolves it at the first IP rule it meets. Under either of them:
+`asis` (the default) never looks a name up for routing: the entries by address
+take only flows that come with an address.
 
-* A `geoip:` or CIDR `block` or `proxy` entry takes a name when any of its
-  addresses is in it. For a flow a `process:` proxy entry sends through the
-  VPN, a `block` entry does so only under `ipondemand`: under `ipifnonmatch`
-  that flow's name is never looked up.
-* In `proxy-all` mode a `geoip:` or CIDR `direct` entry sends a flow direct
-  only to an address it holds. A name it covers only in part is refused, not
-  tunnelled: xray picks the outbound before it picks the address, and cannot
-  fall back from one outbound to another. A fully covered name goes direct.
-  With IPv6 on, a name whose AAAA address an IPv4-only list does not hold
-  counts as covered in part. In `direct-all` mode such a name goes direct, as
-  an unlisted one does.
-* Under `ipifnonmatch`, a name xray cannot resolve matches no rule and goes to
-  the first proxy server, whatever the mode. A profile with no `geoip:` or
-  CIDR entry resolves nothing.
+`ipifnonmatch`, on both engines, looks up a name that no entry by name took,
+once, and the entries by address read the answer:
+
+* **Who hears the name.** In `proxy-all` the general `servers` (`1.1.1.1` when
+  none is named), through the proxy only, so they see the server's address. In
+  `direct-all` the resolvers a direct dial asks anyway. Nobody else does: with
+  no resolver the proxy can reach (one on the local networks, on xray a
+  `+local`, `quic://`, `tls://` or `localhost` one, on mihomo any `system://`
+  or `dhcp://` one, or one with a `#` part of its own) no name is looked up,
+  and names are routed as under `asis`. The resolvers for direct names stay
+  what they are under `asis`. When a name has no answer after half a second, the
+  same resolvers are also asked for a random name under `.invalid`, to tell a
+  dead name from a silent resolver.
+* **How long it takes.** 1.5 s at most, however many resolvers there are, and
+  in practice the resolver's answer once per name while the engine's cache
+  holds it. A name nobody answers for costs its own flows that time and no
+  others. When the resolvers say nothing at all no flow waits; names are routed
+  as under `asis`, a few lookups go on behind them, and the first answer in time
+  brings the entries by address back.
+* **What counts as an answer.** Public IPv4 addresses. A private, loopback or
+  shared address in it is ignored, so a page cannot reach the local network
+  through a name of its own, whatever `geoip:private` says. A profile whose
+  entries by address hold no public IPv4 address looks nothing up. A name with
+  only IPv6 addresses is routed as under `asis`.
+* **Which flows.** TCP, and UDP to port 443, which is QUIC. UDP to other ports,
+  calls and games among it, is routed as under `asis`: such an app talks to
+  several hosts from one socket and would change its address in the middle. So
+  a call or a game in a country sent direct goes through the proxy unless an
+  entry by name takes it, and an entry by address does not block it by its name.
+  On xray's proxy port no UDP meets the entries, QUIC neither: its SOCKS server
+  keeps all of a client's datagrams on the route of the first.
+* **Which entry takes it.** The first in order that holds any of the addresses,
+  so a blocked address refuses the site unless an earlier entry took it. In
+  `proxy-all` a site sent direct is dialed at the address the entry holds and
+  not looked up again: a site with addresses in and out of a country opens at
+  the one in it, in the narrowest entry when several hold one. When that
+  address does not answer, the site does not open while the DNS answer lasts. A
+  name sent to a server goes there as a name.
+* **What stays as it is.** The apps `process:` entries send direct or through
+  the VPN: their names are not looked up for routing. A name nothing takes goes
+  to the mode's outcome, with a pool to the server the pool selects.
+* On mihomo an app's UDP socket stays with the outbound of its first datagram.
+  One that sends to a second site after its first, on port 443, went direct by
+  address starts over as under `asis`; the datagram that shows it can be lost.
+* On mihomo a lookup holds the running config, so a change of it in proxy mode
+  can wait out the 1.5 s.
+
+`ipondemand`, on xray alone (mihomo fails the start), has xray's router look a
+name up at the first entry by address it meets. In `proxy-all` those lookups
+travel through the proxy, to a resolver on the local networks direct, and
+`directServers` are left out (logged), so a direct tier's name is resolved
+through the proxy too when freedom dials it. In `direct-all` the direct
+resolvers answer them, direct, also for a proxied name a tier lists after an
+address rule. A `geoip:` or CIDR `block` or `proxy` entry takes a name when any
+of its addresses is in it, for a flow a `process:` proxy entry sends through
+the VPN too. In `proxy-all` a `direct` one sends a flow direct only to an
+address it holds, and a name it covers in part is refused: xray picks the
+outbound before the address and cannot fall back. With IPv6 on, a name whose
+AAAA address an IPv4-only list does not hold counts as covered in part. In
+`direct-all` such a name goes direct, as an unlisted one does. A name xray
+cannot resolve meets the entries by name alone.
 
 ## Per-process rules are tier-blind on desktop
 
