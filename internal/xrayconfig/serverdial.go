@@ -17,6 +17,31 @@ type ServerDialTarget struct {
 	Via  string // previous hop's outbound tag; "" = dial from the device
 }
 
+// A standalone managed probe has no session to dispatch Via. Keep its
+// internal hops on the probe and bind only the physical dial to the route.
+func BuildManagedProbe(link string) (*BuildResult, error) {
+	res, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
+	if err != nil {
+		return nil, err
+	}
+	for i := range res.Config.OutboundConfigs {
+		ob := &res.Config.OutboundConfigs[i]
+		target, ok := res.ServerDials[ob.Tag]
+		if !ok {
+			continue
+		}
+		if target.Via == "" {
+			res.Servers[0] = target.Host
+			continue
+		}
+		if err := setDialerProxy(ob, target.Via); err != nil {
+			return nil, err
+		}
+		delete(res.ServerDials, ob.Tag)
+	}
+	return res, nil
+}
+
 func (res *BuildResult) recordServerDial(ob *xrayConf.OutboundDetourConfig, link, host, via string) {
 	if res.ServerDials != nil {
 		res.ServerDials[ob.Tag] = ServerDialTarget{Tag: ob.Tag, Link: link, Host: host, Via: via}
@@ -89,7 +114,20 @@ func XHTTPDownloadDial(ob *xrayConf.OutboundDetourConfig) (host string, secure b
 	if ob.StreamSetting == nil || ob.StreamSetting.Network == nil || string(*ob.StreamSetting.Network) != "xhttp" {
 		return "", false, nil, nil
 	}
-	if ob.StreamSetting.XHTTPSettings == nil || len(ob.StreamSetting.XHTTPSettings.Extra) == 0 {
+	if ob.StreamSetting.XHTTPSettings == nil {
+		return "", false, nil, nil
+	}
+	if download := ob.StreamSetting.XHTTPSettings.DownloadSettings; download != nil {
+		if download.Address == nil || download.Port == 0 {
+			return "", false, nil, owntraffic.Unsupported
+		}
+		host = download.Address.String()
+		if download.Address.Family().IsIP() {
+			host = download.Address.IP().String()
+		}
+		return host, download.Security == "tls" || download.Security == "reality", download.FinalMask, nil
+	}
+	if len(ob.StreamSetting.XHTTPSettings.Extra) == 0 {
 		return "", false, nil, nil
 	}
 	_, _, stream, err := parseXHTTPDownloadSettings(ob.StreamSetting.XHTTPSettings.Extra)
@@ -138,7 +176,7 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMa
 		ob.StreamSetting = &xrayConf.StreamConfig{}
 	}
 	stream := ob.StreamSetting
-	if hasTransportMask(stream.FinalMask) {
+	if hasTransportMask(stream.FinalMask) && checkFinalMask(stream.FinalMask) != nil {
 		return owntraffic.Unsupported
 	}
 	if stream.TLSSettings != nil && echQueries(stream.TLSSettings.ECHConfigList) {
@@ -146,7 +184,7 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMa
 	}
 	if stream.Network != nil {
 		switch string(*stream.Network) {
-		case "tcp", "raw", "grpc", "httpupgrade", hysteriaTransport:
+		case "tcp", "raw", "grpc", "httpupgrade", "kcp", hysteriaTransport:
 		case "websocket":
 			if browserDialerEnabled() {
 				return owntraffic.Unsupported
@@ -154,6 +192,18 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMa
 		case "xhttp":
 			if browserDialerEnabled() || stream.XHTTPSettings == nil {
 				return owntraffic.Unsupported
+			}
+			if child := stream.XHTTPSettings.DownloadSettings; child != nil {
+				if checkFinalMask(child.FinalMask) != nil || child.TLSSettings != nil && echQueries(child.TLSSettings.ECHConfigList) {
+					return owntraffic.Unsupported
+				}
+				if child.SocketSettings == nil {
+					child.SocketSettings = &xrayConf.SocketConfig{}
+				}
+				child.SocketSettings.Interface = downloadMarker
+				child.SocketSettings.DialerProxy = ""
+				child.SocketSettings.Penetrate = false
+				leaveOutLookups(child.SocketSettings)
 			}
 			if len(stream.XHTTPSettings.Extra) != 0 {
 				extra, err := markManagedXHTTPExtra(stream.XHTTPSettings.Extra, downloadMarker)

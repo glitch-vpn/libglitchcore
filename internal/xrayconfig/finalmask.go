@@ -41,6 +41,8 @@ const (
 	// Each sudoku or gecko sends several times what it is given.
 	maxMultiplyingMasks = 2
 	maxQUICWindow       = 64 << 20
+	// The same for each gRPC stream.
+	maxGRPCWindow = 8 << 20
 	// What quic-go reads a packet into.
 	quicPacketBuffer = 1452
 )
@@ -209,13 +211,32 @@ func leaveOutUnused(mask *xrayConf.FinalMask, quic bool) {
 	}
 }
 
+// settleMasks keeps of a stream's masks what it runs, and refuses those it cannot
+// run.
+func settleMasks(stream *xrayConf.StreamConfig) error {
+	pace, mask := stream.KCPSettings, stream.FinalMask
+	leaveOutUnused(mask, pace != nil || stream.XHTTPSettings != nil && xhttpRunsQUIC(stream))
+	if err := checkFinalMask(mask); err != nil {
+		return err
+	}
+	if pace != nil {
+		if mask != nil {
+			mask.QuicParams = nil
+		}
+		boundKCPPace(pace, mask)
+	}
+	if stream.GRPCSettings != nil && stream.Security == "" && deadlocksPlainGRPC(mask) {
+		return linkverdict.New(linkverdict.Unsupported, "a custom header is not supported over gRPC without TLS")
+	}
+	return nil
+}
+
 // maskOwnDatagrams gives a Shadowsocks stream the UDP masks its transport has no
 // use for: the server takes datagrams beside the stream, through the same masks.
 // A noise goes, since that server would read it as a client's first packet.
-func maskOwnDatagrams(stream *xrayConf.StreamConfig, q url.Values) error {
-	mask, err := linkFinalMask(q)
-	if err != nil || mask == nil || len(stream.FinalMask.Udp) != 0 {
-		return err
+func maskOwnDatagrams(stream *xrayConf.StreamConfig, mask *xrayConf.FinalMask) error {
+	if mask == nil || len(stream.FinalMask.Udp) != 0 {
+		return nil
 	}
 	mask.Tcp = nil
 	leaveOutUnused(mask, true)

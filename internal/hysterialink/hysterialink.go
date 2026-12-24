@@ -105,6 +105,12 @@ type finalMask struct {
 	}
 }
 
+// ReadFinalMask reads fm for a server whose other settings are written elsewhere.
+func ReadFinalMask(port int, fm string) (Link, error) {
+	l := Link{Port: port, Query: url.Values{"fm": {fm}}}
+	return l, l.readSettings("")
+}
+
 func (l *Link) readSettings(addressPorts string) error {
 	q := l.Query
 	first := func(keys ...string) string {

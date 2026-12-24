@@ -3,18 +3,60 @@
 package xraydialer
 
 import (
+	"context"
 	"errors"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	"github.com/xtls/xray-core/app/proxyman"
 	xrayNet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/proxy"
+	xrayHTTP "github.com/xtls/xray-core/proxy/http"
+	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
 )
+
+type relayHandler struct {
+	outbound.Handler
+	client proxy.Outbound
+}
+
+func (r relayHandler) GetOutbound() proxy.Outbound { return r.client }
+
+func TestInstanceSocketRelayResolution(t *testing.T) {
+	if dialContent(relayHandler{client: &wireguard.Handler{}}).SkipDNSResolve {
+		t.Fatal("WireGuard would use its own remote resolver")
+	}
+	if !dialContent(relayHandler{}).SkipDNSResolve {
+		t.Fatal("the relay should receive the destination name")
+	}
+}
+
+func TestProbeHTTPChainDoesNotShareTheDestinationCache(t *testing.T) {
+	server := xrayNet.ParseAddress("127.0.0.1")
+	proxy := &xrayHTTP.ClientConfig{Server: &protocol.ServerEndpoint{Address: xrayNet.NewIPOrDomain(server), Port: 443}}
+	stream := &internet.StreamConfig{SocketSettings: &internet.SocketConfig{DialerProxy: "relay"}}
+	ob := &xrayCore.OutboundHandlerConfig{ProxySettings: serial.ToTypedMessage(proxy), SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{StreamSettings: stream})}
+	sockets, err := bindProbeSockets(&xrayCore.Config{Outbound: []*xrayCore.OutboundHandlerConfig{ob}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sockets.Close()
+	msg, err := ob.ProxySettings.GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.(*xrayHTTP.ClientConfig).Server.Address.AsAddress().String() == server.String() {
+		t.Fatal("chain shares the global HTTP/2 cache with a direct dial")
+	}
+}
 
 func TestInstanceSocketResetClosesTCPAndUDP(t *testing.T) {
 	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil, nil)
@@ -156,13 +198,25 @@ func TestProbeCloseLeavesASessionsSocketsOpen(t *testing.T) {
 // A custom header tells QUIC the whole length of what it read, so a datagram
 // QUIC has no room for must not reach it.
 func TestAnswerPastQUICsBufferIsDropped(t *testing.T) {
+	t.Run("session", func(t *testing.T) { checkAnswerSize(t, false) })
+	t.Run("managed", func(t *testing.T) { checkAnswerSize(t, true) })
+}
+
+func checkAnswerSize(t *testing.T, managed bool) {
 	sockets, err := BindSessionSockets(&xrayCore.Config{}, &xrayconfig.BuildResult{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(sockets.Close)
 	header := &custom.UDPConfig{Client: []*custom.UDPItem{{Rand: 4}}, Server: []*custom.UDPItem{{Packet: []byte("ok")}}}
-	stream := &internet.StreamConfig{Udpmasks: []*serial.TypedMessage{serial.ToTypedMessage(header)}}
+	stream := &internet.StreamConfig{ProtocolName: "splithttp", Udpmasks: []*serial.TypedMessage{serial.ToTypedMessage(header)}}
+	if managed {
+		marker, release := registerManagedSocket(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}, socketPolicy{})
+		t.Cleanup(release)
+		stream.SocketSettings = &internet.SocketConfig{Interface: marker}
+	}
 	if err := sockets.markStream(stream, instanceSocketDial{sockets: sockets}); err != nil {
 		t.Fatal(err)
 	}

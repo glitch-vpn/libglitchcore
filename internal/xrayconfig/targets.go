@@ -42,8 +42,6 @@ func routeIDs(tiers []routing.Tier) []string {
 	return ids
 }
 
-// chainableOnXray: xray's dialerProxy takes outbound handlers that dial over a
-// stream, which only these four protocols' outbounds are here.
 func chainableOnXray(link string) bool {
 	if vmesslink.IsLink(link) {
 		return true
@@ -51,7 +49,7 @@ func chainableOnXray(link string) bool {
 	// By the scheme alone: what else the link holds is the builder's to judge.
 	scheme, _, _ := strings.Cut(strings.TrimSpace(link), ":")
 	switch strings.ToLower(scheme) {
-	case "vless", "ss", "trojan":
+	case "vless", "ss", "trojan", "xray":
 		return true
 	default:
 		return false
@@ -62,7 +60,6 @@ func chainableOnXray(link string) bool {
 // and returns where each id routes to. Only what a route names is built, so
 // an unused target costs no lookup. The pool stays xray's first outbound.
 func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts BalancerOptions, firstHopResolver dialResolver) (map[string]target, error) {
-	res.TrafficTags = slices.Clone(res.OutboundTags)
 	ids := routeIDs(p.Tiers)
 	if len(ids) == 0 {
 		return nil, nil
@@ -70,17 +67,15 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 	named := map[string]target{}
 	var groupSelectors []string
 
-	dial := func(id, tag, link, via string) (*xrayConf.OutboundDetourConfig, error) {
+	dial := func(id, tag, link, via string) error {
 		resolve := dialResolver(keepHost)
 		if via == "" && res.ServerDials == nil {
 			resolve = firstHopResolver
 		}
-		ob, server, err := outboundFromLink(link, tag, resolve)
-		if err != nil {
-			return nil, fmt.Errorf("target %q: %w", id, err)
+		if _, err := res.addLink(link, tag, via, resolve); err != nil {
+			return fmt.Errorf("target %q: %w", id, err)
 		}
-		res.recordServerDial(ob, link, server, via)
-		return ob, nil
+		return nil
 	}
 
 	for _, id := range ids {
@@ -88,12 +83,9 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 		switch kind {
 		case routing.KindServerTarget:
 			tag := serverTagPrefix + id
-			ob, err := dial(id, tag, p.Targets.Link(id), "")
-			if err != nil {
+			if err := dial(id, tag, p.Targets.Link(id), ""); err != nil {
 				return nil, err
 			}
-			cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
-			res.TrafficTags = append(res.TrafficTags, tag)
 			named[id] = target{tag: tag}
 		case routing.KindGroupTarget:
 			group := p.Targets.Groups[slices.IndexFunc(p.Targets.Groups, func(g routing.TargetGroup) bool { return g.ID == id })]
@@ -103,12 +95,9 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 			}
 			for i, member := range group.Servers {
 				tag := fmt.Sprintf("%s%d", groupMemberSelector(id), i)
-				ob, err := dial(id, tag, p.Targets.Link(member), "")
-				if err != nil {
+				if err := dial(id, tag, p.Targets.Link(member), ""); err != nil {
 					return nil, err
 				}
-				cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
-				res.TrafficTags = append(res.TrafficTags, tag)
 			}
 			balancer := groupBalancerPrefix + id
 			if cfg.RouterConfig == nil {
@@ -135,21 +124,12 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 			for i, hop := range chain.Hops {
 				link := p.Targets.Link(hop)
 				if !chainableOnXray(link) {
-					return nil, fmt.Errorf("target %q: %w", id, linkverdict.New(linkverdict.Unsupported, "xray chains only VLESS, VMess, Shadowsocks and Trojan servers"))
+					return nil, fmt.Errorf("target %q: %w", id, linkverdict.New(linkverdict.Unsupported, "xray chains only VLESS, VMess, Shadowsocks and Trojan servers or Xray documents"))
 				}
 				tag := fmt.Sprintf("%s%s-%d", chainHopTagPrefix, id, i)
-				ob, err := dial(id, tag, link, previous)
-				if err != nil {
+				if err := dial(id, tag, link, previous); err != nil {
 					return nil, err
 				}
-				if i > 0 && res.ServerDials == nil {
-					if err := setDialerProxy(ob, previous); err != nil {
-						return nil, fmt.Errorf("target %q: hop %d: %w", id, i+1, err)
-					}
-				} else if i == 0 {
-					res.TrafficTags = append(res.TrafficTags, tag)
-				}
-				cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
 				previous = tag
 			}
 			named[id] = target{tag: previous}

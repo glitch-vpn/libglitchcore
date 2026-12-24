@@ -1,5 +1,4 @@
-// Package xrayconfig builds Xray configs from vless://|vmess://|ss://|trojan:// links
-// and Hysteria2, socks and http proxy links.
+// Package xrayconfig builds Xray configs from share links and stored outbounds.
 // Multiple links -> balancer + Observatory (every balancing strategy requires it).
 package xrayconfig
 
@@ -20,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/xtls/xray-core/common/buf"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/infra/conf/cfgcommon/duration"
 
@@ -170,18 +170,13 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 	}
 
 	if len(clean) == 1 {
-		ob, server, err := outboundFromLink(clean[0], OutboundTag, resolve)
+		server, err := res.addLink(clean[0], OutboundTag, "", resolve)
 		if err != nil {
 			return nil, err
 		}
-		res.recordServerDial(ob, clean[0], server, "")
-		cfg.OutboundConfigs = []xrayConf.OutboundDetourConfig{*ob}
 		res.OutboundTags = []string{OutboundTag}
 		res.Servers = []string{server}
 		res.PoolLinks = clean
-		if linkHasVision(clean[0]) {
-			res.VisionTags[OutboundTag] = true
-		}
 		res.RouteTarget = OutboundTag
 		named, err := res.addNamed(cfg, routing, opts, resolve)
 		if err != nil {
@@ -199,7 +194,7 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 	var firstLeftOut error
 	for i, link := range clean {
 		tag := fmt.Sprintf("%s%d", proxyTagPrefix, i)
-		ob, server, berr := outboundFromLink(link, tag, resolve)
+		server, berr := res.addLink(link, tag, "", resolve)
 		if berr != nil {
 			berr = fmt.Errorf("link %d: %w", i, berr)
 			var unresolved unresolvedServerError
@@ -212,14 +207,9 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 			res.LeftOut++
 			continue
 		}
-		res.recordServerDial(ob, link, server, "")
-		cfg.OutboundConfigs = append(cfg.OutboundConfigs, *ob)
 		res.OutboundTags = append(res.OutboundTags, tag)
 		res.Servers = append(res.Servers, server)
 		res.PoolLinks = append(res.PoolLinks, link)
-		if linkHasVision(link) {
-			res.VisionTags[tag] = true
-		}
 	}
 	if len(res.OutboundTags) == 0 {
 		return nil, firstLeftOut
@@ -248,6 +238,38 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 	}
 	applyRouting(routing, cfg, balancerTag, true, named)
 	return res, nil
+}
+
+// addLink keeps dependencies out of the balancer and counts a chain just
+// once, at the outbound that actually opens the device socket.
+func (res *BuildResult) addLink(link, tag, via string, resolve dialResolver) (string, error) {
+	if documentlink.Scheme(link) == documentlink.Xray {
+		return res.addDocument(link, tag, via, resolve)
+	}
+	ob, host, err := outboundFromLink(link, tag, resolve)
+	if err != nil {
+		return "", err
+	}
+	if err := res.addHop(ob, link, host, via); err != nil {
+		return "", err
+	}
+	if linkHasVision(link) {
+		res.VisionTags[tag] = true
+	}
+	return host, nil
+}
+
+func (res *BuildResult) addHop(ob *xrayConf.OutboundDetourConfig, link, host, via string) error {
+	if via == "" {
+		res.TrafficTags = append(res.TrafficTags, ob.Tag)
+	} else if res.ServerDials == nil {
+		if err := setDialerProxy(ob, via); err != nil {
+			return err
+		}
+	}
+	res.recordServerDial(ob, link, host, via)
+	res.Config.OutboundConfigs = append(res.Config.OutboundConfigs, *ob)
+	return nil
 }
 
 // outboundFromLink also returns the server host.
@@ -340,9 +362,8 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 		return nil, "", fmt.Errorf("vless: %w", gap)
 	}
 	flow := strings.TrimSpace(q.Get("flow"))
-	if (flow == "xtls-rprx-vision" || flow == "xtls-rprx-vision-udp443") && encryption == vlessencryption.None &&
-		(*stream.Network != "tcp" || stream.Security == "" || stream.TCPSettings != nil) {
-		return nil, "", linkverdict.New(linkverdict.Unsupported, "without VLESS encryption, VLESS Vision requires TLS or REALITY directly over TCP")
+	if err := checkVision(flow, encryption, stream); err != nil {
+		return nil, "", err
 	}
 	vlessSettings := &xrayConf.VLessOutboundConfig{
 		Address:    &xrayConf.Address{Address: xrayNet.ParseAddress(addrForDial)},
@@ -363,33 +384,38 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	return ob, host, nil
 }
 
+func checkVision(flow, encryption string, stream *xrayConf.StreamConfig) error {
+	if (flow == "xtls-rprx-vision" || flow == "xtls-rprx-vision-udp443") && encryption == vlessencryption.None &&
+		(*stream.Network != "tcp" || stream.Security == "" || wearsHTTPHeader(stream.TCPSettings)) {
+		return linkverdict.New(linkverdict.Unsupported, "without VLESS encryption, VLESS Vision requires TLS or REALITY directly over TCP")
+	}
+	return nil
+}
+
+func wearsHTTPHeader(tcp *xrayConf.TCPConfig) bool {
+	var header struct{ Type string }
+	return tcp != nil && json.Unmarshal(tcp.HeaderConfig, &header) == nil && strings.EqualFold(header.Type, "http")
+}
+
 func httpHeader(host string, q url.Values) (*xrayConf.TCPConfig, error) {
-	// Xray picks one path and one Host independently. The whole request
-	// must fit its 8 KiB buffer or the writer panics.
-	list := func(value, fallback string) (xrayConf.StringList, int) {
+	list := func(value, fallback string) xrayConf.StringList {
 		var items xrayConf.StringList
-		longest := 0
 		for item := range strings.SplitSeq(value, ",") {
 			if item = strings.TrimSpace(item); item != "" {
 				items = append(items, item)
-				longest = max(longest, len(item))
 			}
 		}
 		if len(items) == 0 {
-			return xrayConf.StringList{fallback}, len(fallback)
+			return xrayConf.StringList{fallback}
 		}
-		return items, longest
+		return items
 	}
-	paths, pathLen := list(q.Get("path"), "/")
-	hosts, hostLen := list(q.Get("host"), host)
+	paths, hosts := list(q.Get("path"), "/"), list(q.Get("host"), host)
 	for _, text := range slices.Concat(paths, hosts) {
 		breaksLine := func(r rune) bool { return r <= ' ' || r == 0x7f }
 		if !utf8.ValidString(text) || strings.ContainsFunc(text, breaksLine) {
 			return nil, linkverdict.New(linkverdict.Invalid, "invalid TCP HTTP header")
 		}
-	}
-	if pathLen+hostLen+len("GET  HTTP/1.1\r\nHost: \r\n\r\n") > 8192 {
-		return nil, linkverdict.New(linkverdict.Invalid, "invalid TCP HTTP header")
 	}
 	header, _ := json.Marshal(map[string]any{
 		"type": "http",
@@ -397,7 +423,35 @@ func httpHeader(host string, q url.Values) (*xrayConf.TCPConfig, error) {
 			Path: paths, Headers: map[string]*xrayConf.StringList{"Host": &hosts},
 		},
 	})
+	if !requestFits(header) {
+		return nil, linkverdict.New(linkverdict.Invalid, "invalid TCP HTTP header")
+	}
 	return &xrayConf.TCPConfig{HeaderConfig: header}, nil
+}
+
+// Xray writes a random choice from each list into one fixed-size buffer,
+// and panics when it does not fit.
+func requestFits(raw json.RawMessage) bool {
+	var header struct{ Request xrayConf.AuthenticatorRequest }
+	if json.Unmarshal(raw, &header) != nil {
+		return false
+	}
+	r, err := header.Request.Build()
+	if err != nil {
+		return false
+	}
+	longest := func(list []string) int {
+		n := 0
+		for _, v := range list {
+			n = max(n, len(v))
+		}
+		return n
+	}
+	size := len(r.GetMethodValue()) + longest(r.Uri) + len(r.GetFullVersion()) + len("  \r\n\r\n")
+	for _, h := range r.Header {
+		size += len(h.Name) + longest(h.Value) + len(": \r\n")
+	}
+	return size <= buf.Size
 }
 
 // choosesCipherSuites tells whether a list names a suite that TLS lets a client
@@ -586,22 +640,22 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			return nil, nil, err
 		}
 	}
-	leaveOutUnused(stream.FinalMask, stream.KCPSettings != nil || stream.XHTTPSettings != nil && xhttpRunsQUIC(stream))
-	if err := checkFinalMask(stream.FinalMask); err != nil {
+	if err := settleMasks(stream); err != nil {
 		return nil, nil, err
 	}
-	if stream.KCPSettings != nil {
-		boundKCPPace(stream.KCPSettings, stream.FinalMask)
-	}
-	if stream.GRPCSettings != nil && stream.Security == "" && deadlocksPlainGRPC(stream.FinalMask) {
-		return nil, nil, linkverdict.New(linkverdict.Unsupported, "a custom header is not supported over gRPC without TLS")
-	}
-
-	// TCP keepalive to prevent carrier NAT timeout on idle connections.
-	stream.SocketSettings = &xrayConf.SocketConfig{
-		TCPKeepAliveInterval: 15,
-	}
+	keepAlive(stream)
 	return stream, gap, nil
+}
+
+// keepAlive keeps a carrier's NAT from forgetting an idle connection, unless the
+// stream has a pace of its own.
+func keepAlive(stream *xrayConf.StreamConfig) {
+	if stream.SocketSettings == nil {
+		stream.SocketSettings = &xrayConf.SocketConfig{}
+	}
+	if socket := stream.SocketSettings; socket.TCPKeepAliveInterval == 0 && socket.TCPKeepAliveIdle == 0 {
+		socket.TCPKeepAliveInterval = 15
+	}
 }
 
 // lookupIPv4 is the resolver preResolveIPv4 asks; tests replace it.
@@ -703,7 +757,12 @@ func outboundFromSS(link, tag string, resolve dialResolver) (*xrayConf.OutboundD
 	if err != nil {
 		return nil, "", fmt.Errorf("shadowsocks: %w", err)
 	}
-	if err := maskOwnDatagrams(stream, server.Params); err != nil {
+	// Settling the stream has taken these out of its own.
+	own, err := linkFinalMask(server.Params)
+	if err != nil {
+		return nil, "", fmt.Errorf("shadowsocks: %w", err)
+	}
+	if err := maskOwnDatagrams(stream, own); err != nil {
 		return nil, "", fmt.Errorf("shadowsocks: %w", err)
 	}
 	if err := server.WithoutPlugin(); err != nil {

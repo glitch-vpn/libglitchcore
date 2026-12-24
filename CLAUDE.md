@@ -6,7 +6,8 @@ Rules for agents working in this repository. These override default behaviour.
 
 libglitchcore is a Go library built as a C shared library (`-buildmode=c-shared`)
 that runs VPN engines behind one FFI surface: **xray** (VLESS / VMess /
-Trojan / Shadowsocks / Hysteria2 / SOCKS5 / HTTP) and **mihomo**
+Trojan / Shadowsocks / Hysteria2 / SOCKS5 / HTTP, and WireGuard from a stored
+outbound) and **mihomo**
 (Hysteria2, TUIC, AnyTLS, WireGuard and AmneziaWG). It is
 consumed by the Flutter plugin
 `glitch-vpn/glitch_vpn_core_plugin`, which downloads release binaries pinned by
@@ -85,7 +86,7 @@ session_guard_android.go   # binds those calls: the session guard and the sessio
 internal/
   core/                    # controller, engines, stats, liveness, ipresolve,
                            # session state, Windows service + IPC, platform TUN
-  xrayconfig/              # share links -> xray config (+ balancer/observatory)
+  xrayconfig/              # share links and stored Xray outbounds (document.go) -> xray config (+ balancer/observatory)
   mihomoconfig/            # share links -> mihomo config (+ proxy group)
   awgconfig/               # awg:// / wireguard:// / wg:// / INI parsing for mihomo
   serverinfo/              # link -> display identity for ServerEvent

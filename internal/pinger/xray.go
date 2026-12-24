@@ -60,18 +60,23 @@ func openXrayDialer(ctx context.Context, link string, resolveAtDial bool) (dialF
 }
 
 func XrayCandidateHost(candidate owntraffic.Candidate) (string, error) {
-	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{candidate.Link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
+	res, err := xrayconfig.BuildManagedProbe(candidate.Link)
 	if err != nil {
 		return "", owntraffic.Unsupported
 	}
-	if err := xrayconfig.MarkManagedServerDial(&res.Config.OutboundConfigs[0], "", ""); err != nil {
-		return "", err
+	for i := range res.Config.OutboundConfigs {
+		ob := &res.Config.OutboundConfigs[i]
+		if _, ok := res.ServerDials[ob.Tag]; ok {
+			if err := xrayconfig.MarkManagedServerDial(ob, "", ""); err != nil {
+				return "", err
+			}
+		}
 	}
 	return res.Servers[0], nil
 }
 
 func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) owntraffic.Dial) (*Dialer, error) {
-	res, err := xrayconfig.BuildConfigWithManagedServerDials([]string{link}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "none")
+	res, err := xrayconfig.BuildManagedProbe(link)
 	if err != nil {
 		return nil, owntraffic.Unsupported
 	}

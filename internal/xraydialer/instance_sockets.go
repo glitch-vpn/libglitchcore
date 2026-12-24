@@ -4,6 +4,7 @@ package xraydialer
 
 import (
 	"context"
+	"crypto/rand"
 	"net"
 	"runtime"
 	"slices"
@@ -17,6 +18,8 @@ import (
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	xrayCore "github.com/xtls/xray-core/core"
+	xrayHTTP "github.com/xtls/xray-core/proxy/http"
+	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/kcp"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
@@ -34,6 +37,8 @@ type instanceSocketDial struct {
 	hasOptions    bool
 	session       bool
 	via           string
+	alias         string          // the address Xray dials in place of server
+	server        xrayNet.Address // nil where Xray dials the server's own
 	widestAnswer  int
 	mkcp          bool
 	echServer     string // the DNS server to ask, for the dial of an ECH lookup
@@ -127,12 +132,66 @@ func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocke
 		if sender.StreamSettings == nil {
 			sender.StreamSettings = &internet.StreamConfig{}
 		}
-		if err := s.markStream(sender.StreamSettings, dial); err != nil {
+		route := dial
+		// Xray checks its global HTTP/2 cache by destination before
+		// dialing. A later hop must never reuse a direct connection.
+		if sender.StreamSettings.GetSocketSettings().GetDialerProxy() != "" && ob.ProxySettings.GetType() == serial.GetMessageType(&xrayHTTP.ClientConfig{}) {
+			msg, err := ob.ProxySettings.GetInstance()
+			if err != nil {
+				return err
+			}
+			proxy := msg.(*xrayHTTP.ClientConfig)
+			route.server = proxy.Server.Address.AsAddress()
+			route.alias = rand.Text() + ".invalid"
+			proxy.Server.Address = xrayNet.NewIPOrDomain(xrayNet.DomainAddress(route.alias))
+			ob.ProxySettings = serial.ToTypedMessage(proxy)
+		}
+		if err := hideWireGuardServer(ob, &route); err != nil {
+			return err
+		}
+		if err := s.markStream(sender.StreamSettings, route); err != nil {
 			return err
 		}
 		ob.SenderSettings = serial.ToTypedMessage(sender)
 	}
 	return nil
+}
+
+// An address no server has.
+const wireGuardAlias = "192.0.2.1"
+
+// hideWireGuardServer gives the device an address in place of its server's name.
+// Before the first dial the device looks a name up itself: outside the relay in
+// front of it, or through the very tunnel that waits for the answer.
+func hideWireGuardServer(ob *xrayCore.OutboundHandlerConfig, dial *instanceSocketDial) error {
+	if ob.ProxySettings.GetType() != serial.GetMessageType(&wireguard.DeviceConfig{}) {
+		return nil
+	}
+	msg, err := ob.ProxySettings.GetInstance()
+	if err != nil {
+		return err
+	}
+	device := msg.(*wireguard.DeviceConfig)
+	for _, peer := range device.Peers {
+		host, port, err := net.SplitHostPort(peer.Endpoint)
+		if err != nil {
+			return err
+		}
+		if net.ParseIP(host) != nil {
+			continue
+		}
+		dial.alias, dial.server = wireGuardAlias, xrayNet.DomainAddress(host)
+		peer.Endpoint = net.JoinHostPort(wireGuardAlias, port)
+	}
+	ob.ProxySettings = serial.ToTypedMessage(device)
+	return nil
+}
+
+func (dial instanceSocketDial) reveal(dst xrayNet.Destination) xrayNet.Destination {
+	if dial.server != nil && dst.Address.String() == dial.alias {
+		dst.Address = dial.server
+	}
+	return dst
 }
 
 func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanceSocketDial) error {
@@ -142,22 +201,23 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 	}
 	s.sudoku = append(s.sudoku, passwords...)
 	opts := stream.SocketSettings
+	if dial.widestAnswer, err = xrayconfig.WidestAnswer(stream); err != nil {
+		return err
+	}
+	transport := stream.GetEffectiveProtocol()
+	dial.mkcp = transport == kcp.ProtocolName
 	if entry, ok := managedSockets.Load(opts.GetInterface()); ok {
-		s.managed = append(s.managed, entry.(*managedSocket))
+		socket := entry.(*managedSocket)
+		socket.marked.Store(&dial)
+		s.managed = append(s.managed, socket)
 	} else {
-		if dial.session && opts != nil {
+		if opts != nil {
 			dial.via, opts.DialerProxy = opts.DialerProxy, ""
 		}
 		dial.interfaceName, dial.hasOptions = opts.GetInterface(), opts != nil
-		transport := stream.GetEffectiveProtocol()
-		dial.mkcp = transport == kcp.ProtocolName
 		dial.keepsClient = transport == "splithttp" || transport == hysteriaTransport
 		if transport == hysteriaTransport {
 			dial.hysteria = &hysteriaKey{sockets: s, dialing: make(chan struct{}, 1)}
-		}
-		var err error
-		if dial.widestAnswer, err = xrayconfig.WidestAnswer(stream); err != nil {
-			return err
 		}
 		if opts == nil {
 			opts = &internet.SocketConfig{}
@@ -261,11 +321,12 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 }
 
 func (d *managedSystemDialer) dialMarked(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig, marked instanceSocketDial) (net.Conn, error) {
+	dst = marked.reveal(dst)
 	if marked.via != "" {
 		conn, err := marked.sockets.dialSessionHop(ctx, dst, marked.via)
 		if err == nil && (marked.widestAnswer > 0 || marked.mkcp) && dst.Network == xrayNet.Network_UDP {
 			return &xrayNet.PacketConnWrapper{
-				PacketConn: marked.packets(&internet.FakePacketConn{Conn: conn}),
+				PacketConn: marked.packets(&internet.FakePacketConn{Conn: conn}, nil),
 				Dest:       &net.UDPAddr{IP: net.IPv4zero},
 			}, nil
 		}
@@ -306,14 +367,17 @@ func (d *managedSystemDialer) dialMarked(ctx context.Context, src xrayNet.Addres
 		if udp, ok := c.PacketConn.(*net.UDPConn); ok {
 			rememberSocket(s, udp, (*net.UDPConn).Close)
 		}
-		c.PacketConn = marked.packets(c.PacketConn)
+		c.PacketConn = marked.packets(c.PacketConn, c.Dest)
 	}
 	s.mu.Unlock()
 	return conn, nil
 }
 
 // packets is a socket as what reads and writes it can bear.
-func (dial instanceSocketDial) packets(conn net.PacketConn) net.PacketConn {
+func (dial instanceSocketDial) packets(conn net.PacketConn, server net.Addr) net.PacketConn {
+	if dial.alias == wireGuardAlias {
+		conn = onePeer{conn, server}
+	}
 	if dial.widestAnswer > 0 {
 		conn = boundedAnswers{conn, dial.widestAnswer}
 	}
@@ -321,6 +385,16 @@ func (dial instanceSocketDial) packets(conn net.PacketConn) net.PacketConn {
 		conn = lossyWrites{conn}
 	}
 	return conn
+}
+
+// onePeer sends to the server, whatever address a hidden name left the writer with.
+type onePeer struct {
+	net.PacketConn
+	server net.Addr
+}
+
+func (c onePeer) WriteTo(p []byte, _ net.Addr) (int, error) {
+	return c.PacketConn.WriteTo(p, c.server)
 }
 
 // boundedAnswers drops a datagram longer than its masks may be handed.

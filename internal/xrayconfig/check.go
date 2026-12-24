@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -16,6 +17,24 @@ import (
 // CheckLink checks the pool and named-hop builds without resolving or starting xray.
 func CheckLink(link, fingerprint string) (bool, error) {
 	link = strings.TrimSpace(link)
+	if documentlink.Scheme(link) == documentlink.Xray {
+		res := &BuildResult{Config: &xrayConf.Config{}, VisionTags: map[string]bool{}}
+		if _, err := res.addDocument(link, OutboundTag, "", keepHost); err != nil {
+			return false, err
+		}
+		for _, ob := range res.Config.OutboundConfigs {
+			// The WireGuard constructor starts a device. Its document
+			// reader validates and builds the client without starting it.
+			if ob.Protocol == "wireguard" {
+				continue
+			}
+			if checkOutbound(ob, []string{OutboundTag}, fingerprint) != nil {
+				return false, errDocumentSettings
+			}
+		}
+		last := &res.Config.OutboundConfigs[len(res.Config.OutboundConfigs)-1]
+		return setDialerProxy(last, chainHopTagPrefix+"check-0") == nil, nil
+	}
 	ob, _, err := outboundFromLink(link, OutboundTag, keepHost)
 	if err != nil {
 		return false, err

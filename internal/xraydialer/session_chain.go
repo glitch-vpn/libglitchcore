@@ -14,6 +14,8 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/proxy"
+	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/pipe"
 )
@@ -25,6 +27,17 @@ func (s *InstanceSockets) SetSession(inst *xrayCore.Instance) {
 // WaitForHops is called after Close has refused new chain dials.
 func (s *InstanceSockets) WaitForHops() {
 	s.hops.Wait()
+}
+
+// dialContent has the session look a destination up for WireGuard, whose own
+// lookup would go to another resolver. Other outbounds pass the name on.
+func dialContent(handler outbound.Handler) *session.Content {
+	if h, ok := handler.(proxy.GetOutbound); ok {
+		if _, ok := h.GetOutbound().(*wireguard.Handler); ok {
+			return &session.Content{}
+		}
+	}
+	return &session.Content{SkipDNSResolve: true}
 }
 
 // Detached transport retries must look up chain hops in their own session.
@@ -44,6 +57,8 @@ func (s *InstanceSockets) dialSessionHop(ctx context.Context, dst xrayNet.Destin
 	}
 	outbounds := append(slices.Clone(session.OutboundsFromContext(ctx)), &session.Outbound{Target: dst, Tag: via})
 	ctx = session.ContextWithOutbounds(context.WithoutCancel(ctx), outbounds)
+	// The hop looks the name up at its own end, WireGuard through its tunnel.
+	ctx = session.ContextWithContent(ctx, &session.Content{SkipDNSResolve: true})
 	uplink, upload := pipe.New(pipe.OptionsFromContext(ctx)...)
 	download, downlink := pipe.New(pipe.OptionsFromContext(ctx)...)
 	output := cnc.ConnectionOutputMulti(download)
