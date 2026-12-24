@@ -175,6 +175,7 @@ func applyTrafficBlockLocked(local bool, rec trafficBlockRecord) error {
 	if err != nil {
 		return err
 	}
+	_ = keepTunnelAddressInside()
 	spec := trafficBlockSpec(sid, local)
 	if err := installTrafficBlock(spec, rec); err != nil {
 		return err
@@ -201,15 +202,20 @@ func trafficBlockSpec(sid string, local bool) outsideTunnelSpec {
 }
 
 // noteTrafficBlockTunnel puts the tunnel's LUID into a block that is already
-// on, once the adapter exists. EngineStop does not call it: stopping the
+// on, once the adapter exists, and keeps the tunnel's address inside: a start
+// fails when that cannot be done while the block is on. EngineStop does not call it: stopping the
 // engine is not turning the block off.
 func noteTrafficBlockTunnel() error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
+	kept := keepTunnelAddressInside()
 	luid, err := desktopTunLUID()
 	if !trafficBlock.on {
 		sessionReplace.followTunnel(luid)
 		return nil
+	}
+	if kept != nil {
+		return kept
 	}
 	ready := err == nil && luid != 0
 	next := trafficBlock.spec
@@ -1370,9 +1376,11 @@ func (m *filterMem) add(c outsideTunnelCondition, users map[string]*userSD, pin 
 			Value:     uintptr(unsafe.Pointer(sd.blob)),
 		})
 	case "interface":
-		luid := new(uint64)
-		*luid = c.LUID
-		m.point(conditionIPLocalInterface, fwpMatchEqual, fwpUint64Type, unsafe.Pointer(luid), luid)
+		m.luidCond(conditionIPLocalInterface, c.LUID)
+	case "nextHop":
+		m.luidCond(conditionIPNextHopInterface, c.LUID)
+	case "arrival":
+		m.luidCond(conditionIPArrivalInterface, c.LUID)
 	case "connectorless":
 		m.inlineCond(conditionL2Flags, fwpMatchFlagsNoneSet, fwpUint32Type, fwpL2ConnectorPresent)
 	case "etherType":
@@ -1427,6 +1435,12 @@ func (m *filterMem) point(field windows.GUID, match, valueType uint32, p unsafe.
 		ValueType: valueType,
 		Value:     uintptr(p),
 	})
+}
+
+func (m *filterMem) luidCond(field windows.GUID, value uint64) {
+	luid := new(uint64)
+	*luid = value
+	m.point(field, fwpMatchEqual, fwpUint64Type, unsafe.Pointer(luid), luid)
 }
 
 func (m *filterMem) inlineCond(field windows.GUID, match, valueType, value uint32) {

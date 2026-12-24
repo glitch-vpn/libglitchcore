@@ -12,12 +12,15 @@ package core
 
 // Traffic-block filter weights. A higher weight is decided first inside the
 // sublayer, so the service permit beats the port-53 block, and that block
-// beats a LAN permit: DNS to a private resolver stays off the tunnel.
+// beats a LAN permit: DNS to a private resolver stays off the tunnel. A fake
+// address means something in the tunnel alone, to the service too.
 const (
-	outsideTunnelWeightService  = 15
-	outsideTunnelWeightTun      = 14
+	outsideTunnelWeightTun      = 15
+	outsideTunnelWeightFake     = 14
+	outsideTunnelWeightService  = 13
 	outsideTunnelWeightLoopback = 13
 	outsideTunnelWeightDNS      = 12
+	outsideTunnelWeightAstray   = 12
 	outsideTunnelWeightDHCP     = 11
 	outsideTunnelWeightLAN      = 10
 	outsideTunnelWeightBlock    = 0
@@ -46,7 +49,9 @@ type outsideTunnelSpec struct {
 }
 
 // outsideTunnelCondition is one match. The same Field repeated on one filter
-// is a logical OR; different fields are a logical AND.
+// is a logical OR; different fields are a logical AND. "interface" is the one
+// that has the local address, "nextHop" the one a packet leaves by, "arrival"
+// the one it came in by.
 type outsideTunnelCondition struct {
 	Field string
 	Text  string
@@ -130,10 +135,8 @@ func liveServiceSpec(spec outsideTunnelSpec, sid string) outsideTunnelSpec {
 	return spec
 }
 
-// outsideTunnelFilters is the persistent set: the service at 15, the tunnel
-// at 14, loopback at 13, remote port 53 blocked at 12, DHCP and NDP at 11,
-// LAN and the hotspot at 10 when asked, and a block of everything else at 0,
-// on the ALE layers, with a separate Ethernet frame set.
+// outsideTunnelFilters is the persistent set on the ALE layers, in the order of
+// the weights, with a separate Ethernet frame set.
 func outsideTunnelFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
 	var filters []outsideTunnelFilter
 	if spec.ServiceSID != "" {
@@ -143,6 +146,14 @@ func outsideTunnelFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
 	}
 	if spec.TunLUID != 0 {
 		filters = append(filters, onAllLayers("permit tunnel", outsideTunnelWeightTun, true, false, []outsideTunnelCondition{
+			{Field: "interface", LUID: spec.TunLUID},
+			{Field: "nextHop", LUID: spec.TunLUID},
+		})...)
+		filters = append(filters, onAllLayers("permit tunnel arrivals", outsideTunnelWeightTun, true, false, []outsideTunnelCondition{
+			{Field: "interface", LUID: spec.TunLUID},
+			{Field: "arrival", LUID: spec.TunLUID},
+		})...)
+		filters = append(filters, onAllLayers("block tunnel astray", outsideTunnelWeightAstray, false, false, []outsideTunnelCondition{
 			{Field: "interface", LUID: spec.TunLUID},
 		})...)
 	}
@@ -208,6 +219,12 @@ func outsideTunnelBaseFilters(spec outsideTunnelSpec) []outsideTunnelFilter {
 		{Field: "protocol", Text: "udp"},
 		{Field: "protocol", Text: "tcp"},
 	})...)
+	for _, layer := range []string{outsideTunnelConnect6, outsideTunnelAccept6} {
+		filters = append(filters, outsideTunnelFilter{
+			Name: "block fake addresses", Layer: layer, Weight: outsideTunnelWeightFake,
+			Conditions: []outsideTunnelCondition{{Field: "remoteAddr", Text: fakeIPv6Pools.String()}},
+		})
+	}
 	filters = append(filters, dhcpFilters()...)
 	filters = append(filters, ndpFilters()...)
 	if spec.LocalNetworks {

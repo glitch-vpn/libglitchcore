@@ -10,7 +10,102 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
+
+// No test but the one of real packets touches an adapter.
+func init() { keepTunnelAddressInside = func() error { return nil } }
+
+// countKept counts the times the tunnel's address is kept inside, each of which
+// ends with err.
+func countKept(t *testing.T, err error) *int {
+	t.Helper()
+	kept, previous := new(int), keepTunnelAddressInside
+	keepTunnelAddressInside = func() error {
+		*kept++
+		return err
+	}
+	t.Cleanup(func() { keepTunnelAddressInside = previous })
+	return kept
+}
+
+func TestTunnelAddressIsKeptInsideWithTheFilters(t *testing.T) {
+	refused := errors.New("refused")
+	kept := countKept(t, refused)
+	at := func(moment string, want int) {
+		t.Helper()
+		if *kept != want {
+			t.Errorf("%s: kept inside %d times, want %d", moment, *kept, want)
+		}
+	}
+	useFakeFilterSessions(t)
+	askReplaceHold(t, 10)
+	at("a hold is laid", 1)
+	turn := useFakeSwitch(t, &fakeReplaceFilters{})
+	checkTrafficBlock()
+	at("the watcher looks with the switch off", 2)
+	endReplaceHold("the test ends it")
+	if err := noteTrafficBlockTunnel(); err != nil {
+		t.Errorf("a start with the switch off failed: %v", err)
+	}
+	at("a session starts", 3)
+	previous := installTrafficBlock
+	installTrafficBlock = func(spec outsideTunnelSpec, record trafficBlockRecord) error {
+		at("before the switch's filters", 4)
+		return previous(spec, record)
+	}
+	if err := turn(true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := noteTrafficBlockTunnel(); !errors.Is(err, refused) {
+		t.Errorf("a start with the switch on whose address is not kept inside = %v", err)
+	}
+	at("a session starts under the switch", 5)
+}
+
+func TestKeepAddressInside(t *testing.T) {
+	refused := errors.New("refused")
+	for _, tc := range []struct {
+		name          string
+		forward, weak bool
+		refuse        winipcfg.AddressFamily // the family that fails to be written
+		unread        winipcfg.AddressFamily // the family that fails to be read
+		writes        int
+	}{
+		{name: "both off", writes: 0},
+		{name: "forwarding on", forward: true, writes: 2},
+		{name: "weak host sends on", weak: true, writes: 2},
+		{name: "IPv4 cannot be written", forward: true, weak: true, refuse: windows.AF_INET, writes: 1},
+		{name: "IPv6 cannot be written", forward: true, weak: true, refuse: windows.AF_INET6, writes: 1},
+		{name: "IPv4 cannot be read", forward: true, unread: windows.AF_INET, writes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read, write := readIPInterface, writeIPInterface
+			t.Cleanup(func() { readIPInterface, writeIPInterface = read, write })
+			readIPInterface = func(_ winipcfg.LUID, family winipcfg.AddressFamily) (*winipcfg.MibIPInterfaceRow, error) {
+				if family == tc.unread {
+					return nil, refused
+				}
+				return &winipcfg.MibIPInterfaceRow{Family: family, ForwardingEnabled: tc.forward, WeakHostSend: tc.weak}, nil
+			}
+			writes := 0
+			writeIPInterface = func(row *winipcfg.MibIPInterfaceRow) error {
+				if row.Family == tc.refuse {
+					return refused
+				}
+				if row.ForwardingEnabled || row.WeakHostSend {
+					t.Errorf("family %d is written with forwarding %t, weak host sends %t", row.Family, row.ForwardingEnabled, row.WeakHostSend)
+				}
+				writes++
+				return nil
+			}
+			err := keepAddressInside(7)
+			if fails := tc.refuse != 0 || tc.unread != 0; writes != tc.writes || errors.Is(err, refused) != fails {
+				t.Errorf("%d families written, want %d; error %v", writes, tc.writes, err)
+			}
+		})
+	}
+}
 
 // useFakeSwitch lets the switch go on and off with no filtering engine, and
 // records both among the hold's calls.
