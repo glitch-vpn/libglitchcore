@@ -34,6 +34,20 @@ func validateProxyTLS(p map[string]any) error {
 	return validateCertPin(p)
 }
 
+// realityFingerprint replaces a hello that REALITY servers turn away with
+// chrome's. Since Xray 26.9.9 they refuse one without an X25519MLKEM768 share.
+// mihomo's random can settle on ios, which has none.
+func realityFingerprint(fp string) string {
+	switch fp {
+	case "chrome", "firefox", "safari":
+		return fp
+	}
+	if validLinkFingerprint(fp) {
+		return "chrome"
+	}
+	return fp
+}
+
 // The upstream lookup logs unknown inputs and initializes the random fingerprint.
 func validLinkFingerprint(fp string) bool {
 	switch fp {

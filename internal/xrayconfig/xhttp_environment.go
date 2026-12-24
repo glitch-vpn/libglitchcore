@@ -27,6 +27,25 @@ func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig
 	return &extra, nil
 }
 
+// xhttpDownloadStreamOf is the stream an XHTTP download opens for itself, nil
+// without one. It folds the link's extra into the settings, so that a change to
+// the stream reaches xray.
+func xhttpDownloadStreamOf(stream *xrayConf.StreamConfig) (*xrayConf.StreamConfig, error) {
+	xhttp := &stream.XHTTPSettings
+	if *xhttp == nil {
+		xhttp = &stream.SplitHTTPSettings
+	}
+	if *xhttp == nil {
+		return nil, nil
+	}
+	cfg, err := resolveXHTTPExtra(*xhttp)
+	if err != nil {
+		return nil, err
+	}
+	*xhttp = cfg
+	return cfg.DownloadSettings, nil
+}
+
 func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 	cfg, err := resolveXHTTPExtra(cfg)
 	if err != nil {

@@ -165,12 +165,12 @@ func TestVlessXHTTPDownload(t *testing.T) {
 
 func TestVlessXHTTPDownloadReality(t *testing.T) {
 	reality := `{"downloadSettings":{` + xhttpTestDownload + `,"security":"REALITY","realitySettings":{
-		"password":"` + xhttpTestRealityKey + `","shortId":"0123","serverName":"cert.example","fingerprint":"Chrome"
+		"password":"` + xhttpTestRealityKey + `","shortId":"0123","serverName":"cert.example","fingerprint":"iOS"
 	},"splithttpSettings":{"extra":{"headers":{"X-Test":"down"}}}}}`
 	got := xhttpTestOptions(t, url.QueryEscape(reality))
 	want := map[string]any{
 		"server": "down.example", "port": 8443, "tls": true, "servername": "cert.example",
-		"client-fingerprint": "chrome", "reality-opts": map[string]any{"public-key": xhttpTestRealityKey, "short-id": "0123"},
+		"client-fingerprint": "chrome", "reality-opts": map[string]any{"public-key": xhttpTestRealityKey, "short-id": "0123", "support-x25519mlkem768": true},
 		"headers":        map[string]string{"X-Test": "down"},
 		"reuse-settings": map[string]any{"max-connections": "3", "h-max-request-times": "600-900", "h-max-reusable-secs": "1800-3000"},
 	}
