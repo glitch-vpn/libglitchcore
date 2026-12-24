@@ -1,6 +1,7 @@
 package xrayconfig
 
 import (
+	"cmp"
 	"encoding/json"
 	"net"
 	"net/url"
@@ -64,7 +65,7 @@ func applyPlainDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfi
 	hosts := hostsWrapper(dns.NormalizedHosts())
 	// A DNS module with no server asks the system's, for the router too.
 	routerAsksSystem := (hosts != nil || dns.DisableIPv6) && routerResolves(prof) && prof.ResolvedMode() != ModeDirectAll
-	general, proxied := generalNameServers(servers, len(servers) > 0 || len(direct) > 0 || routerAsksSystem)
+	general, proxied := generalNameServers(servers, len(servers) > 0 || len(direct) > 0 || routerAsksSystem || sendsDatagramsAside(cfg))
 	// No fakedns here to fall through, so the split is expressed with
 	// per-server domain scopes. A proxy-scoped copy of the general list goes
 	// first: scopes are flat while routing is tiered, so a name an earlier
@@ -134,6 +135,9 @@ func routeModuleQueries(cfg *xrayConf.Config) {
 		}
 		rules = append(rules, fieldRule{InboundTag: []string{dnsInternalTag}, IP: routing.LocalNetworkCIDRs, OutboundTag: directTag}.raw())
 	}
+	if sendsDatagramsAside(cfg) {
+		askOverTCP(cfg.DNSConfig.Servers)
+	}
 	through := fieldRule{InboundTag: []string{dnsInternalTag}}
 	switch {
 	case slices.ContainsFunc(cfg.RouterConfig.Balancers, func(b *xrayConf.BalancingRule) bool { return b.Tag == balancerTag }):
@@ -145,6 +149,36 @@ func routeModuleQueries(cfg *xrayConf.Config) {
 		rules = append(rules, through.raw())
 	}
 	cfg.RouterConfig.RuleList = append(rules, cfg.RouterConfig.RuleList...)
+}
+
+// sendsDatagramsAside: Shadowsocks sends UDP to the server's own port, beside
+// the transport or the TLS of its link. Often only their web port is open to the
+// world, behind a CDN or a web server, and a query over UDP gets no answer.
+func sendsDatagramsAside(cfg *xrayConf.Config) bool {
+	return slices.ContainsFunc(cfg.OutboundConfigs, func(ob xrayConf.OutboundDetourConfig) bool {
+		stream := ob.StreamSetting
+		return ob.Protocol == "shadowsocks" && stream != nil &&
+			(stream.Security != "" || stream.Network != nil && *stream.Network != "tcp" && *stream.Network != "raw")
+	})
+}
+
+// askOverTCP turns to TCP the plain resolvers whose queries the proxy carries.
+func askOverTCP(servers []*xrayConf.NameServerConfig) {
+	for _, ns := range servers {
+		if ns.Tag != "" || !ns.Address.Family().IsIP() || onLocalNetwork(ns.Address.IP()) {
+			continue
+		}
+		port := cmp.Or(ns.Port, 53)
+		ns.Address = &xrayConf.Address{Address: xrayNet.ParseAddress("tcp://" + net.JoinHostPort(ns.Address.IP().String(), strconv.Itoa(int(port))))}
+		ns.Port = 0
+	}
+}
+
+func onLocalNetwork(ip net.IP) bool {
+	return slices.ContainsFunc(routing.LocalNetworkCIDRs, func(cidr string) bool {
+		_, network, err := net.ParseCIDR(cidr)
+		return err == nil && network.Contains(ip)
+	})
 }
 
 // routerResolves: the router's lookups ask the same resolvers freedom asks to

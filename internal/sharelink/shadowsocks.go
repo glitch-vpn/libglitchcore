@@ -17,6 +17,9 @@ import (
 type Shadowsocks struct {
 	Method, Password, Host string
 	Port                   int
+	// Params is the query: the SIP003 plugin, or the transport and TLS settings
+	// under the keys of a vless:// link, as panels write them.
+	Params url.Values
 }
 
 // A user info holding a '/' as written: "method:password" with no '@' before
@@ -43,8 +46,7 @@ func escapeUserInfoSlashes(link string) (string, error) {
 // ParseShadowsocks reads SIP002's URL form, its user info base64 or
 // percent-encoded (SIP022 asks for the latter), and the older
 // ss://BASE64(method:password@host:port). The fragment is a name and is not
-// read: a bad escape in it costs no server. A link asking for a SIP003 plugin
-// is refused, since no engine's builder carries one.
+// read: a bad escape in it costs no server.
 func ParseShadowsocks(link string) (Shadowsocks, error) {
 	link, _, _ = strings.Cut(strings.TrimSpace(link), "#")
 	link, err := escapeUserInfoSlashes(link)
@@ -99,10 +101,16 @@ func ParseShadowsocks(link string) (Shadowsocks, error) {
 		return s, linkverdict.New(linkverdict.Malformed, "missing cipher, password, server host or port for Shadowsocks")
 	}
 	// The query is split on '&' alone: a plugin's own options hold ';'.
-	if slices.ContainsFunc(ParseQuery(u.RawQuery)["plugin"], func(v string) bool { return v != "" }) {
-		return s, linkverdict.New(linkverdict.Unsupported, "Shadowsocks plugins are not supported")
-	}
+	s.Params = ParseQuery(u.RawQuery)
 	return s, nil
+}
+
+// WithoutPlugin refuses a server behind a SIP003 plugin.
+func (s Shadowsocks) WithoutPlugin() error {
+	if slices.ContainsFunc(s.Params["plugin"], func(v string) bool { return v != "" }) {
+		return linkverdict.New(linkverdict.Unsupported, "Shadowsocks plugins are not supported")
+	}
+	return nil
 }
 
 func decodeShadowsocksBase64(s string) (string, error) {

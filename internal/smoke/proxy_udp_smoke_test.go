@@ -119,6 +119,12 @@ func udpEchoes(relay string, datagram []byte) bool {
 // and, if granted, sends through the relay the server named.
 func socksUDPRelays(t *testing.T, port int, user, pass string, dst *net.UDPAddr) bool {
 	t.Helper()
+	return socksUDPEchoes(t, port, user, pass, socksUDPDatagram(dst, []byte("udp-probe")))
+}
+
+// socksUDPEchoes is socksUDPRelays for a datagram that holds udp-probe itself.
+func socksUDPEchoes(t *testing.T, port int, user, pass string, datagram []byte) bool {
+	t.Helper()
 	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 5*time.Second)
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
@@ -155,7 +161,7 @@ func socksUDPRelays(t *testing.T, port int, user, pass string, dst *net.UDPAddr)
 	if bound.Port == 0 {
 		bound.Port = port
 	}
-	return udpRoundTrip(bound.String(), dst)
+	return udpEchoes(bound.String(), datagram)
 }
 
 func anonymousUDPRelays(t *testing.T, port int, dst *net.UDPAddr) bool {

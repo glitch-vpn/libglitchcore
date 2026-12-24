@@ -209,6 +209,20 @@ func leaveOutUnused(mask *xrayConf.FinalMask, quic bool) {
 	}
 }
 
+// maskOwnDatagrams gives a Shadowsocks stream the UDP masks its transport has no
+// use for: the server takes datagrams beside the stream, through the same masks.
+// A noise goes, since that server would read it as a client's first packet.
+func maskOwnDatagrams(stream *xrayConf.StreamConfig, q url.Values) error {
+	mask, err := linkFinalMask(q)
+	if err != nil || mask == nil || len(stream.FinalMask.Udp) != 0 {
+		return err
+	}
+	mask.Tcp = nil
+	leaveOutUnused(mask, true)
+	stream.FinalMask.Udp = withoutMasks(mask.Udp, "noise")
+	return checkFinalMask(stream.FinalMask)
+}
+
 func withoutMasks(masks []xrayConf.Mask, kinds ...string) []xrayConf.Mask {
 	return slices.DeleteFunc(slices.Clone(masks), func(m xrayConf.Mask) bool { return slices.Contains(kinds, strings.ToLower(m.Type)) })
 }

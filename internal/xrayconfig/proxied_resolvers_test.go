@@ -3,6 +3,7 @@ package xrayconfig
 import (
 	"bytes"
 	"log"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,5 +127,42 @@ func TestApplyDNS_LogsTheDefaultResolverWhereItIsAsked(t *testing.T) {
 				t.Errorf("logged = %t, want %t: %s", got, c.want, out.String())
 			}
 		})
+	}
+}
+
+// Such a server takes UDP on its own port, beside the stream, and often only the
+// stream's is reachable.
+func TestApplyDNS_ShadowsocksOverAStreamIsAskedOverTCP(t *testing.T) {
+	const plain = "ss://aes-256-gcm:fixture@192.0.2.1:443"
+	for _, c := range []struct {
+		name, link string
+		dns        dnsconfig.Config
+		want       []string
+	}{
+		{"no resolver of the person's", plain + "?type=ws&security=tls", dnsconfig.Config{}, []string{"tcp://" + dnsconfig.DefaultResolver + ":53"}},
+		{"TLS alone", plain + "?security=tls", dnsconfig.Config{Servers: []string{"9.9.9.9:5353", "[2001:db8::1]:53"}}, []string{"tcp://9.9.9.9:5353", "tcp://[2001:db8::1]:53"}},
+		{"what is no plain resolver", plain + "?type=ws", dnsconfig.Config{Servers: []string{"192.168.1.1", "https://dns.google/dns-query"}}, []string{"192.168.1.1", "https://dns.google/dns-query"}},
+		{"a direct resolver", plain + "?type=ws", dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: []string{"9.9.9.9"}}, []string{"fakedns", "9.9.9.9#" + dnsDirectTag}},
+		{"plain Shadowsocks", plain, dnsconfig.Config{Servers: []string{"9.9.9.9"}}, []string{"9.9.9.9"}},
+		{"another protocol", testLocalVLESS + "type=ws", dnsconfig.Config{Servers: []string{"9.9.9.9"}}, []string{"9.9.9.9"}},
+	} {
+		cfg := buildLink(t, c.link).Config
+		ApplyDNS(cfg, c.dns, RoutingProfile{})
+		var got []string
+		for _, ns := range cfg.DNSConfig.Servers {
+			server := ns.Address.String()
+			if ns.Tag != "" {
+				server += "#" + ns.Tag
+			}
+			got = append(got, server)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	cfg := buildLink(t, plain).Config
+	ApplyDNS(cfg, dnsconfig.Config{}, RoutingProfile{})
+	if cfg.DNSConfig != nil {
+		t.Errorf("plain Shadowsocks without a resolver got %+v", cfg.DNSConfig)
 	}
 }
