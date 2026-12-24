@@ -27,9 +27,7 @@ func EndSession(inst *xrayCore.Instance) {
 	instance.EndSession(inst)
 }
 
-// NewProbe builds an instance whose outbounds resolve nothing through the
-// system dialer and use no dialer proxy, as a ping's do, and gives the dialer
-// back to the running session. Every socket it dials is closed by Close.
+// A probe resolves chain tags in its own instance even while a session runs.
 func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	sockets, err := bindProbeSockets(cfg)
 	if err != nil {
@@ -40,6 +38,7 @@ func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 		sockets.Close()
 		return nil, err
 	}
+	sockets.SetSession(inst)
 	probeSockets.Store(inst, sockets)
 	return inst, nil
 }

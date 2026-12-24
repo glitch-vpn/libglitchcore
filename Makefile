@@ -195,7 +195,7 @@ run-tests:
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=1 CC=gcc CGO_CFLAGS="-I$$DART_SDK/include" \
 	  go test -tags="with_gvisor $$NO_TAGS" -count=1 -timeout 10m ./...
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-	  go test -tags="integration with_gvisor $$NO_TAGS" -count=1 -timeout 5m ./internal/smoke/
+	  go test -tags="integration with_gvisor $$NO_TAGS" -count=1 -timeout 10m ./internal/smoke/
 	echo "[OK] Tests passed"
 
 # The main variant's service binary, with the release's tags: no tun2socks

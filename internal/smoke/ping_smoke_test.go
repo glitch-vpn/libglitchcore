@@ -47,11 +47,13 @@ func TestSmoke_PingResultEvent(t *testing.T) {
 			if err := json.Unmarshal(reply, &results); err != nil {
 				t.Fatal(err)
 			}
-			if len(results) != 3 || !results[0].Alive || results[0].Engine != engine || results[1].Alive || results[1].Error == "" {
-				t.Fatalf("expected a live VLESS probe and two refused links, got %+v", results)
+			if len(results) != 3 || results[1].Alive || results[1].Error == "" {
+				t.Fatalf("expected an unknown scheme to be refused, got %+v", results)
 			}
-			if got := results[2]; got.Alive || got.Engine != engine || !strings.HasSuffix(got.Error, ": outbound document is not supported") {
-				t.Fatalf("expected a plain refusal for the document, got %+v", got)
+			for _, i := range []int{0, 2} {
+				if got := results[i]; !got.Alive || got.Engine != engine {
+					t.Fatalf("expected the server to answer as a link and as a document, got %+v", got)
+				}
 			}
 			messages := events.all(305)
 			if len(messages) != len(results) {
