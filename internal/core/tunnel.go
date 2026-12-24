@@ -76,7 +76,7 @@ func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 			return err
 		}
 		logTunStep("adapter gate waited", started)
-		outside, err := followOutsideNetwork(x)
+		outside, err := followOutsideNetwork()
 		if err != nil {
 			release()
 			return fmt.Errorf("follow the default interface: %w", err)
