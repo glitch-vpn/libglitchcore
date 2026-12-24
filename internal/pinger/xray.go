@@ -41,7 +41,7 @@ func init() {
 //
 // xray connects on the first byte written, so a server that cannot be reached
 // shows as a closed connection, not as a failed dial.
-func openXrayDialer(ctx context.Context, link string, resolveAtDial bool) (dialFunc, func(), error) {
+func openXrayDialer(ctx context.Context, link string, settings SessionSettings, resolveAtDial bool) (dialFunc, func(), error) {
 	var res *xrayconfig.BuildResult
 	var err error
 	if resolveAtDial {
@@ -56,7 +56,10 @@ func openXrayDialer(ctx context.Context, link string, resolveAtDial bool) (dialF
 		}
 		return nil, nil, fmt.Errorf("build config: %w", err)
 	}
-	return openXrayConfig(ctx, res)
+	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, settings.MuxConcurrency, 0); err != nil {
+		return nil, nil, fmt.Errorf("mux settings: %w", err)
+	}
+	return openXrayConfig(ctx, res, settings.Fingerprint)
 }
 
 func XrayCandidateHost(candidate owntraffic.Candidate) (string, error) {
@@ -92,7 +95,7 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 			}
 		}
 	}
-	dial, release, err := openXrayConfig(context.Background(), res)
+	dial, release, err := openXrayConfig(context.Background(), res, "")
 	if err != nil {
 		releaseSocket()
 		return nil, owntraffic.Unsupported
@@ -103,8 +106,8 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 	}}, nil
 }
 
-func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult) (dialFunc, func(), error) {
-	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, "")
+func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult, fingerprint string) (dialFunc, func(), error) {
+	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, fingerprint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build core config: %w", err)
 	}

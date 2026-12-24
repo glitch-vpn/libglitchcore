@@ -3,7 +3,9 @@ package core
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -24,6 +26,20 @@ const desktopAdapterName = "GlitchVPN"
 // for as long as its session runs. mihomo takes it from its fake-ip range
 // (mihomoconfig's fakeIPRange).
 var desktopTunnelAddress = netip.MustParseAddr("198.18.0.1")
+
+// tunnelStands reports whether a session's tunnel is up, this process's or
+// another's: the adapter outlives its sessions, the address does not.
+var tunnelStands = func() bool {
+	adapter, err := net.InterfaceByName(desktopAdapterName)
+	if err != nil {
+		return false
+	}
+	addresses, err := adapter.Addrs()
+	return err == nil && slices.ContainsFunc(addresses, func(address net.Addr) bool {
+		prefix, ok := address.(*net.IPNet)
+		return ok && prefix.IP.Equal(desktopTunnelAddress.AsSlice())
+	})
+}
 
 // desktopTunnelType is the adapter's description on Windows, "<type> Tunnel",
 // and the label of the firewall filters sing-tun installs for it.

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"slices"
 	"strconv"
 
 	"github.com/metacubex/sing/common/control"
@@ -38,20 +37,6 @@ func init() {
 // tunnel answers it, with a fake address under fake-ip.
 func systemResolverIsTunneled() bool {
 	return trafficBlockUsesPhysicalDNS() || replaceHoldActive() || tunnelStands()
-}
-
-// tunnelStands reports whether a session's tunnel is up, this process's or
-// another's: the adapter outlives its sessions, the address does not.
-var tunnelStands = func() bool {
-	adapter, err := net.InterfaceByName(desktopAdapterName)
-	if err != nil {
-		return false
-	}
-	addresses, err := adapter.Addrs()
-	return err == nil && slices.ContainsFunc(addresses, func(address net.Addr) bool {
-		prefix, ok := address.(*net.IPNet)
-		return ok && prefix.IP.Equal(desktopTunnelAddress.AsSlice())
-	})
 }
 
 // lookupPhysical asks the physical interface's own DNS servers and nobody else.

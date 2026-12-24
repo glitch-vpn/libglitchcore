@@ -45,11 +45,11 @@ func checkProxy(pmap map[string]any) error {
 	return proxy.Close()
 }
 
-func OpenProxy(link string) (C.Proxy, error) {
+func OpenProxy(link, fingerprint string) (C.Proxy, error) {
 	if documentlink.Scheme(strings.TrimSpace(link)) == documentlink.Mihomo {
 		return openDocument(link)
 	}
-	pmap, err := standaloneProxyMap(link, "")
+	pmap, err := standaloneProxyMap(link, fingerprint)
 	if err != nil {
 		return nil, fmt.Errorf("parse link: %w", err)
 	}

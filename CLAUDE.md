@@ -213,6 +213,18 @@ including any canceled in flight. An unknown or finished ID is a no-op.
 
 A ping and the liveness probe never follow a redirect.
 
+`fingerprint` and `muxConcurrency` are the session's options of the same names.
+A caller passes them so that a ping dials a server as its session would.
+
+Some networks drop everything after the first packets or the first 16 to 20 KB
+of a connection to a server. So a link that answered is opened anew and asked on
+one connection until it has brought back `carriedBytes` (`pinger/carry.go`). It
+is reported dead only when two such connections stopped at the same place, a
+third was answered after that, and the two stayed silent. Everything else keeps
+the ping's answer. Only `steadyPages` are asked this way, since another page can
+close or go silent by its own rule. WireGuard links, pings with `ownTraffic` and
+any ping while the desktop tunnel stands are measured for the delay alone.
+
 ### The tunnel
 
 `tunnel` (`tunnel.go`) is the device, or the start's copy of the platform's fd,

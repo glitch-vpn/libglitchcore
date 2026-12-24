@@ -26,6 +26,26 @@ func usePingOpener(t *testing.T, open func(context.Context, string, string) (*pi
 	}
 }
 
+func TestMeasurePingsJSONTakesTheSessionsSettingsAndTheTunnel(t *testing.T) {
+	original, stands := measurePingLinks, tunnelStands
+	t.Cleanup(func() { measurePingLinks, tunnelStands = original, stands })
+	tunnelStands = func() bool { return true }
+	var got pinger.Request
+	measurePingLinks = func(_ context.Context, req pinger.Request, _ func(context.Context, string, string) (*pinger.Dialer, error), _ func(pinger.Result)) []pinger.Result {
+		got = req
+		return nil
+	}
+	if _, err := MeasurePingsJSON([]byte(`{"links":["x"],"fingerprint":"firefox","muxConcurrency":8}`)); err != nil {
+		t.Fatal(err)
+	}
+	if want := (pinger.SessionSettings{Fingerprint: "firefox", MuxConcurrency: 8}); got.SessionSettings != want {
+		t.Errorf("settings = %+v", got.SessionSettings)
+	}
+	if got.ThroughTunnel == nil || !got.ThroughTunnel() {
+		t.Error("the ping does not know that the tunnel stands")
+	}
+}
+
 func TestMeasurePingsJSONStreamsResults(t *testing.T) {
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })

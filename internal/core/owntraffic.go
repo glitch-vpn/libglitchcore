@@ -262,6 +262,7 @@ func MeasurePings(req pinger.Request) []pinger.Result {
 }
 
 func measurePings(ctx context.Context, req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
+	req.ThroughTunnel = tunnelStands
 	if !req.HasOwnTraffic() || !ownTrafficEnabled() {
 		return measurePingLinks(ctx, req, nil, onResult)
 	}
