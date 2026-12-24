@@ -1,8 +1,25 @@
 package mihomoconfig
 
-import "github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+import (
+	"strings"
+
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
+)
+
+func validateVision(p map[string]any) error {
+	flow, _ := p["flow"].(string)
+	encryption, _ := p["encryption"].(string)
+	if p["type"] == "vless" && strings.HasPrefix(flow, "xtls-rprx-vision") && p["tls"] != true && (encryption == "" || encryption == vlessencryption.None) {
+		return linkverdict.New(linkverdict.Unsupported, "VLESS Vision requires TLS or encryption")
+	}
+	return nil
+}
 
 func validateProxyTLS(p map[string]any) error {
+	if err := validateVision(p); err != nil {
+		return err
+	}
 	switch p["type"] {
 	case "vless", "vmess":
 		if p["tls"] != true {

@@ -324,7 +324,7 @@ func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
 	useMihomoHome(r.home)
 	// The parser writes into the settings it is given.
 	settings := *r.raw
-	cfg, err := mihomoCfg.ParseRawConfig(&settings)
+	cfg, err := mihomoconfig.ParseRawConfig(&settings, hopResolver(r.session.opts.dns))
 	if err != nil {
 		return nil, err
 	}
@@ -363,6 +363,7 @@ func (r *mihomoRun) apply(force bool) {
 	r.guardUDP()
 	applyMihomoConfig(r.config, r.inbound, r.bridge != nil, r.session.opts.routing, force)
 	r.observeIPv6Answers()
+	resolver.ProxyServerHostResolver = mihomoconfig.HideNames(resolver.ProxyServerHostResolver)
 	r.resolvers = []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
 }
 

@@ -134,7 +134,7 @@ func TestLinkSettingVerdicts(t *testing.T) {
 		{"scheme/hysteria", false, false, "hysteria://fixture@server.example:443?upmbps=10&downmbps=20"},
 		{"ech", true, false, tls + "ech=https%3A%2F%2Fresolver.example%2Fdns-query"},
 		{"ech/hy2", true, true, hy + "ech=AEX%2BDQBBAAAgACAdd%2BscUi0IYFsXnUIU7ko2Nd9%2BF8M26pAGZVpz%2FKrWPgAEAAEAAQASY2xvdWRmbGFyZS1lY2guY29tAAA%3D"},
-		{"ech/hy2", false, false, hy + "ech=1"},
+		{"ech/hy2", false, true, hy + "ech=1"},
 		{"ech/hy2", true, true, hy + "ech=none"},
 		{"ech/hy2", false, false, hy + "ech=AAAA"},
 		{"ech/hy2", false, false, hy + "ech=AEX%2BDQBBFwAgACB%3D"},

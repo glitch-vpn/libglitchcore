@@ -8,6 +8,14 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 )
 
+// mihomo's client of the first version keeps its lock through a dial that no
+// context ends, so a stop would wait for a server that does not answer.
+var errHysteria1 = linkverdict.New(linkverdict.Protocol, "Hysteria version 1 is not supported")
+
+// Without its own timeout, in seconds, the adapter keeps its lock through a
+// handshake: a close and every other dial wait for a silent server.
+const hysteria2Handshake = 10
+
 func hysteria2Proxy(link, name string) (map[string]any, error) {
 	l, err := hysterialink.Parse(link)
 	if err != nil {
@@ -18,9 +26,7 @@ func hysteria2Proxy(link, name string) (map[string]any, error) {
 	}
 	p := map[string]any{
 		"name": name, "type": "hysteria2", "server": l.Host, "port": l.Port, "password": l.Password,
-		// Without its own timeout, in seconds, the adapter keeps its lock through
-		// a handshake: a close and every other dial wait for a silent server.
-		"handshake-timeout": 10,
+		"handshake-timeout": hysteria2Handshake,
 	}
 	if l.SNI != "" {
 		p["sni"] = l.SNI
@@ -43,12 +49,6 @@ func hysteria2Proxy(link, name string) (map[string]any, error) {
 	if err := applyCertChecks(p, q); err != nil {
 		return nil, err
 	}
-	if ech, ok := p["ech-opts"].(map[string]any); ok && ech["config"] == nil {
-		// The adapter asks its own resolver, and takes an empty answer for no
-		// ECH: the name would go out in the clear.
-		return nil, linkverdict.New(linkverdict.Unsupported, "mihomo cannot keep the server's name hidden without its ECH key")
-	}
-
 	if l.Obfs != "" {
 		p["obfs"], p["obfs-password"] = l.Obfs, l.ObfsPassword
 	}

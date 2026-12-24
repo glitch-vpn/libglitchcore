@@ -7,22 +7,24 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/component/proxydialer"
+	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	D "github.com/miekg/dns"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 )
 
-// hopLookupTimeout bounds one name's lookup through the hops before it.
+// hopLookupTimeout bounds all the lookups for one hop.
 const hopLookupTimeout = 10 * time.Second
 
 // udpProxyTypes dial their server over UDP, where mihomo looks the host up
 // with its own resolver and so outside the hop before it.
-var udpProxyTypes = []any{"hysteria2", "tuic", "wireguard"}
+var udpProxyTypes = []any{"hysteria2", "tuic", "wireguard", "ssr", "mieru"}
 
 // DefaultHopResolver is the DNS server (TCP, port 53) a later hop's name is
 // asked of, through the hop before it, when the caller names none.
@@ -33,31 +35,159 @@ var errEchLookup = linkverdict.New(linkverdict.Unsafe, "a later hop must provide
 // refuseEchLookup: ech=1 with no config list makes mihomo look the name up
 // with its own resolver.
 func refuseEchLookup(proxy map[string]any) error {
-	if ech, ok := proxy["ech-opts"].(map[string]any); ok && ech["enable"] == true && ech["config"] == nil {
+	for _, key := range []string{"xhttp-opts", "download-settings", "plugin-opts"} {
+		if nested, ok := proxy[key].(map[string]any); ok && refuseEchLookup(nested) != nil {
+			return errEchLookup
+		}
+	}
+	if ech, ok := proxy["ech-opts"].(map[string]any); ok && ech["enable"] == true && (ech["config"] == nil || ech["config"] == "") {
 		return errEchLookup
 	}
 	return nil
 }
 
-// resolveLaterHop replaces the host names of a UDP-based hop after the first
-// with addresses asked of resolver through via, the chain up to the hop before
-// it, so the name never leaves outside the tunnel. A name TLS verifies stays as
-// sni. A lookup that fails fails the hop. A TCP hop is left as it is: its name
-// is handed to the hop before it, which resolves it.
-func resolveLaterHop(proxy map[string]any, before []map[string]any, resolver string) error {
-	udpHop := slices.Contains(udpProxyTypes, proxy["type"]) && namesAHost(proxy)
-	xhttp, _ := proxy["xhttp-opts"].(map[string]any)
-	download, _ := xhttp["download-settings"].(map[string]any)
-	udpUpload := xhttp != nil && isXHTTPH3(proxy["alpn"]) && namesAHost(proxy)
-	udpDownload := isXHTTPH3(download["alpn"]) && namesAHost(download)
-	if !udpHop && !udpUpload && !udpDownload {
-		return nil
-	}
-	via, closeHops, err := dialerThrough(before)
+// ParseRawConfig binds lookups to this generation of the session's proxies.
+// Groups already hold these *adapter.Proxy pointers.
+func ParseRawConfig(raw *config.RawConfig, resolver string) (*config.Config, error) {
+	cfg, err := config.ParseRawConfig(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer closeHops()
+	for _, hop := range raw.Proxy {
+		if name, ok := hop["dialer-proxy"].(string); ok {
+			proxy := cfg.Proxies[hop["name"].(string)]
+			bindHop(proxy, hop, proxydialer.New(cfg.Proxies[name], true), resolver)
+		}
+	}
+	return cfg, nil
+}
+
+// A TCP connection to a SOCKS or Shadowsocks server can pass the name
+// unchanged. Native UDP would resolve the same name outside the chain.
+type resolvingHop struct {
+	C.ProxyAdapter
+	settings   map[string]any
+	via        C.Dialer
+	resolver   string
+	packetOnly bool
+	life       context.Context
+	cancel     context.CancelFunc
+	busy       chan struct{}
+	resolved   C.Proxy
+}
+
+func bindHop(proxy C.Proxy, settings map[string]any, via C.Dialer, resolver string) {
+	udp, upload, download := hopLookups(settings)
+	if !udp && !upload && !download {
+		return
+	}
+	if resolver == "" {
+		resolver = DefaultHopResolver
+	}
+	life, cancel := context.WithCancel(context.Background())
+	p := proxy.(*adapter.Proxy)
+	p.ProxyAdapter = &resolvingHop{
+		ProxyAdapter: p.ProxyAdapter, settings: settings, via: via, resolver: resolver,
+		packetOnly: settings["type"] == "ss" || settings["type"] == "socks5",
+		life:       life, cancel: cancel, busy: make(chan struct{}, 1),
+	}
+}
+
+func (h *resolvingHop) DialContext(ctx context.Context, md *C.Metadata) (C.Conn, error) {
+	if err := h.life.Err(); err != nil {
+		return nil, err
+	}
+	if h.packetOnly {
+		return h.ProxyAdapter.DialContext(ctx, md)
+	}
+	p, err := h.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.DialContext(ctx, md)
+}
+
+func (h *resolvingHop) ListenPacketContext(ctx context.Context, md *C.Metadata) (C.PacketConn, error) {
+	p, err := h.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.ListenPacketContext(ctx, md)
+}
+
+// Cache only successes. A waiter can leave while another dial is resolving.
+func (h *resolvingHop) open(ctx context.Context) (C.Proxy, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-h.life.Done():
+		return nil, h.life.Err()
+	case h.busy <- struct{}{}:
+	}
+	defer func() { <-h.busy }()
+	if err := h.life.Err(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if h.resolved != nil {
+		return h.resolved, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, hopLookupTimeout)
+	defer cancel()
+	stop := context.AfterFunc(h.life, cancel)
+	defer stop()
+	settings := maps.Clone(h.settings)
+	if err := resolveLaterHop(ctx, settings, h.via, h.resolver); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, linkverdict.New(linkverdict.Engine, "cannot resolve server through preceding hop")
+	}
+	proxy, err := adapter.ParseProxy(settings, adapter.WithDialerForAPI(h.via))
+	if err != nil {
+		return nil, linkverdict.New(linkverdict.Engine, "cannot build resolved hop")
+	}
+	h.resolved = proxy
+	return proxy, nil
+}
+
+func (h *resolvingHop) Close() error {
+	h.cancel()
+	h.busy <- struct{}{}
+	defer func() { <-h.busy }()
+	if h.resolved != nil {
+		return errors.Join(h.resolved.Close(), h.ProxyAdapter.Close())
+	}
+	return h.ProxyAdapter.Close()
+}
+
+func hopLookups(proxy map[string]any) (server, upload, download bool) {
+	usesUDP := slices.Contains(udpProxyTypes, proxy["type"]) ||
+		proxy["network"] == "mkcp" || proxy["network"] == "kcp" ||
+		proxy["type"] == "socks5" || proxy["type"] == "ss" && proxy["udp-over-tcp"] != true
+	server = usesUDP && namesAHost(proxy)
+	if proxy["type"] == "tuic" && proxy["ip"] != nil && proxy["ip"] != "" {
+		server = false
+	}
+	xhttp, _ := proxy["xhttp-opts"].(map[string]any)
+	ds, _ := xhttp["download-settings"].(map[string]any)
+	return server, xhttp != nil && isXHTTPH3(proxy["alpn"]) && namesAHost(proxy), isXHTTPH3(ds["alpn"]) && namesAHost(ds)
+}
+
+func resolveLaterHop(ctx context.Context, proxy map[string]any, via C.Dialer, resolver string) error {
+	udpHop, udpUpload, udpDownload := hopLookups(proxy)
+	// Nested maps also belong to the settings saved for the next network reset.
+	var download map[string]any
+	if udpUpload || udpDownload {
+		x := maps.Clone(proxy["xhttp-opts"].(map[string]any))
+		proxy["xhttp-opts"] = x
+		if ds, ok := x["download-settings"].(map[string]any); ok {
+			download = maps.Clone(ds)
+			x["download-settings"] = download
+		}
+	}
 	answers := map[string]string{}
 	resolve := func(entry map[string]any) error {
 		host, _ := entry["server"].(string)
@@ -68,8 +198,6 @@ func resolveLaterHop(proxy map[string]any, before []map[string]any, resolver str
 			return nil
 		}
 		if _, ok := answers[host]; !ok {
-			ctx, cancel := context.WithTimeout(context.Background(), hopLookupTimeout)
-			defer cancel()
 			addr, err := lookupThrough(ctx, via, resolver, host)
 			if err != nil {
 				return fmt.Errorf("resolve the hop's host through the hop before it: %w", err)
@@ -109,11 +237,28 @@ func resolveLaterHop(proxy map[string]any, before []map[string]any, resolver str
 	if err := resolve(proxy); err != nil {
 		return err
 	}
-	if proxy["type"] != "wireguard" && proxy["sni"] == nil && proxy["server"] != host {
-		proxy["sni"] = host
+	switch proxy["type"] {
+	case "socks5":
+		if proxy["tls"] == true && proxy["skip-cert-verify"] != true && proxy["name-cert-verify"] == nil {
+			proxy["name-cert-verify"] = host
+		}
+	case "vmess":
+		if proxy["servername"] == nil || proxy["servername"] == "" {
+			proxy["servername"] = host
+		}
+	case "hysteria2", "tuic":
+		if proxy["sni"] == nil || proxy["sni"] == "" {
+			proxy["sni"] = host
+		}
 	}
 	peers, _ := proxy["peers"].([]map[string]any)
-	for _, peer := range peers {
+	if len(peers) > 0 {
+		peers = slices.Clone(peers)
+		proxy["peers"] = peers
+	}
+	for i, peer := range peers {
+		peer = maps.Clone(peer)
+		peers[i] = peer
 		if err := resolve(peer); err != nil {
 			return err
 		}
@@ -140,6 +285,9 @@ func namesAHost(proxy map[string]any) bool {
 func lookupThrough(ctx context.Context, via C.Dialer, resolver, host string) (netip.Addr, error) {
 	var last error
 	for _, qtype := range []uint16{D.TypeA, D.TypeAAAA} {
+		if ctx.Err() != nil {
+			return netip.Addr{}, ctx.Err()
+		}
 		addr, err := queryThrough(ctx, via, resolver, host, qtype)
 		if err == nil {
 			return addr, nil
@@ -154,7 +302,10 @@ func queryThrough(ctx context.Context, via C.Dialer, resolver, host string, qtyp
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	defer conn.Close()
+	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
+	defer closeConn()
+	stop := context.AfterFunc(ctx, closeConn)
+	defer stop()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
@@ -184,31 +335,31 @@ func queryThrough(ctx context.Context, via C.Dialer, resolver, host string, qtyp
 	return netip.Addr{}, errors.New("no address in the answer")
 }
 
-// dialerThrough is a dialer that leaves from the last of hops, each reached
-// through the one before it, and the func that closes what it built. The maps are the hops as built, resolved ones
-// included, with their dialer-proxy left out: the chain is wired here.
-func dialerThrough(hops []map[string]any) (C.Dialer, func(), error) {
+func buildHops(hops []map[string]any) (C.Proxy, func() error, error) {
 	var via C.Dialer
 	var built []C.Proxy
-	closeAll := func() {
-		for _, proxy := range built {
-			_ = proxy.Close()
+	closeAll := func() error {
+		var err error
+		for _, proxy := range slices.Backward(built) {
+			err = errors.Join(err, proxy.Close())
 		}
+		return err
 	}
 	for _, hop := range hops {
-		own := maps.Clone(hop)
-		delete(own, "dialer-proxy")
 		var options []adapter.ProxyOption
 		if via != nil {
 			options = append(options, adapter.WithDialerForAPI(via))
 		}
-		proxy, err := adapter.ParseProxy(own, options...)
+		proxy, err := adapter.ParseProxy(hop, options...)
 		if err != nil {
 			closeAll()
 			return nil, nil, err
 		}
+		if via != nil {
+			bindHop(proxy, hop, via, DefaultHopResolver)
+		}
 		built = append(built, proxy)
 		via = proxydialer.New(proxy, false)
 	}
-	return via, closeAll, nil
+	return built[len(built)-1], closeAll, nil
 }

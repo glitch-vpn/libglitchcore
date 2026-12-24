@@ -135,7 +135,7 @@ func BuildConfig(links []string, in Inbound, opts Options, prof routing.Profile)
 	if err != nil {
 		return nil, err
 	}
-	return config.ParseRawConfig(raw)
+	return ParseRawConfig(raw, opts.HopResolver)
 }
 
 func BuildRawConfig(links []string, in Inbound, opts Options, prof routing.Profile) (*config.RawConfig, error) {
@@ -253,18 +253,24 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 
 	resolvers := OutboundResolvers(in)
 	names := ProxyNames(links)
+	used := make(map[string]bool)
+	for _, n := range append(names, reservedNames...) {
+		used[n] = true
+	}
 	ni := 0
 	for i, link := range links {
 		trimmed := strings.TrimSpace(link)
 		if trimmed == "" {
 			continue
 		}
-		proxy, err := proxyFromLink(trimmed, names[ni], resolvers, opts.Fingerprint)
+		path, err := proxyPath(trimmed, names[ni], resolvers, opts.Fingerprint)
 		ni++
 		if err != nil {
 			return nil, nil, fmt.Errorf("link %d: %w", i, err)
 		}
-		raw.Proxy = append(raw.Proxy, proxy)
+		if err := appendPath(raw, used, path, len(raw.Proxy)); err != nil {
+			return nil, nil, fmt.Errorf("link %d: %w", i, err)
+		}
 	}
 	if len(names) == 0 {
 		return nil, nil, linkverdict.New(linkverdict.Malformed, "missing link")
@@ -277,10 +283,12 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 		}
 		raw.ProxyGroup = []map[string]any{group}
 	}
-	named, err := addNamedProxies(raw, names, prof, opts, resolvers)
+	named, err := addNamedProxies(raw, used, prof, opts, resolvers)
 	if err != nil {
 		return nil, nil, err
 	}
+
+	preferUnchained(raw)
 
 	var rules []string
 	var appSubRules map[string][]string
@@ -613,6 +621,30 @@ func NormalizeStrategy(strategy string) (string, bool) {
 	}
 }
 
+// URLTest caches its first choice before the health checks finish. Start
+// with a server that needs no relay. Keep explicit fallback priorities.
+func preferUnchained(raw *config.RawConfig) {
+	chained := make(map[string]bool)
+	for _, p := range raw.Proxy {
+		if p["dialer-proxy"] != nil {
+			chained[p["name"].(string)] = true
+		}
+	}
+	for _, group := range raw.ProxyGroup {
+		if group["type"] != "url-test" {
+			continue
+		}
+		members := group["proxies"].([]string)
+		for i, name := range members {
+			if !chained[name] {
+				copy(members[1:i+1], members[:i])
+				members[0] = name
+				break
+			}
+		}
+	}
+}
+
 func balancerGroup(name string, members []string, strategy, probe string) (map[string]any, error) {
 	if strings.TrimSpace(probe) == "" {
 		probe = probeURL
@@ -898,7 +930,47 @@ func ProxyMapFromLink(link string) (map[string]any, error) {
 }
 
 func standaloneProxyMap(link, fingerprint string) (map[string]any, error) {
-	return proxyFromLink(strings.TrimSpace(link), "probe", []string{dnsconfig.DefaultResolver}, fingerprint)
+	path, err := standalonePath(link, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if len(path) != 1 {
+		return nil, linkverdict.New(linkverdict.Unsupported, "a chain needs more than one proxy")
+	}
+	return path[0], nil
+}
+
+func standalonePath(link, fingerprint string) ([]map[string]any, error) {
+	return proxyPath(strings.TrimSpace(link), "probe", []string{dnsconfig.DefaultResolver}, fingerprint)
+}
+
+// A path is in dial order, the reverse of storage order. Only its last
+// member is visible to the pool, routes and selection watcher.
+func proxyPath(link, name string, resolvers []string, fingerprint string) ([]map[string]any, error) {
+	if documentlink.Scheme(link) != documentlink.Mihomo {
+		p, err := proxyFromLink(link, name, resolvers, fingerprint)
+		if err != nil {
+			return nil, err
+		}
+		return []map[string]any{p}, nil
+	}
+	return documentPath(link, name, fingerprint)
+}
+
+func appendPath(raw *config.RawConfig, used map[string]bool, path []map[string]any, start int) error {
+	for i, p := range path {
+		if i < len(path)-1 {
+			p["name"] = freeName(fmt.Sprintf("hop-%d", len(raw.Proxy)), used)
+		}
+		if before := raw.Proxy[start:]; len(before) > 0 {
+			if err := refuseEchLookup(p); err != nil {
+				return err
+			}
+			p["dialer-proxy"] = before[len(before)-1]["name"]
+		}
+		raw.Proxy = append(raw.Proxy, p)
+	}
+	return nil
 }
 
 // proxyFromLink is one link as mihomo's proxy map, with resolvers of its own
@@ -954,9 +1026,7 @@ func linkProxy(link, name string) (map[string]any, error) {
 	case hysterialink.IsLink(link):
 		return hysteria2Proxy(link, name)
 	case strings.HasPrefix(lower, "hysteria://"):
-		// mihomo's client keeps its lock through a dial that no context ends,
-		// so a stop would wait for a server that does not answer.
-		return nil, linkverdict.New(linkverdict.Protocol, "Hysteria version 1 is not supported")
+		return nil, errHysteria1
 	case strings.HasPrefix(lower, "ss://"):
 		p, err = ssProxy(link, name)
 	case strings.HasPrefix(lower, "tuic://"):

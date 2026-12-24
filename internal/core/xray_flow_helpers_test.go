@@ -272,6 +272,13 @@ func answerDNS(t *testing.T, answers map[string]string) string {
 					A:   net.ParseIP(address).To4(),
 				})
 			}
+			// A record whose ECH list is empty hides no name.
+			if q.Qtype == D.TypeHTTPS {
+				reply.Answer = append(reply.Answer, &D.HTTPS{SVCB: D.SVCB{
+					Hdr:      D.RR_Header{Name: q.Name, Rrtype: D.TypeHTTPS, Class: D.ClassINET, Ttl: 60},
+					Priority: 1, Target: ".", Value: []D.SVCBKeyValue{&D.SVCBECHConfig{}},
+				}})
+			}
 			if packed, err := reply.Pack(); err == nil {
 				_, _ = conn.WriteTo(packed, from)
 			}

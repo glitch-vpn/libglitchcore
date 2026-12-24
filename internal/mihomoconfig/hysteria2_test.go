@@ -77,7 +77,7 @@ func TestHysteriaRefusals(t *testing.T) {
 	const hy = "hy2://private@server.example:443?"
 	for i, link := range []string{
 		hy + "vcn=a,b", hy + "pinSHA256=a,b",
-		hy + "ech=1", hy + "ech=AAAA", hy + "ech=private",
+		hy + "ech=AAAA", hy + "ech=private",
 		hy + "ech=https%3A%2F%2Fresolver.example%2Fdns-query", hy + "ech=private.example%2Bhttps%3A%2F%2Fresolver.example%2Fdns-query",
 		hy + "fm=" + url.QueryEscape(`{"udp":[{"type":"noise"},{"type":"header-custom"}]}`),
 		hy + "fm=" + url.QueryEscape(`{"udp":[{"type":"salamander","settings":{"password":"a"}},{"type":"salamander","settings":{"password":"a"}}]}`),

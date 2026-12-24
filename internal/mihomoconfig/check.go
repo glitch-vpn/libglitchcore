@@ -7,22 +7,30 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
+
 	"github.com/metacubex/mihomo/adapter"
 	C "github.com/metacubex/mihomo/constant"
 )
 
 // CheckLink checks the pool and named-hop builds without dialing.
 func CheckLink(link, fingerprint string) (bool, error) {
-	pmap, err := standaloneProxyMap(link, fingerprint)
-	if err == nil {
-		err = checkProxy(pmap)
+	check := func(fp string) (bool, error) {
+		path, err := standalonePath(link, fp)
+		if err != nil {
+			return false, err
+		}
+		if documentlink.Scheme(strings.TrimSpace(link)) != documentlink.Mihomo {
+			err = checkProxy(path[0])
+		}
+		return err == nil && refuseEchLookup(path[0]) == nil, err
 	}
-	if !ValidFingerprint(strings.TrimSpace(fingerprint)) {
-		return err == nil && refuseEchLookup(pmap) == nil, err
+	later, err := check(fingerprint)
+	if ValidFingerprint(strings.TrimSpace(fingerprint)) {
+		// Named hops keep the link fingerprint even if the override was refused.
+		later, _ = check("")
 	}
-	// Named hops keep the link fingerprint even if the override was refused.
-	hop, hopErr := standaloneProxyMap(link, "")
-	return hopErr == nil && refuseEchLookup(hop) == nil && checkProxy(hop) == nil, err
+	return later, err
 }
 
 func checkProxy(pmap map[string]any) error {
@@ -39,6 +47,9 @@ func checkProxy(pmap map[string]any) error {
 }
 
 func OpenProxy(link string) (C.Proxy, error) {
+	if documentlink.Scheme(strings.TrimSpace(link)) == documentlink.Mihomo {
+		return openDocument(link)
+	}
 	pmap, err := standaloneProxyMap(link, "")
 	if err != nil {
 		return nil, fmt.Errorf("parse link: %w", err)
@@ -52,4 +63,25 @@ func parseProxy(pmap map[string]any) (C.Proxy, error) {
 		return nil, fmt.Errorf("build proxy: %w", err)
 	}
 	return proxy, nil
+}
+
+type proxyChain struct {
+	C.Proxy
+	closeHops func() error
+}
+
+func (c *proxyChain) Close() error {
+	return c.closeHops()
+}
+
+func openDocument(link string) (C.Proxy, error) {
+	path, err := documentPath(strings.TrimSpace(link), "probe", "")
+	if err != nil {
+		return nil, err
+	}
+	exit, closeAll, err := buildHops(path)
+	if err != nil {
+		return nil, errDocumentProxy
+	}
+	return &proxyChain{exit, closeAll}, nil
 }
