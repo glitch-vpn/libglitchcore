@@ -422,6 +422,29 @@ func TestDownloadWithoutQUICRunsWithoutItsSettings(t *testing.T) {
 	}
 }
 
+func TestLinkCannotSwitchOnDebugOutput(t *testing.T) {
+	key := strings.Repeat("A", 43)
+	for name, settings := range map[string]string{
+		"TLS key log":     `"security":"tls","tlsSettings":{"serverName":"kept","MASTERKEYLOG":"fixture.log"}`,
+		"REALITY key log": `"security":"reality","realitySettings":{"serverName":"kept","fingerprint":"chrome","publicKey":"` + key + `","masterKeyLog":"a","masterkeylog":"fixture.log"}`,
+		"REALITY output":  `"security":"reality","RealitySettings":{"serverName":"kept","fingerprint":"chrome","publicKey":"` + key + `","ſhow":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			link := xhttpLink(`{"downloadSettings":{"address":"down.example","port":443,"network":"xhttp",` + settings + `}}`)
+			if got := maskVerdict(t, link); !got.Carried || !got.LaterHop {
+				t.Fatalf("verdict = %+v", got)
+			}
+			download := dialled(t, link)
+			if tls := download.TLSSettings; tls != nil && (tls.MasterKeyLog != "" || tls.ServerName != "kept") {
+				t.Errorf("TLS = %+v", tls)
+			}
+			if r := download.REALITYSettings; r != nil && (r.Show || r.MasterKeyLog != "" || r.ServerName != "kept") {
+				t.Errorf("REALITY = %+v", r)
+			}
+		})
+	}
+}
+
 func TestCustomHeaderNeedsTLSUnderGRPC(t *testing.T) {
 	const custom = `{"type":"Header-Custom","settings":{"clients":[[{"packet":[1]}]]}}`
 	header := "&fm=" + url.QueryEscape(`{"tcp":[{"type":"fragment","settings":{"length":5}},`+custom+`]}`)

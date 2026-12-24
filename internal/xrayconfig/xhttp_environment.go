@@ -37,7 +37,11 @@ func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig
 		(*settings).DownloadSettings = nil
 	}
 	if tls := download.TLSSettings; tls != nil {
+		tls.MasterKeyLog = ""
 		leaveOutLookups(tls.ECHSocketSettings)
+	}
+	if reality := download.REALITYSettings; reality != nil {
+		reality.Show, reality.MasterKeyLog = false, ""
 	}
 	leaveOutLookups(download.SocketSettings)
 	leaveOutUnused(download.FinalMask, xhttpRunsQUIC(download))
@@ -108,8 +112,8 @@ func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 		}
 	}
 	if reality := download.REALITYSettings; strings.EqualFold(download.Security, "reality") && reality != nil {
-		if reality.MasterKeyLog != "" || reality.Target != nil || reality.Dest != nil {
-			return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot use REALITY server settings or log TLS keys")
+		if reality.Target != nil || reality.Dest != nil {
+			return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot use REALITY server settings")
 		}
 	}
 	if err := checkXHTTPSocket(download.SocketSettings); err != nil {
@@ -160,9 +164,6 @@ func checkXHTTPTLS(tls *xrayConf.TLSConfig) error {
 		if cert.CertFile != "" || cert.KeyFile != "" {
 			return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot load certificates or keys from files")
 		}
-	}
-	if tls.MasterKeyLog != "" {
-		return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot log TLS keys")
 	}
 	if err := checkXHTTPSocket(tls.ECHSocketSettings); err != nil {
 		return err
