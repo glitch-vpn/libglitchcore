@@ -2,7 +2,6 @@ package xrayconfig
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"net"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	xrayTLS "github.com/xtls/xray-core/transport/internet/tls"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 )
 
 // echConfigList reads a link's ech: a base64 ECHConfigList, or the DNS server
@@ -23,14 +23,14 @@ func echConfigList(value, serverName string) (string, error) {
 	// into a space.
 	value = strings.ReplaceAll(strings.TrimSpace(value), " ", "+")
 	switch strings.ToLower(value) {
-	case "", "0", "false":
+	case "", "0", "false", "none":
 		return "", nil
 	case "1", "true":
 		return "", linkverdict.New(linkverdict.Unsupported, "ECH without a config list or a DNS server to ask is not supported")
 	}
 	if !echQueries(value) {
-		if _, err := base64.StdEncoding.DecodeString(value); err != nil {
-			return "", linkverdict.New(linkverdict.Invalid, "invalid base64 ECH config list")
+		if !sharelink.IsECHConfigList(value) {
+			return "", linkverdict.New(linkverdict.Invalid, "expected a base64 ECHConfigList for ECH")
 		}
 		return value, nil
 	}

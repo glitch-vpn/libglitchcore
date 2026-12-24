@@ -204,3 +204,32 @@ func decode(raw []byte, v any) bool {
 	err := json.Unmarshal(raw, v)
 	return err == nil || errors.As(err, &mismatch)
 }
+
+// SplitFinalMask parts the masks of fm from its QUIC parameters. Without a mask
+// to read the first is empty.
+func SplitFinalMask(fm string) (masks string, quicParams json.RawMessage) {
+	if strings.TrimSpace(fm) == "" {
+		return "", nil
+	}
+	var parts map[string]json.RawMessage
+	if json.Unmarshal([]byte(fm), &parts) != nil {
+		var empty []json.RawMessage
+		if json.Unmarshal([]byte(fm), &empty) == nil && len(empty) == 0 {
+			return "", nil
+		}
+		return fm, nil
+	}
+	for name, raw := range parts {
+		if strings.EqualFold(name, "quicParams") {
+			quicParams = raw
+			delete(parts, name)
+		} else if (strings.EqualFold(name, "tcp") || strings.EqualFold(name, "udp")) && string(raw) == "{}" { // PHP's empty list
+			delete(parts, name)
+		}
+	}
+	if len(parts) == 0 {
+		return "", quicParams
+	}
+	raw, _ := json.Marshal(parts)
+	return string(raw), quicParams
+}

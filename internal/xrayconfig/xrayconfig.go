@@ -1,5 +1,5 @@
 // Package xrayconfig builds Xray configs from vless://|vmess://|ss://|trojan:// links
-// and socks and http proxy links.
+// and Hysteria2, socks and http proxy links.
 // Multiple links -> balancer + Observatory (every balancing strategy requires it).
 package xrayconfig
 
@@ -29,6 +29,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
+	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
@@ -263,6 +264,8 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 			return outboundFromProxy(link, tag, resolve)
 		case strings.EqualFold(prefix, "ss"):
 			return outboundFromSS(link, tag, resolve)
+		case hysterialink.IsLink(strings.TrimSpace(link)):
+			return outboundFromHysteria2(strings.TrimSpace(link), tag, resolve)
 		}
 	}
 	// A name with a bad escape costs no server.

@@ -393,7 +393,7 @@ func outboundSocketPolicy(ob *xrayConf.OutboundDetourConfig) socketPolicy {
 		switch *stream.Network {
 		case "websocket", "httpupgrade", "grpc":
 			policy.tcpSetup = true
-		case "xhttp":
+		case "xhttp", "hysteria":
 			policy.quicIdle = xhttpQUICIdle(stream.FinalMask)
 		}
 	}

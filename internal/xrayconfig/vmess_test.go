@@ -3,11 +3,14 @@ package xrayconfig
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
+
+const testECHList = "AEX+DQBBAAAgACAdd+scUi0IYFsXnUIU7ko2Nd9+F8M26pAGZVpz/KrWPgAEAAEAAQASY2xvdWRmbGFyZS1lY2guY29tAAA="
 
 func vmessShared(t *testing.T, fields map[string]any) string {
 	t.Helper()
@@ -47,13 +50,13 @@ func TestVMess_SharedJSONOverWebSocketTLS(t *testing.T) {
 }
 
 func TestVMess_URIFormWithCertificateChecks(t *testing.T) {
-	res := buildLink(t, "vmess://"+testVMessUUID+"@203.0.113.5:8443?type=grpc&serviceName=svc&security=tls&sni=a.example.com&pcs="+testPin+"&vcn=cert.example.com&ech=AEX%2BDQBBAAAgACA%3D#URI")
+	res := buildLink(t, "vmess://"+testVMessUUID+"@203.0.113.5:8443?type=grpc&serviceName=svc&security=tls&sni=a.example.com&pcs="+testPin+"&vcn=cert.example.com&ech="+url.QueryEscape(testECHList)+"#URI")
 	stream := res.Config.OutboundConfigs[0].StreamSetting
 	if string(*stream.Network) != "grpc" || stream.GRPCSettings.ServiceName != "svc" {
 		t.Fatalf("grpc = %+v", stream.GRPCSettings)
 	}
 	tls := stream.TLSSettings
-	if tls.PinnedPeerCertSha256 != testPin || tls.VerifyPeerCertByName != "cert.example.com" || tls.ECHConfigList != "AEX+DQBBAAAgACA=" {
+	if tls.PinnedPeerCertSha256 != testPin || tls.VerifyPeerCertByName != "cert.example.com" || tls.ECHConfigList != testECHList {
 		t.Fatalf("tls = %+v", tls)
 	}
 }

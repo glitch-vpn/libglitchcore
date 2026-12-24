@@ -45,6 +45,7 @@ const echTestID = "b831381d-6324-4d53-ad4f-8cda48b30811"
 type echServer struct {
 	addr, pin string
 	hellos    chan echHello
+	config    *tls.Config
 
 	mu   sync.Mutex
 	keys []tls.EncryptedClientHelloKey
@@ -94,6 +95,7 @@ func startECHServer(t *testing.T) *echServer {
 			return slices.Clone(server.keys), nil
 		},
 	}
+	server.config = config
 	go func() {
 		for {
 			raw, err := listener.Accept()
@@ -620,14 +622,15 @@ func TestAPingAsksForItself(t *testing.T) {
 	closeProbe()
 }
 
-// Xray holds one lock for every XHTTP server while it reads this answer.
-func TestNothingIsAskedUnderXHTTPsLock(t *testing.T) {
+// Xray holds one lock for every server of a transport that keeps clients while it
+// reads this answer.
+func TestNothingIsAskedUnderATransportsLock(t *testing.T) {
 	records := &echRecords{}
 	records.publish([]byte("list"), 300)
 	question := newECHQuestion(records.serveUDP(t), "front.test")
 	s := newInstanceSockets()
 	defer s.Close()
-	conn := (&managedSystemDialer{}).answerECHLookup(instanceSocketDial{sockets: s, echServer: question.server, xhttp: true}, nil)
+	conn := (&managedSystemDialer{}).answerECHLookup(instanceSocketDial{sockets: s, echServer: question.server, keepsClient: true}, nil)
 	defer conn.Close()
 	query, err := new(dns.Msg).SetQuestion(question.name, dns.TypeHTTPS).Pack()
 	if err != nil {

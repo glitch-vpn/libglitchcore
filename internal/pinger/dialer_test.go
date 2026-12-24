@@ -14,7 +14,7 @@ func TestNewDialerRefusesALinkTheEngineChoiceCannotCarry(t *testing.T) {
 		want               error
 	}{
 		{"unknown scheme", "", "nonsense://whatever", errUnsupportedLink},
-		{"mihomo-only link pinned to xray", "xray", "hysteria2://auth@127.0.0.1:1#h", errNotCarried},
+		{"mihomo-only link pinned to xray", "xray", "tuic://uuid:auth@127.0.0.1:1#h", errNotCarried},
 		{"xray-only link pinned to mihomo", "mihomo", "http://127.0.0.1:1", errNotCarried},
 		{"engine nobody has", "nonesuch", "vless://49c8fb89-9418-4ff4-8505-7a2772fc4b71@127.0.0.1:1?type=tcp&security=tls", errNotCarried},
 	}
@@ -25,6 +25,27 @@ func TestNewDialerRefusesALinkTheEngineChoiceCannotCarry(t *testing.T) {
 		}
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+func TestNewDialerFindsAnEngineForHysteria2(t *testing.T) {
+	if fallback == nil || !hasLinkEngine("xray") {
+		t.Skip("needs xray and the mihomo fallback")
+	}
+	for query, engine := range map[string]string{
+		"":                "xray",
+		"insecure=1":      "mihomo",
+		"mport=2000-3000": "mihomo",
+		"obfs=gecko&insecure=1&obfs-password=fixture": "mihomo",
+	} {
+		d, err := NewDialer("", "hy2://fixture@127.0.0.1:1?"+query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		d.Release()
+		if d.Engine != engine {
+			t.Errorf("%s: dialed on %s, want %s", query, d.Engine, engine)
 		}
 	}
 }

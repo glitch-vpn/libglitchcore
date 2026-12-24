@@ -190,8 +190,8 @@ func TestStream_TLSOptions(t *testing.T) {
 				}
 			}
 			for fp, want := range map[string]string{"": "unsafe", "firefox": "firefox"} {
-				tls := buildLink(t, link+"&ech=AEX%2BDQBBAAAgACA%3D&cs="+suites+"&fp="+fp).Config.OutboundConfigs[0].StreamSetting.TLSSettings
-				if tls.ECHConfigList != "AEX+DQBBAAAgACA=" || tls.CipherSuites != suites || tls.Fingerprint != want {
+				tls := buildLink(t, link+"&ech="+url.QueryEscape(testECHList)+"&cs="+suites+"&fp="+fp).Config.OutboundConfigs[0].StreamSetting.TLSSettings
+				if tls.ECHConfigList != testECHList || tls.CipherSuites != suites || tls.Fingerprint != want {
 					t.Error("missing ECH, cipher suites or fingerprint")
 				}
 			}
