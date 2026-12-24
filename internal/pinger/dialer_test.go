@@ -2,6 +2,9 @@ package pinger
 
 import (
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -79,5 +82,17 @@ func TestNewDialerKeepsASafetyRefusalOnXray(t *testing.T) {
 	if err == nil {
 		d.Release()
 		t.Fatalf("a dialer was built on %s for a link xray refuses for its safety", d.Engine)
+	}
+}
+
+func TestProbeKeepsToTheChosenAddress(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed a redirect") }))
+	defer other.Close()
+	chosen := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusFound)
+	}))
+	defer chosen.Close()
+	if _, err := probe(t.Context(), chosen.URL, (&net.Dialer{}).DialContext); err != nil {
+		t.Fatal(err)
 	}
 }

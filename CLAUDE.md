@@ -211,6 +211,8 @@ and reports `engine`, `alive`, `delayMs` and `error` when present. Use a unique
 probes. The original run's reply includes results from probes that started,
 including any canceled in flight. An unknown or finished ID is a no-op.
 
+A ping and the liveness probe never follow a redirect.
+
 ### The tunnel
 
 `tunnel` (`tunnel.go`) is the device, or the start's copy of the platform's fd,

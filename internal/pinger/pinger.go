@@ -285,7 +285,10 @@ func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, 
 		return dial(ctx, network, addr)
 	}}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport}
+	// A redirect is an answer. The host it names is not the caller's choice.
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 
 	sample := func() (time.Duration, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
