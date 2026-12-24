@@ -203,8 +203,7 @@ func chainStream(stream *xrayConf.StreamConfig, via string) error {
 	}
 	// DialSystem resolves a domain by these strategies before it reaches the
 	// dialer proxy, so a hop after the first keeps neither.
-	stream.SocketSettings.DomainStrategy = ""
-	stream.SocketSettings.AddressPortStrategy = ""
+	leaveOutLookups(stream.SocketSettings)
 	stream.SocketSettings.DialerProxy = via
 	download, err := xhttpDownloadStreamOf(stream)
 	if err != nil || download == nil {

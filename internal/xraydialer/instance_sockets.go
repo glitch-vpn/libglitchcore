@@ -50,6 +50,7 @@ type InstanceSockets struct {
 	next        uint64
 	conns       map[uint64]func()
 	markers     []string
+	sudoku      []string // the passwords of its sudoku masks
 	managed     []*managedSocket
 	direct      *InstanceSockets // kept across server-connection resets
 	instance    atomic.Pointer[xrayCore.Instance]
@@ -128,6 +129,11 @@ func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocke
 }
 
 func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanceSocketDial) error {
+	passwords, err := useSudokuTables(stream)
+	if err != nil {
+		return err
+	}
+	s.sudoku = append(s.sudoku, passwords...)
 	opts := stream.SocketSettings
 	if entry, ok := managedSockets.Load(opts.GetInterface()); ok {
 		s.managed = append(s.managed, entry.(*managedSocket))
@@ -186,6 +192,8 @@ func (s *InstanceSockets) Close() {
 		instanceSocketDials.Delete(marker)
 	}
 	s.closeSockets(true)
+	leaveSudokuTables(s.sudoku)
+	s.sudoku = nil
 }
 
 func (s *InstanceSockets) closeSockets(final bool) {
