@@ -19,6 +19,10 @@ func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig
 	if err != nil {
 		return nil, err
 	}
+	// Xray panics on a post it cannot fill, in the one mode that posts.
+	if cfg.ScMaxEachPostBytes.From < 1 {
+		cfg.ScMaxEachPostBytes = xrayConf.Int32Range{}
+	}
 	download := cfg.DownloadSettings
 	if download == nil {
 		return cfg, nil
@@ -88,6 +92,9 @@ func xhttpDownloadStreamOf(stream *xrayConf.StreamConfig) (*xrayConf.StreamConfi
 	return cfg.DownloadSettings, nil
 }
 
+// Every request holds its padding in memory. Go's servers take no longer header.
+const maxXHTTPPadding = 1 << 20
+
 func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 	cfg, err := resolveXHTTPExtra(cfg)
 	if err != nil {
@@ -96,6 +103,9 @@ func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 	// Xray enumerates this range with big integers during Build.
 	if l := cfg.SessionIDLength; cfg.SessionIDTable != "" && (l.From < 1 || l.To > 1024 || l.To < l.From) {
 		return linkverdict.New(linkverdict.Invalid, "xhttp session ID length must be between 1 and 1024")
+	}
+	if cfg.XPaddingBytes.To > maxXHTTPPadding {
+		return linkverdict.New(linkverdict.Invalid, "xhttp padding is too long")
 	}
 	download := cfg.DownloadSettings
 	if download == nil {

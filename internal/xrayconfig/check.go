@@ -49,7 +49,7 @@ func BuildCoreConfig(cfg *xrayConf.Config, proxyTags []string, fingerprint strin
 		if err := checkFingerprint(ob.StreamSetting); err != nil {
 			return nil, err
 		}
-		if err := applyRealityFingerprint(ob.StreamSetting); err != nil {
+		if err := boundReality(ob.StreamSetting); err != nil {
 			return nil, err
 		}
 	}
@@ -62,20 +62,23 @@ func BuildCoreConfig(cfg *xrayConf.Config, proxyTags []string, fingerprint strin
 	return cfg.Build()
 }
 
-// applyRealityFingerprint gives a REALITY stream, and an XHTTP download of its
-// own, a hello current servers accept.
-func applyRealityFingerprint(stream *xrayConf.StreamConfig) error {
+// boundReality gives a REALITY stream, and an XHTTP download of its own, a hello
+// current servers accept and a spider of Xray's default size.
+func boundReality(stream *xrayConf.StreamConfig) error {
 	if stream == nil {
 		return nil
 	}
 	if reality := stream.REALITYSettings; reality != nil {
 		reality.Fingerprint = realityFingerprint(reality.Fingerprint)
+		// The query sets how much Xray asks of a site that answers in the
+		// server's place, without a limit.
+		reality.SpiderX, _, _ = strings.Cut(reality.SpiderX, "?")
 	}
 	download, err := xhttpDownloadStreamOf(stream)
 	if err != nil {
 		return err
 	}
-	return applyRealityFingerprint(download)
+	return boundReality(download)
 }
 
 // realityFingerprint replaces a browser hello that REALITY servers turn away
