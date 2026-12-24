@@ -221,6 +221,39 @@ func (l *replayLog) require(t *testing.T, want ...string) {
 	}
 }
 
+// A proxy session has no tunnel to change it under, and the tun2socks variant
+// changes none.
+func TestSessionMark_IsOfATunnelSession(t *testing.T) {
+	for _, port := range []int{0, 1080} {
+		t.Run(fmt.Sprintf("proxy port %d", port), func(t *testing.T) {
+			x := new(CoreController)
+			t.Cleanup(x.closeCurrent)
+			var given []bool
+			setStatusSink(func(code int32, raw string) {
+				if code != SessionSnapshotEvent {
+					return
+				}
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+					t.Error(err)
+				}
+				_, marked := fields["swapOf"]
+				given = append(given, marked)
+			})
+			t.Cleanup(func() { setStatusSink(nil) })
+			s := x.standIn("xray", 0)
+			s.opts.proxyPort = port
+			x.finishStart(s, nil)
+			x.replyAlreadyRunning(s, 0)
+			x.replaySession()
+			want := sessionSwapSupported && port == 0
+			if !slices.Equal(given, []bool{want, want, want}) {
+				t.Fatalf("marks given %v, want %v each time", given, want)
+			}
+		})
+	}
+}
+
 // An isolate that is gone fails an event while another one registers: the event
 // goes to the new port, and the registration stays.
 func TestRegisterStatusPort_AFailedPostKeepsANewerRegistration(t *testing.T) {

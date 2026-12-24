@@ -441,22 +441,25 @@ func TestSessionChange_ThatNeedsAnotherTunnelAsksForAReplace(t *testing.T) {
 	}
 }
 
-// markedSessions gathers the mark each 510 and 511 gives.
+// markedSessions answers with the mark a client holds: that of the last event
+// on the session, empty when it gave none.
 func markedSessions(t *testing.T, next func(int32, string)) func() string {
 	t.Helper()
 	var mu sync.Mutex
 	var mark string
 	setStatusSink(func(code int32, raw string) {
-		if code == SessionSwapEvent || code == SessionSnapshotEvent {
-			var event struct {
-				Instance string `json:"instance"`
-				Revision uint64 `json:"revision"`
-			}
+		var event struct {
+			SwapOf string `json:"swapOf"`
+		}
+		switch code {
+		case SessionSwapEvent, SessionSnapshotEvent:
 			if err := json.Unmarshal([]byte(raw), &event); err != nil {
 				t.Error(err)
 			}
+			fallthrough
+		case EngineConnecting, EngineConnected, EngineError, EngineDisconnecting, EngineDisconnected:
 			mu.Lock()
-			mark = fmt.Sprintf("%s:%d", event.Instance, event.Revision)
+			mark = event.SwapOf
 			mu.Unlock()
 		}
 		next(code, raw)
@@ -558,7 +561,13 @@ func TestSessionChange_OfANamedSessionLeavesAnOpenChange(t *testing.T) {
 			before := mark()
 			r.events.forget()
 			atStep(t, step, func() {
-				for _, of := range []string{before, mark()} {
+				if got := mark(); got != "" {
+					t.Errorf("the open change was given the mark %q", got)
+				}
+				r.x.turn.Lock()
+				open := r.x.sessionMark()
+				r.x.turn.Unlock()
+				for _, of := range []string{before, open} {
 					request := r.request("A")
 					request.Opts[sessionSwapOfOption] = of
 					if got := r.x.engineStart("xray", request); got != glitchCoreResultReplace {
@@ -639,6 +648,90 @@ func TestSessionChange_OfANamedSessionThatLostItsTunnel(t *testing.T) {
 	if x.lastSwap != nil {
 		t.Errorf("a change was recorded: %+v", x.lastSwap)
 	}
+}
+
+// The core gives a session's mark with each 510 and 511 after which a change of
+// that session would be taken, and with no other.
+func TestSessionMark_IsGivenOnlyWhileItCanBeUsed(t *testing.T) {
+	r := newChangeRig(t, "xray")
+	var mu sync.Mutex
+	var heard []string
+	setStatusSink(func(code int32, raw string) {
+		if code == SessionSwapEvent || code == SessionSnapshotEvent {
+			var event struct {
+				Phase, Reason, Engine, SwapOf string
+				Open, Last                    map[string]any
+			}
+			if err := json.Unmarshal([]byte(raw), &event); err != nil {
+				t.Error(err)
+			}
+			for _, change := range []map[string]any{event.Open, event.Last} {
+				if _, given := change["swapOf"]; given {
+					t.Errorf("an earlier event is repeated with its mark: %s", raw)
+				}
+			}
+			what := strings.TrimSpace(event.Phase + " " + event.Reason)
+			if code == SessionSnapshotEvent {
+				what = strings.TrimSpace("session " + event.Engine)
+			}
+			if event.SwapOf != "" {
+				what += " +"
+				if want := r.x.sessionMark(); event.SwapOf != want { // the event is sent under turn
+					t.Errorf("%s: the mark is %q, want %q", what, event.SwapOf, want)
+				}
+			}
+			mu.Lock()
+			heard = append(heard, what)
+			mu.Unlock()
+		}
+		r.events.take(code, raw)
+	})
+	want := func(events ...string) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(heard, events) {
+			t.Errorf("heard %q, want %q", heard, events)
+		}
+		heard = nil
+		r.events.forget()
+	}
+	start := func(request EngineStartRequest, answer int32) {
+		t.Helper()
+		if got := r.x.engineStart("xray", request); got != answer {
+			t.Fatalf("the answer is %d, want %d", got, answer)
+		}
+	}
+	r.x.replaySession()
+	want("session xray +")
+
+	refused := r.request("B")
+	refused.Opts["routingTiers"] = "null"
+	start(refused, glitchCoreResultError)
+	want("switching", "failed start +")
+
+	broken := r.request("B")
+	broken.Config = "nonsense://new"
+	start(broken, glitchCoreResultSuccess)
+	r.events.waitFor(t, swapFailed, 1)
+	want("switching", "failed start +")
+
+	atStep(t, "prepared", func() {
+		start(r.request("B"), glitchCoreResultSuccess)
+		r.x.replaySession()
+	})
+	start(r.request("A"), glitchCoreResultSuccess)
+	r.events.waitFor(t, swapSwitched, 1)
+	want("switching", "failed superseded", "switching", "switching", "session xray", "switched +")
+	r.x.replaySession()
+	want("session xray +")
+
+	atStep(t, "stopped", func() { r.x.current.Load().links = []string{"nonsense://old"} })
+	start(broken, glitchCoreResultSuccess)
+	r.events.waitFor(t, "502", 1)
+	want("switching", "failed restore")
+	r.x.replaySession()
+	want("session")
 }
 
 // Connected is followed by the session's snapshot. Its state comes again only
@@ -1069,6 +1162,7 @@ func TestSessionChange_Identity(t *testing.T) {
 	r.events.waitFor(t, swapSwitched, 1)
 	r.x.replaySession()
 	waitFor(t, "two replay snapshots", func() bool { return len(snapshots) >= 2 })
+	// The replay of a change that ended has no mark in it.
 	if len(events) != 5 {
 		t.Fatalf("got %d swap events, want 5", len(events))
 	}
@@ -1079,6 +1173,7 @@ func TestSessionChange_Identity(t *testing.T) {
 		t.Fatalf("changes: %+v %+v %+v %+v %+v", a, superseded, b, replay, switched)
 	}
 	during, after := <-snapshots, <-snapshots
+	switched.SwapOf = ""
 	if during.Engine != "xray" || during.Open == nil || *during.Open != b || during.Last == nil || *during.Last != superseded ||
 		during.Instance == "" || during.Instance != b.Instance || during.Revision != b.Revision ||
 		after.Engine != "xray" || after.Open != nil || after.Last == nil || *after.Last != switched ||

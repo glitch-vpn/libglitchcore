@@ -199,9 +199,9 @@ Everything the caller needs to render arrives on the status port as
 |---|---|
 | 500–507 | engine lifecycle: connecting, connected, error, disconnecting, disconnected, already running, conflict, stop rejected |
 | 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state, the logs' verbosity, the connection inspector, the memory limit) has to be set again |
-| 510 | `{"id","instance","revision","phase":"switching"\|"switched"\|"failed","engine","from","reason","text"}` — the steps of a change of session under a standing tunnel, see *Changing the server without a reconnect* |
+| 510 | `{"id","instance","revision","phase":"switching"\|"switched"\|"failed","engine","from","reason","text","swapOf"}` — the steps of a change of session under a standing tunnel, see *Changing the server without a reconnect* |
 | 509 | `[service] Gone`: on Windows, the service process the client used has ended or another one took its place; sent once for each process, and before 508. Ask `EngineIsRunning` whether a session survives |
-| 511 | `{"instance","revision","engine"[,"open","last"]}` — the session, after every 501 and at the end of a replay: the running `engine`, empty for none, the change under way and the last one that ended |
+| 511 | `{"instance","revision","engine"[,"open","last","swapOf"]}` — the session, after every 501 and at the end of a replay: the running `engine`, empty for none, the change under way and the last one that ended |
 | 300 / 301 | traffic + memory stats (1 Hz), stats error; rx/tx are the session's proxied traffic on every engine, direct-routed traffic excluded |
 | 302 | connected server: name, host, port, protocol, and the whole pool |
 | 303 | external IPv4/IPv6 of the exit with the country of each (Cloudflare's trace, ipify as the fallback, which names none), fetched through the proxy whatever the routing tiers say |
@@ -280,10 +280,14 @@ to start. The engine may be the other one.
 | 3 | The tunnel cannot stand through this change: no session is up, one of the two is a proxy session, or IPv6, the MTU, `localNetworksDirect` or the `tunFd` differ. Nothing was touched; stop the session and start the new one |
 
 Where `CoreCapabilities` lists `sessionSwapOf`, the opt `swapOf` makes the
-change only of the session it names, by `<instance>:<revision>` from the last
-511 that names an engine or the last 510 `switched`, or `failed` with reason
-`start`. If that session has ended or was changed, a change is under way, or the
-mark is empty or malformed, the answer is 3 and nothing is touched. Use it for a change nobody asked for at that moment, and do not stop
+change only of the session it names. Events 511 and 510 carry `swapOf` while
+the running session can be changed: give that string back as it is. Keep the one
+of the last 510 or 511, none if that event had none, and forget it at every
+500–504 and at 508 and 509. A plain start refused over a running session can
+send 502 as well, and that session's mark is forgotten with it. To have the
+mark again, after 508 too, register the status port again: the replay ends with
+a 511. If that session has ended or was changed, a change is under
+way, or the mark is empty or malformed, the answer is 3 and nothing is touched. Use it for a change nobody asked for at that moment, and do not stop
 and start on that 3.
 
 Events: 510 `switching`; 302 with the new server; 510 `switched`; 303 once the
