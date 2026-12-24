@@ -937,6 +937,8 @@ func resolveInsideTunnel(proxy map[string]any, resolvers []string) {
 }
 
 func linkProxy(link, name string) (map[string]any, error) {
+	var p map[string]any
+	var err error
 	lower := strings.ToLower(link)
 	switch {
 	case link == "":
@@ -945,27 +947,39 @@ func linkProxy(link, name string) (map[string]any, error) {
 		return nil, linkverdict.UnsupportedDocument()
 	case strings.HasPrefix(lower, "vless://"):
 		return vlessProxy(link, name)
-	case strings.HasPrefix(lower, "ss://"):
-		return ssProxy(link, name)
 	case strings.HasPrefix(lower, "trojan://"):
 		return trojanProxy(link, name)
-	case strings.HasPrefix(lower, "hysteria2://"), strings.HasPrefix(lower, "hy2://"):
-		return hysteria2Proxy(link, name)
-	case strings.HasPrefix(lower, "tuic://"):
-		return tuicProxy(link, name)
-	case strings.HasPrefix(lower, "anytls://"):
-		return anytlsProxy(link, name)
 	case vmesslink.IsLink(link):
 		return vmessProxy(link, name)
+	case strings.HasPrefix(lower, "ss://"):
+		p, err = ssProxy(link, name)
+	case strings.HasPrefix(lower, "hysteria2://"), strings.HasPrefix(lower, "hy2://"):
+		p, err = hysteria2Proxy(link, name)
+	case strings.HasPrefix(lower, "tuic://"):
+		p, err = tuicProxy(link, name)
+	case strings.HasPrefix(lower, "anytls://"):
+		p, err = anytlsProxy(link, name)
 	case proxylink.Protocol(link) == proxylink.Socks:
-		return socksProxy(link, name)
+		p, err = socksProxy(link, name)
 	case proxylink.Protocol(link) == proxylink.HTTP:
 		return nil, errHTTPProxyOnMihomo
 	case awgconfig.IsLink(link):
-		return wireguardProxy(link, name)
+		p, err = wireguardProxy(link, name)
 	default:
 		return nil, linkverdict.New(linkverdict.Protocol, "unsupported link scheme")
 	}
+	if err != nil {
+		return nil, err
+	}
+	// Some readers, including WireGuard's conversion to INI, discard the query.
+	if base, _, _ := strings.Cut(link, "#"); strings.Contains(base, "://") {
+		if _, raw, ok := strings.Cut(base, "?"); ok {
+			if err := refuseMasks(p, sharelink.ParseQuery(raw)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return p, nil
 }
 
 // Target is the proxy, or the balancer group over several, that proxied
@@ -1071,11 +1085,11 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	q := sharelink.ParseQuery(u.RawQuery)
 	network := strings.ToLower(strings.TrimSpace(q.Get("type")))
 	switch network {
-	case "":
+	case "", "raw":
 		network = "tcp"
 	case "splithttp":
 		network = "xhttp"
-	case "tcp", "raw", "ws", "httpupgrade", "http", "h2", "grpc", "xhttp":
+	case "tcp", "ws", "httpupgrade", "http", "h2", "grpc", "xhttp":
 	default:
 		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VLESS transport")
 	}
@@ -1101,6 +1115,12 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	}
 
 	security := strings.ToLower(strings.TrimSpace(q.Get("security")))
+	// Over TLS or REALITY, VLESS http means h2. Older Clash imports used it for
+	// HTTP/1 with encryption=none and omitted the HTTP options.
+	if network == "http" && (security == "tls" || security == "reality") && (q.Get("encryption") != "none" ||
+		q.Has("host") || q.Has("path") || q.Has("mode") || q.Has("headerType")) {
+		network = "h2"
+	}
 	switch security {
 	case "tls":
 		applyTLS(p, q)
@@ -1112,7 +1132,7 @@ func vlessProxy(link, name string) (map[string]any, error) {
 			return nil, linkverdict.New(linkverdict.Invalid, "missing public key for VLESS REALITY")
 		}
 		switch network {
-		case "tcp", "raw", "grpc", "xhttp", "h2", "http":
+		case "tcp", "grpc", "xhttp", "http", "h2":
 		default:
 			return nil, linkverdict.New(linkverdict.Unsupported, "unsupported transport for VLESS REALITY")
 		}
@@ -1123,7 +1143,14 @@ func vlessProxy(link, name string) (map[string]any, error) {
 		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VLESS security")
 	}
 
+	if err := refuseStreamSettings(p, q); err != nil {
+		return nil, err
+	}
 	switch network {
+	case "tcp", "http", "h2":
+		if err := applyHTTPTransport(p, network, q); err != nil {
+			return nil, err
+		}
 	case "ws", "httpupgrade":
 		ws := map[string]any{}
 		if path := q.Get("path"); path != "" {
@@ -1217,12 +1244,13 @@ func trojanProxy(link, name string) (map[string]any, error) {
 	if err := applyTrojanTransport(p, q); err != nil {
 		return nil, err
 	}
+	if err := refuseStreamSettings(p, q); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
-// mihomo's Trojan carries REALITY as reality-opts with the public key and the
-// short id. Without a public key mihomo dials plain TLS, and it has no option
-// for a spider path, so a link that lacks the key or names one fails.
+// Without a public key mihomo dials plain TLS. The spider path only shapes camouflage.
 func applyTrojanReality(p map[string]any, q url.Values) error {
 	if strings.ToLower(strings.TrimSpace(q.Get("security"))) != "reality" {
 		return nil
@@ -1236,9 +1264,6 @@ func applyTrojanReality(p map[string]any, q url.Values) error {
 	case "tcp", "raw", "", "grpc":
 	default:
 		return linkverdict.New(linkverdict.Unsupported, "unsupported transport for Trojan REALITY")
-	}
-	if q.Get("spx") != "" {
-		return linkverdict.New(linkverdict.Unsupported, "cannot use a spider path with Trojan REALITY")
 	}
 	applyRealityOpts(p, q)
 	return nil

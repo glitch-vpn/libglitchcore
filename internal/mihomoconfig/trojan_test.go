@@ -87,7 +87,7 @@ const trojanRealityPublicKey = "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0"
 
 func TestTrojanProxy_Reality(t *testing.T) {
 	p, err := ProxyMapFromLink("trojan://made-up-password@203.0.113.5:443?security=reality&sni=sni.example.com&fp=chrome&pbk=" +
-		trojanRealityPublicKey + "&sid=ab12")
+		trojanRealityPublicKey + "&sid=ab12&spx=%2Fx")
 	if err != nil {
 		t.Fatalf("ProxyMapFromLink: %v", err)
 	}
@@ -97,17 +97,9 @@ func TestTrojanProxy_Reality(t *testing.T) {
 	})
 }
 
-func TestTrojanProxy_RealityRefuses(t *testing.T) {
-	cases := map[string]string{
-		"no_public_key": "trojan://made-up-password@203.0.113.5:443?security=reality&sni=sni.example.com&sid=ab12",
-		"spider_path":   "trojan://made-up-password@203.0.113.5:443?security=reality&pbk=" + trojanRealityPublicKey + "&spx=%2Fx",
-	}
-	for name, link := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := ProxyMapFromLink(link); err == nil {
-				t.Fatal("want an error")
-			}
-		})
+func TestTrojanRealityRequiresPublicKey(t *testing.T) {
+	if _, err := ProxyMapFromLink("trojan://made-up-password@203.0.113.5:443?security=reality&sni=sni.example.com&sid=ab12"); err == nil {
+		t.Fatal("accepted REALITY without a public key")
 	}
 }
 

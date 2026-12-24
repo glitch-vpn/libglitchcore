@@ -72,6 +72,9 @@ func vmessProxy(link, name string) (map[string]any, error) {
 	default:
 		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VMess security")
 	}
+	if err := refuseStreamSettings(p, q); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -79,27 +82,8 @@ func applyVmessTransport(p map[string]any, q url.Values) error {
 	network := q.Get("type")
 	host, path := q.Get("host"), q.Get("path")
 	switch network {
-	case "tcp":
-		switch header := q.Get("headerType"); header {
-		case "", "none":
-			p["network"] = "tcp"
-		case "http":
-			p["network"] = "http"
-			opts := map[string]any{"path": []string{orSlash(path)}}
-			if host != "" {
-				opts["headers"] = map[string]any{"Host": splitCSV(host)}
-			}
-			p["http-opts"] = opts
-		default:
-			return linkverdict.New(linkverdict.Unsupported, "unsupported VMess TCP header")
-		}
-	case "h2":
-		p["network"] = "h2"
-		opts := map[string]any{"path": orSlash(path)}
-		if host != "" {
-			opts["host"] = splitCSV(host)
-		}
-		p["h2-opts"] = opts
+	case "tcp", "h2":
+		return applyHTTPTransport(p, network, q)
 	case "ws", "httpupgrade":
 		p["network"] = "ws"
 		opts := map[string]any{}
@@ -131,6 +115,37 @@ func applyVmessTransport(p map[string]any, q url.Values) error {
 		p["grpc-opts"] = map[string]any{"grpc-service-name": q.Get("serviceName")}
 	default:
 		return linkverdict.New(linkverdict.Unsupported, "unsupported VMess transport")
+	}
+	return nil
+}
+
+func applyHTTPTransport(p map[string]any, network string, q url.Values) error {
+	host, path := q.Get("host"), q.Get("path")
+	switch network {
+	case "tcp":
+		switch strings.ToLower(strings.TrimSpace(q.Get("headerType"))) {
+		case "", "none":
+			p["network"] = "tcp"
+			return nil
+		case "http":
+		default:
+			return linkverdict.New(linkverdict.Unsupported, "unsupported TCP header")
+		}
+		fallthrough
+	case "http":
+		p["network"] = "http"
+		opts := map[string]any{"path": []string{orSlash(path)}}
+		if host != "" {
+			opts["headers"] = map[string]any{"Host": splitCSV(host)}
+		}
+		p["http-opts"] = opts
+	case "h2":
+		p["network"] = "h2"
+		opts := map[string]any{"path": orSlash(path)}
+		if host != "" {
+			opts["host"] = splitCSV(host)
+		}
+		p["h2-opts"] = opts
 	}
 	return nil
 }
