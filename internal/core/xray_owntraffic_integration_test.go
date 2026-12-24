@@ -780,6 +780,8 @@ func TestXrayManagedFailedHandshakeClosesSockets(t *testing.T) {
 			t.Cleanup(func() { _ = srv.Close() })
 
 			var open, total, received atomic.Int32
+			var dials sync.Mutex
+			requestOver := false
 			link := fmt.Sprintf("vless://%s@entry.test:%d?%s", id, port, tc.query)
 			dialer, err := pinger.OpenXrayManagedDialer(link, func(target xrayconfig.ServerDialTarget) owntraffic.Dial {
 				ep := owntraffic.Endpoint{Name: target.Host, Addresses: []netip.Addr{netip.MustParseAddr("3000::12")}}
@@ -788,6 +790,12 @@ func TestXrayManagedFailedHandshakeClosesSockets(t *testing.T) {
 						raw, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 						if err != nil {
 							return nil, err
+						}
+						dials.Lock()
+						defer dials.Unlock()
+						if requestOver {
+							raw.Close()
+							return nil, net.ErrClosed
 						}
 						total.Add(1)
 						open.Add(1)
@@ -812,6 +820,10 @@ func TestXrayManagedFailedHandshakeClosesSockets(t *testing.T) {
 				resp.Body.Close()
 				t.Fatal("wrong pin unexpectedly connected")
 			}
+			// An XHTTP upload may still dial after the request has failed.
+			dials.Lock()
+			requestOver = true
+			dials.Unlock()
 
 			if total.Load() == 0 {
 				t.Fatal("never attempted a managed socket")
