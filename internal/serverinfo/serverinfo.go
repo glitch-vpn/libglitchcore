@@ -5,7 +5,6 @@ package serverinfo
 
 import (
 	"encoding/json"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -62,7 +61,9 @@ func FromLink(link string, idx int) Server {
 
 	if awgconfig.IsLink(link) {
 		s.Protocol = "awg"
-		s.Name = awgconfig.LinkName(link)
+		if awgconfig.LinkName(link) != "" { // a raw INI has none
+			s.Name = sharelink.Remark(link)
+		}
 		if ini, err := awgconfig.NormalizeToINI(link); err == nil {
 			s.Host, s.Port = awgconfig.EndpointHostPort(ini)
 		}
@@ -89,7 +90,7 @@ func FromLink(link string, idx int) Server {
 		return s
 	}
 
-	u, err := url.Parse(link)
+	u, err := sharelink.ParseURL(link, "link")
 	if err != nil {
 		return s
 	}
@@ -99,9 +100,7 @@ func FromLink(link string, idx int) Server {
 	default:
 		s.Protocol = scheme
 	}
-	// url.Parse %-decodes the fragment but keeps '+'; share-link generators
-	// (v2rayN-style UrlEncode) use '+' for spaces in remarks.
-	s.Name = strings.TrimSpace(strings.ReplaceAll(u.Fragment, "+", " "))
+	s.Name = sharelink.Remark(link)
 
 	s.Host = u.Hostname()
 	if p, perr := strconv.Atoi(u.Port()); perr == nil && p > 0 && p <= 65535 {

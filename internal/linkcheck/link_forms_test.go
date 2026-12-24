@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 )
 
 // The forms a share link's own format allows, read alike by both engines. An
@@ -99,6 +100,36 @@ func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {
 		got := Check(Request{Links: []string{link}}).Results[0]
 		if got.Xray.Carried || got.Mihomo.Carried {
 			t.Errorf("%s: xray %+v, mihomo %+v, want both refused", link, got.Xray, got.Mihomo)
+		}
+	}
+}
+
+// A bad escape in a name costs no server, whatever the protocol.
+func TestALonePercentInANameCostsNoServer(t *testing.T) {
+	const uuid = "b831381d-6324-4d53-ad4f-8cda48b30811"
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for _, f := range []struct {
+		link         string
+		xray, mihomo bool
+	}{
+		{"vless://" + uuid + "@192.0.2.1:443?security=tls&sni=example.com", true, true},
+		{"trojan://pw@192.0.2.1", true, true},
+		{"vmess://" + uuid + "@192.0.2.1:443", true, true},
+		{"ss://aes-256-gcm:pw@192.0.2.1:8388", true, true},
+		{"socks5://alice:pw@192.0.2.1:1080", true, true},
+		{"http://alice:pw@192.0.2.1:8080", true, false},
+		{"hysteria2://pw@192.0.2.1", false, true},
+		{"tuic://" + uuid + ":pw@192.0.2.1", false, true},
+		{"anytls://pw@192.0.2.1", false, true},
+		{"wireguard://" + strings.ReplaceAll(key, "/", "%2F") + "@192.0.2.1:51820?address=10.0.0.2&publickey=" + strings.ReplaceAll(key, "/", "%2F"), false, true},
+	} {
+		link := f.link + "#50%"
+		got := Check(Request{Links: []string{link}}).Results[0]
+		if got.Xray.Carried != f.xray || got.Mihomo.Carried != f.mihomo {
+			t.Errorf("%s: xray %+v, mihomo %+v", link, got.Xray, got.Mihomo)
+		}
+		if name := serverinfo.FromLink(link, 0).Name; name != "50%" {
+			t.Errorf("%s: name %q", link, name)
 		}
 	}
 }

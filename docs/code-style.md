@@ -201,8 +201,8 @@ reason is a finding.
   the `go list -deps` license guards are the arbiter.
 - `internal/serverinfo` deliberately re-parses links the engines also parse:
   it is imported by untagged code and must not reach `xrayconfig` /
-  `mihomoconfig`. The mirrors (the `+`-as-space rule in remarks, the port a
-  link may leave out) move together — a change to link parsing lands in both,
+  `mihomoconfig`. The mirror (the port a link may leave out) moves
+  together with the builders — a change to link parsing lands in both,
   or a link the engine accepts reports an empty host in the ServerEvent.
   `ss://`, `vmess://`, the socks and http proxy links and the WireGuard links
   are the exception: `internal/sharelink`, `internal/vmesslink`,

@@ -92,7 +92,7 @@ type BuildResult struct {
 
 // Vision flow ↔ TCP mux are mutually exclusive.
 func linkHasVision(link string) bool {
-	u, err := url.Parse(link)
+	u, err := sharelink.ParseURL(link, "vless")
 	if err != nil || !strings.EqualFold(u.Scheme, "vless") {
 		return false
 	}
@@ -255,7 +255,9 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 			return outboundFromSS(link, tag, resolve)
 		}
 	}
-	u, err := url.Parse(link)
+	// A name with a bad escape costs no server.
+	beforeName, _, _ := strings.Cut(link, "#")
+	u, err := url.Parse(beforeName)
 	var scheme string
 	if err == nil {
 		scheme = u.Scheme

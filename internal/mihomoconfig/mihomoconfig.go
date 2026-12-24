@@ -1272,6 +1272,7 @@ func hysteria2Proxy(link, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	normalized, _, _ = strings.Cut(normalized, "#")
 	u, err := url.Parse(normalized)
 	if err != nil {
 		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed Hysteria2 link", logfmt.WithoutURL(err))

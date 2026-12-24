@@ -76,7 +76,7 @@ func Parse(link string) (Link, error) {
 		TLS:      p.Scheme == "https",
 		Host:     p.Host,
 		Port:     p.Port,
-		Name:     strings.TrimSpace(strings.ReplaceAll(p.Fragment, "+", " ")),
+		Name:     sharelink.Remark(link),
 	}
 	if p.Port == 0 {
 		return server, fmt.Errorf("%s: missing port", protocol)
