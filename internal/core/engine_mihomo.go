@@ -170,9 +170,9 @@ type mihomoRun struct {
 
 	ipv6Answers directIPv6Answers
 
-	// deviceResolver names the run's own client of the device's DNS, empty until
-	// a config asks for one; guarded by mihomoParseMu.
-	deviceResolver string
+	// serverResolver names the run's own client for its servers' names, empty
+	// until a config asks for one; guarded by mihomoParseMu.
+	serverResolver string
 
 	// home is the geo folder the session's configs are read with, and parsed how
 	// many were; guarded by mihomoParseMu.
@@ -307,6 +307,9 @@ func (r *mihomoRun) build() error {
 	r.raw, err = mihomoconfig.BuildRawConfig(r.session.links, r.inbound,
 		mihomoconfig.Options{Strategy: o.strategy, DisableSniffing: !o.sniffing, ProbeURL: o.probeURL, Fingerprint: o.fingerprint, HopResolver: hopResolver(o.dns)}, o.routing)
 	if err == nil {
+		for host, proves := range mihomoconfig.ServerNames(r.raw.Proxy) {
+			r.session.names.note(host, proves)
+		}
 		r.config, err = r.parse()
 	}
 	if err != nil {
@@ -331,6 +334,7 @@ func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
 	r.parsed++
 	r.followOutbounds(cfg)
 	noteRoutes(cfg)
+	r.bindServerResolver(cfg)
 	if r.inbound.Tun != nil && r.bridge == nil {
 		if err := r.bindDNS(cfg); err != nil {
 			closeMihomoOutbounds(cfg.Proxies, cfg.Providers)

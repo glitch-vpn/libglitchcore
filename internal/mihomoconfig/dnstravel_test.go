@@ -31,7 +31,7 @@ func wantDials(t *testing.T, what string, servers []mihomoDNS.NameServer, addrs 
 func wantDefaultServerDials(t *testing.T, servers []mihomoDNS.NameServer) {
 	t.Helper()
 	if runtime.GOOS == "android" || runtime.GOOS == "windows" {
-		wantDeviceServerDials(t, servers)
+		wantDials(t, "proxy-server-nameserver", servers, []string{ServerResolverName}, "")
 		return
 	}
 	wantDials(t, "proxy-server-nameserver", servers, []string{"1.1.1.1:53"}, "")
@@ -46,7 +46,7 @@ func wantDeviceServerDials(t *testing.T, servers []mihomoDNS.NameServer) {
 }
 
 func TestPlatformServerResolvers(t *testing.T) {
-	automatic := []string{"1.1.1.1", "8.8.8.8", "easytier://device"}
+	automatic := []string{"easytier://servers"}
 	cloudflare := []string{"1.1.1.1"}
 	for _, tc := range []struct {
 		platform string

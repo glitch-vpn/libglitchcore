@@ -134,71 +134,63 @@ func TestMihomoDeviceDNSAnswers(t *testing.T) {
 	})
 }
 
-func TestMihomoDeviceDNSEndsWithTheSessionsLookups(t *testing.T) {
+func TestMihomoServerDNSEndsWithTheSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var calls int
-		silent := true
-		stubDeviceDNS(t, func(ctx context.Context, _ string) ([]net.IP, error) {
-			calls++
+		silent, asked := true, 0
+		replaceDNS(t, func(ctx context.Context, _ nameServer, query *D.Msg) (*D.Msg, error) {
+			asked++
 			if silent {
 				<-ctx.Done()
 				return nil, ctx.Err()
 			}
-			return []net.IP{net.IPv4(192, 0, 2, 1)}, nil
+			return answerWith(query, D.RcodeSuccess, "192.0.2.1"), nil
 		})
-		device := func() []dns.NameServer {
-			return []dns.NameServer{{Net: "easytier", Addr: mihomoconfig.DeviceResolverName}}
-		}
-		run := newMihomoRun(&engineSession{})
-		run.config = &config.Config{DNS: &config.DNS{ProxyServerNameserver: device()}}
+		stubDeviceDNS(t, func(ctx context.Context, _ string) ([]net.IP, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		session := &engineSession{}
+		run := newMihomoRun(session)
+		servers := []dns.NameServer{{Net: "easytier", Addr: mihomoconfig.ServerResolverName}}
+		run.config = &config.Config{DNS: &config.DNS{ProxyServerNameserver: servers}}
+		run.bindServerResolver(run.config)
 		if err := run.bindDNS(run.config); err != nil {
 			t.Fatal(err)
 		}
-		session := dns.NewResolver(dns.Config{Main: run.config.DNS.ProxyServerNameserver}).Resolver
-		outside := dns.NewResolver(dns.Config{Main: device()}).Resolver
-		lookup := func(r *dns.Resolver, host string) error {
-			_, err := r.LookupIPv4(t.Context(), host)
-			return err
-		}
-		endDuringLookup := func(host string, end func(), wantCalls int) {
+		resolver := dns.NewResolver(dns.Config{Main: servers}).Resolver
+		endsAtOnce := func(host string, end func()) {
 			t.Helper()
 			result := make(chan error, 1)
-			go func() { result <- lookup(session, host) }()
-			time.Sleep(deviceLookupDelay + time.Millisecond)
+			go func() {
+				_, err := resolver.LookupIPv4(t.Context(), host)
+				result <- err
+			}()
+			time.Sleep(time.Second)
 			synctest.Wait()
 			start := time.Now()
 			end()
-			if err := <-result; err == nil {
-				t.Errorf("%s: the lookup outlived the session's DNS work", host)
-			}
-			if waited := time.Since(start); waited != 0 {
-				t.Errorf("%s: waited %v for the lookup", host, waited)
-			}
-			// Mihomo tries a failed lookup again after its caller has the error.
-			time.Sleep(10 * time.Second)
-			synctest.Wait()
-			if calls != wantCalls {
-				t.Errorf("%s: device asked %d times, want %d", host, calls, wantCalls)
+			if err := <-result; err == nil || time.Since(start) != 0 {
+				t.Errorf("%s: %v after %v", host, err, time.Since(start))
 			}
 		}
-
-		endDuringLookup("reset.test", run.dns.pause, 1)
+		endsAtOnce("reset.test", run.dns.pause)
 		run.dns.resume()
+		time.Sleep(10 * time.Second)
 		silent = false
-		if err := lookup(session, "after-reset.test"); err != nil || calls != 2 {
-			t.Errorf("after a reset: %v, device asked %d times", err, calls)
+		if ips, err := resolver.LookupIPv4(t.Context(), "after-reset.test"); err != nil || len(ips) != 1 {
+			t.Errorf("after a reset: %v, %v", ips, err)
 		}
 		silent = true
-		endDuringLookup("stop.test", func() {
+		endsAtOnce("stop.test", func() {
+			session.names.forget()
 			run.endLife()
 			run.dns.pause()
-		}, 3)
-		silent = false
-		if err := lookup(session, "after-stop.test"); err == nil || calls != 3 {
-			t.Errorf("after a stop: %v, device asked %d times", err, calls)
-		}
-		if err := lookup(outside, "ping.test"); err != nil || calls != 4 {
-			t.Errorf("without a session: %v, device asked %d times", err, calls)
+		})
+		synctest.Wait()
+		before := asked
+		time.Sleep(time.Minute)
+		if _, err := resolver.LookupIPv4(t.Context(), "after-stop.test"); err == nil || asked != before {
+			t.Errorf("after a stop: %v, %d more questions", err, asked-before)
 		}
 	})
 }

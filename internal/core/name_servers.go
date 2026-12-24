@@ -50,8 +50,12 @@ func plainNameServer(network string, server netip.AddrPort) nameServer {
 	return nameServer{network: network + family, address: server.String()}
 }
 
-// publicEncryptedResolvers are asked for a server's name where the session names none.
+// The public resolvers a server's name is asked of where the session names none.
 var (
+	publicPlainResolvers = []nameServer{
+		{network: "udp4", address: dnsconfig.DefaultResolver + ":53"},
+		{network: "udp4", address: dnsconfig.SecondResolver + ":53"},
+	}
 	publicEncryptedResolvers = []nameServer{
 		{network: "tcp4", address: dnsconfig.DefaultResolver + ":443", url: "https://" + dnsconfig.DefaultResolver + "/dns-query"},
 		{network: "tcp4", address: dnsconfig.SecondResolver + ":443", url: "https://" + dnsconfig.SecondResolver + "/dns-query"},

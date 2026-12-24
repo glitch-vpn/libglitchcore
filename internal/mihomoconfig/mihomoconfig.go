@@ -707,12 +707,17 @@ func (in Inbound) dns() dnsconfig.Config {
 	return in.DNS
 }
 
-const DeviceResolverName = "device"
+// The core's own DNS clients, as mihomo finds them in a config: the device's
+// resolver, and the one that finds a session's servers.
+const (
+	DeviceResolverName = "device"
+	ServerResolverName = "servers"
+)
 
-// Mihomo starts all clients together. The device client waits one second.
+// DefaultServerResolvers find the servers of a session that names no resolver.
 func DefaultServerResolvers(goos string) []string {
 	if goos == "android" || goos == "windows" {
-		return []string{dnsconfig.DefaultResolver, "8.8.8.8", "easytier://" + DeviceResolverName}
+		return []string{"easytier://" + ServerResolverName}
 	}
 	return []string{dnsconfig.DefaultResolver}
 }
