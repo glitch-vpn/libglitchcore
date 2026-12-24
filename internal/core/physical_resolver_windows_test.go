@@ -183,3 +183,25 @@ func TestPhysicalDNSDoesNotAskARefusingSocketInATightLoop(t *testing.T) {
 		}
 	})
 }
+
+func TestDNSExchangeEndsWithItsCaller(t *testing.T) {
+	silent, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() {
+		_, _, _ = silent.ReadFrom(make([]byte, 512))
+		cancel()
+	}()
+	began := time.Now()
+	client := dns.Client{Net: "udp4", Dialer: &net.Dialer{}, Timeout: 10 * time.Second}
+	if _, err := exchangeDNS(ctx, &client, silent.LocalAddr().String(), new(dns.Msg).SetQuestion("panel.test.", dns.TypeA)); err == nil {
+		t.Fatal("a silent server answered")
+	}
+	if passed := time.Since(began); passed > time.Second {
+		t.Fatalf("the exchange held on for %s", passed)
+	}
+}
