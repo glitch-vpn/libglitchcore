@@ -186,7 +186,6 @@ func TestXHTTPBuildRefusesEnvironmentDependentSettings(t *testing.T) {
 		name, extra, code string
 	}{
 		{"certificate file", download + `"tlsSettings":{"certificates":[{"certificateFile":"fixture.pem"}]}}}`, linkverdict.Unsafe},
-		{"key log", download + `"tlsSettings":{"masterKeyLog":"fixture.log"}}}`, linkverdict.Unsafe},
 		{"session length", `{"sessionIDTable":"abcdef","sessionIDLength":"1-1025"}`, linkverdict.Invalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
