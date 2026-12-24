@@ -40,7 +40,6 @@ static inline bool post_status_to_port(int64_t port, int32_t code, const char* m
 import "C"
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"os"
 	"strconv"
@@ -101,7 +100,8 @@ func CoreCapabilities() *C.char {
 // errorResult is the answer of an export that fails: its error text can quote
 // the link it was given, so it passes the scrubber.
 func errorResult(err error) *C.char {
-	return C.CString(fmt.Sprintf(`{"error":%q}`, logfmt.Scrub(err.Error())))
+	reply, _ := json.Marshal(map[string]string{"error": logfmt.Scrub(err.Error())})
+	return C.CString(string(reply))
 }
 
 //export MeasurePings
