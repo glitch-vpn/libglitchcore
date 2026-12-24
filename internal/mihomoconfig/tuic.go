@@ -1,6 +1,7 @@
 package mihomoconfig
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -66,7 +67,8 @@ func tuicProxy(link, name string) (map[string]any, error) {
 		}
 		p["congestion-controller"] = cc
 	}
-	if mode := strings.ToLower(strings.TrimSpace(q.Get("udp_relay_mode"))); mode != "" {
+	relay := cmp.Or(q.Get("udp_relay_mode"), q.Get("udp-relay-mode"))
+	if mode := strings.ToLower(strings.TrimSpace(relay)); mode != "" {
 		if mode != "native" && mode != "quic" {
 			return nil, linkverdict.New(linkverdict.Unsupported, "unsupported TUIC UDP relay mode")
 		}
