@@ -74,6 +74,17 @@ func udpEchoServer(t *testing.T) *net.UDPAddr {
 	return pc.LocalAddr().(*net.UDPAddr)
 }
 
+// udpSink is a server that never answers.
+func udpSink(t *testing.T) (port int) {
+	t.Helper()
+	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	return silent.LocalAddr().(*net.UDPAddr).Port
+}
+
 func socksUDPDatagram(dst *net.UDPAddr, payload []byte) []byte {
 	b := []byte{0, 0, 0, 1}
 	b = append(b, dst.IP.To4()...)

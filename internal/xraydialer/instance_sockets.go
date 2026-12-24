@@ -35,7 +35,8 @@ type instanceSocketDial struct {
 	via           string
 	widestAnswer  int
 	echServer     string // the DNS server to ask, for the dial of an ECH lookup
-	xhttp         bool
+	keepsClient   bool   // Xray builds one client for all of the stream's flows
+	hysteria      *hysteriaKey
 }
 
 // SocketRoute is asked before each socket of an instance is opened, whichever
@@ -146,7 +147,11 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 			dial.via, opts.DialerProxy = opts.DialerProxy, ""
 		}
 		dial.interfaceName, dial.hasOptions = opts.GetInterface(), opts != nil
-		dial.xhttp = stream.GetEffectiveProtocol() == "splithttp"
+		transport := stream.GetEffectiveProtocol()
+		dial.keepsClient = transport == "splithttp" || transport == hysteriaTransport
+		if transport == hysteriaTransport {
+			dial.hysteria = &hysteriaKey{sockets: s, dialing: make(chan struct{}, 1)}
+		}
 		var err error
 		if dial.widestAnswer, err = xrayconfig.WidestAnswer(stream); err != nil {
 			return err
@@ -245,6 +250,9 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 	marked := entry.(instanceSocketDial)
 	if marked.echServer != "" {
 		return d.answerECHLookup(marked, opts), nil
+	}
+	if marked.hysteria != nil && !marked.hysteria.stillGood() {
+		return nil, errECHKeyReplaced
 	}
 	return d.dialMarked(ctx, src, dst, opts, marked)
 }

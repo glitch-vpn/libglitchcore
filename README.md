@@ -7,7 +7,7 @@ tunnel, routes traffic and reports what is happening; the UI, the accounts and
 the product are yours.
 
 Two engines are compiled in and one runs at a time: **Xray** (VLESS, VMess,
-Trojan, Shadowsocks with Reality/XTLS/uTLS, SOCKS5 and HTTP proxies) and
+Trojan, Shadowsocks with Reality/XTLS/uTLS, Hysteria2, SOCKS5 and HTTP proxies) and
 **mihomo** (Hysteria2, TUIC, AnyTLS, WireGuard and AmneziaWG with AWG 1.0, 2.0
 and 3.x, SOCKS5 proxies).
 Targets are Android (arm64, armeabi-v7a, x86_64), Windows (amd64) and Linux (amd64), behind

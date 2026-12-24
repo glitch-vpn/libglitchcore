@@ -146,7 +146,7 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMa
 	}
 	if stream.Network != nil {
 		switch string(*stream.Network) {
-		case "tcp", "raw", "grpc", "httpupgrade":
+		case "tcp", "raw", "grpc", "httpupgrade", hysteriaTransport:
 		case "websocket":
 			if browserDialerEnabled() {
 				return owntraffic.Unsupported

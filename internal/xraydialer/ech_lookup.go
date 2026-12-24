@@ -166,11 +166,15 @@ func (dial instanceSocketDial) askECHServer(question echQuestion, opts *internet
 
 // answerECHLookup is Xray's end of a connection to a resolver that answers its
 // one query with the config list the marked server gives. The lookup ends when
-// Xray closes that end, and with the session's dials.
+// Xray closes that end, and with the session's dials unless the answer is at
+// hand: a client Xray keeps would keep the junk a cut answer leaves it.
 func (d *managedSystemDialer) answerECHLookup(marked instanceSocketDial, opts *internet.SocketConfig) net.Conn {
 	forgetXrayECHRecord(opts)
 	s := marked.sockets
 	dials := s.currentDials()
+	if marked.keepsClient {
+		dials = context.Background()
+	}
 	client, resolver := net.Pipe()
 	go func() {
 		defer resolver.Close()
@@ -190,11 +194,14 @@ func (d *managedSystemDialer) answerECHLookup(marked instanceSocketDial, opts *i
 		name := query.Question[0].Name
 		question := newECHQuestion(marked.echServer, name)
 		var list []byte
-		if marked.xhttp {
-			// Under XHTTP's lock: the dial has asked already (askBeforeXHTTP).
+		if marked.keepsClient {
+			// Under the transport's lock: the dial has asked already (askForStream).
 			list = s.echKeeper().lastECHList(question)
 		} else {
 			list, _ = marked.usableECHList(ctx, question, opts)
+		}
+		if marked.hysteria != nil {
+			marked.hysteria.given(question, list)
 		}
 		if list == nil {
 			return

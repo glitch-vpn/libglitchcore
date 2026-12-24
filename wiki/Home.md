@@ -8,7 +8,7 @@ Two engines are compiled in and one runs at a time:
 
 | Engine | Protocols |
 |---|---|
-| Xray | VLESS, VMess, Trojan, Shadowsocks (Reality, XTLS, uTLS), SOCKS5, HTTP(S) proxies |
+| Xray | VLESS, VMess, Trojan, Shadowsocks (Reality, XTLS, uTLS), Hysteria2 (single port), SOCKS5, HTTP(S) proxies |
 | mihomo | Hysteria2, TUIC, AnyTLS, WireGuard and AmneziaWG (AWG 1.0, 2.0 and 3.x), SOCKS5 proxies |
 
 Targets: Android (arm64, armeabi-v7a, x86_64), Windows (amd64), Linux (amd64). The API is a

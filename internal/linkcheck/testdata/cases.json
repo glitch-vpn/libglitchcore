@@ -829,7 +829,7 @@
   {
     "name": "hysteria2-valid",
     "link": "hysteria2://fixture-password@vpn.example.org:443?obfs=salamander&obfs-password=fixture-obfs&pinSHA256=1212121212121212121212121212121212121212121212121212121212121212",
-    "xrayCode": "protocol"
+    "xrayCarried": true
   },
   {
     "name": "hysteria2-unknown-obfs",
@@ -848,13 +848,13 @@
   {
     "name": "hysteria2-hop-ports-valid",
     "link": "hysteria2://fixture-password@vpn.example.org:443,8443-8444?hop-interval=30",
-    "xrayCode": "protocol",
+    "xrayCode": "unsupported",
     "mihomoCarried": true
   },
   {
     "name": "hy2-hop-ports-valid",
     "link": "HY2://fixture-password@vpn.example.org:443,8443-8444?hop-interval=30",
-    "xrayCode": "protocol"
+    "xrayCode": "unsupported"
   },
   {
     "name": "hysteria2-hop-ports-unreadable",
