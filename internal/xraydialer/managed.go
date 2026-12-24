@@ -26,6 +26,7 @@ import (
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xraySession "github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/outbound"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -83,16 +84,22 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 	if dst.Network != xrayNet.Network_TCP && dst.Network != xrayNet.Network_UDP {
 		return nil, owntraffic.Unsupported
 	}
-	conn, err := socket.(*managedSocket).connect(ctx, dst.Network.SystemString(), dst.NetAddr())
+	managed := socket.(*managedSocket)
+	marked := instanceSocketDial{}
+	if dial := managed.marked.Load(); dial != nil {
+		marked = *dial
+	}
+	dst = marked.reveal(dst)
+	conn, err := managed.connect(ctx, dst.Network.SystemString(), dst.NetAddr())
 	if tracker := flowTrackerFor(ctx); tracker != nil {
 		tracker.recordSocketAttempt(err)
 	}
-	if err == nil && dst.Network == xrayNet.Network_UDP {
-		pkt := newManagedPacketConn(conn, dst.NetAddr())
-		return &xrayNet.PacketConnWrapper{PacketConn: pkt, Dest: pkt.remote}, nil
-	}
 	if err != nil {
 		return nil, err
+	}
+	if dst.Network == xrayNet.Network_UDP {
+		pkt := newManagedPacketConn(conn, dst.NetAddr())
+		return &xrayNet.PacketConnWrapper{PacketConn: marked.packets(pkt, pkt.remote), Dest: pkt.remote}, nil
 	}
 	return conn, nil
 }
@@ -125,6 +132,7 @@ func registerManagedSocket(dial owntraffic.Dial, policy socketPolicy) (string, f
 }
 
 type managedSocket struct {
+	marked      atomic.Pointer[instanceSocketDial]
 	dial        owntraffic.Dial
 	policy      socketPolicy
 	ctx         context.Context
@@ -661,7 +669,8 @@ func Dial(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, ad
 	}
 	if outboundTag != "" {
 		ctx = xraySession.ContextWithOutbounds(ctx, nil)
-		ctx = xraySession.ContextWithContent(ctx, &xraySession.Content{SkipDNSResolve: true})
+		manager := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+		ctx = xraySession.ContextWithContent(ctx, dialContent(manager.GetHandler(outboundTag)))
 		ctx = xraySession.SetForcedOutboundTagToContext(ctx, outboundTag)
 	}
 	return xrayCore.Dial(ctx, inst, dest)

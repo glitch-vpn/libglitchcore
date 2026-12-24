@@ -59,11 +59,32 @@ func (k awgKey) base64() string { return base64.StdEncoding.EncodeToString(k[:])
 // holds the settings both ends share. It returns what the client config needs.
 func startWireGuardPeer(t *testing.T, body, deviceUAPI string) (serverPublic, clientPrivate awgKey, port int) {
 	t.Helper()
+	tnet, serverPublic, clientPrivate, port := startWireGuardNet(t, deviceUAPI, awgServerAddr)
+	ln, err := tnet.ListenTCP(&net.TCPAddr{IP: net.ParseIP(awgServerAddr), Port: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return serverPublic, clientPrivate, port
+}
+
+// startWireGuardNet is the peer without anything that answers in its netstack,
+// which holds addresses.
+func startWireGuardNet(t *testing.T, deviceUAPI string, addresses ...string) (tnet *netstack.Net, serverPublic, clientPrivate awgKey, port int) {
+	t.Helper()
 	serverPrivate, serverPublic := newAwgKey(t)
 	clientPrivate, clientPublic := newAwgKey(t)
 	port = freePort(t)
 
-	tunDev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(awgServerAddr)}, nil, 1420)
+	var own []netip.Addr
+	for _, address := range addresses {
+		own = append(own, netip.MustParseAddr(address))
+	}
+	tunDev, tnet, err := netstack.CreateNetTUN(own, nil, 1420)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,16 +98,7 @@ func startWireGuardPeer(t *testing.T, body, deviceUAPI string) (serverPublic, cl
 	if err := dev.Up(); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := tnet.ListenTCP(&net.TCPAddr{IP: net.ParseIP(awgServerAddr), Port: 80})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(body))
-	})}
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
-	return serverPublic, clientPrivate, port
+	return tnet, serverPublic, clientPrivate, port
 }
 
 // startAwg3Server runs an AWG 3.x peer with header protection and returns the

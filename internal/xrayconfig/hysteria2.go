@@ -44,9 +44,9 @@ func outboundFromHysteria2(link, tag string, resolve dialResolver) (*xrayConf.Ou
 }
 
 func hysteria2Stream(l hysterialink.Link) (*xrayConf.StreamConfig, error) {
-	if l.Ports != "" {
-		// Its hop between ports opens sockets for as long as the process runs.
-		return nil, linkverdict.New(linkverdict.Unsupported, "hopping between ports is not supported by xray")
+	mask, err := hysteria2Mask(l)
+	if err != nil {
+		return nil, err
 	}
 	q := l.Query
 	tls := &xrayConf.TLSConfig{
@@ -54,7 +54,6 @@ func hysteria2Stream(l hysterialink.Link) (*xrayConf.StreamConfig, error) {
 		ALPN:                 &xrayConf.StringList{"h3"},
 		VerifyPeerCertByName: strings.TrimSpace(q.Get("vcn")),
 	}
-	var err error
 	pin := cmp.Or(q.Get("pinSHA256"), q.Get("pcs"), q.Get("hpkp"))
 	if tls.PinnedPeerCertSha256, err = certificatePin(sharelink.HexPins(pin)); err != nil {
 		return nil, err
@@ -64,10 +63,6 @@ func hysteria2Stream(l hysterialink.Link) (*xrayConf.StreamConfig, error) {
 		return nil, linkverdict.New(linkverdict.Unsafe, "skipping certificate verification is not supported; pin the certificate with pinSHA256")
 	}
 	if tls.ECHConfigList, err = echConfigList(q.Get("ech"), tls.ServerName); err != nil {
-		return nil, err
-	}
-	mask, err := hysteria2Mask(l)
-	if err != nil {
 		return nil, err
 	}
 	network := xrayConf.TransportProtocol(hysteriaTransport)
@@ -81,6 +76,10 @@ func hysteria2Stream(l hysterialink.Link) (*xrayConf.StreamConfig, error) {
 }
 
 func hysteria2Mask(l hysterialink.Link) (*xrayConf.FinalMask, error) {
+	if l.Ports != "" {
+		// Its hop between ports opens sockets for as long as the process runs.
+		return nil, linkverdict.New(linkverdict.Unsupported, "hopping between ports is not supported by xray")
+	}
 	masks, quic := hysterialink.SplitFinalMask(l.Query.Get("fm"))
 	mask, err := linkFinalMask(url.Values{"fm": {masks}, "noises": l.Query["noises"]})
 	if err != nil {

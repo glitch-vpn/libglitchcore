@@ -71,26 +71,28 @@ var kcpHeaders = map[string]string{
 // key, so a link that names neither still wears one. fm names every mask, and
 // so does a link that gives the packet sizes with neither of the two.
 func kcpMasks(mask *xrayConf.FinalMask, q url.Values) (*xrayConf.FinalMask, error) {
-	if mask != nil {
-		mask.QuicParams = nil
-	}
-	seed, header := q.Get("seed"), strings.ToLower(strings.TrimSpace(q.Get("headerType")))
+	seed, header := q.Get("seed"), q.Get("headerType")
 	named := strings.TrimSpace(q.Get("fm")) != "" && mask != nil && len(mask.Udp) != 0
 	sized := q.Has("mtu") || q.Has("tti") || q.Get("fm") != ""
 	if named || sized && seed == "" && !q.Has("headerType") {
 		return mask, nil
 	}
+	return legacyKCPMasks(mask, seed, header, q.Get("host"))
+}
+
+// legacyKCPMasks puts the masks that a seed and a header of the older settings
+// stand for on the inside of mask. Only a DNS header asks for a host.
+func legacyKCPMasks(mask *xrayConf.FinalMask, seed, header, host string) (*xrayConf.FinalMask, error) {
 	legacy := []xrayConf.Mask{legacyKCPMask("", seed)}
-	if header != "" && header != "none" {
+	if header = strings.ToLower(strings.TrimSpace(header)); header != "" && header != "none" {
 		name, ok := kcpHeaders[header]
 		if !ok {
 			return nil, linkverdict.New(linkverdict.Unsupported, "the mKCP header type is not supported")
 		}
-		domain := ""
-		if name == "dns" {
-			domain = q.Get("host")
+		if name != "dns" {
+			host = ""
 		}
-		legacy = append(legacy, legacyKCPMask(name, domain))
+		legacy = append(legacy, legacyKCPMask(name, host))
 	}
 	if mask == nil {
 		mask = &xrayConf.FinalMask{}
