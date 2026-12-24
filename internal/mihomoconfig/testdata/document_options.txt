@@ -1,0 +1,45 @@
+AnyTLSOption BasicOption alpn certificate client-fingerprint client-metadata disable-reuse ech-opts fingerprint idle-session-check-interval idle-session-timeout jls-opts min-idle-session name name-cert-verify password port private-key restls-opts server shadow-tls-opts skip-cert-verify sni udp
+BasicOption dialer-proxy interface-name ip-version mptcp routing-mark tfo
+BrutalOption down enabled up
+ECHOptions config enable query-server-name
+GrpcOptions grpc-service-name grpc-user-agent max-connections max-streams min-streams ping-interval
+HTTP2Options host path
+HTTPOptions headers method path
+Hysteria2Option BasicOption alpn bbr-profile certificate cwnd down ech-opts fingerprint handshake-timeout hop-interval initial-connection-receive-window initial-stream-receive-window max-connection-receive-window max-stream-receive-window name name-cert-verify obfs obfs-max-packet-size obfs-min-packet-size obfs-password password port ports private-key realm-opts server skip-cert-verify sni udp-mtu up
+Hysteria2RealmOption alpn certificate enable fingerprint name-cert-verify private-key realm-id server-url skip-cert-verify sni stun-servers token
+JLSOptions password username
+MKCPOptions congestion downlink-capacity header mtu read-buffer seed tti uplink-capacity write-buffer
+MekyaOptions h2-pool-size kcp max-request-size max-simultaneous-write-connection max-write-delay max-write-duration-ms max-write-size packet-writing-buffer polling-interval-initial url
+MieruOption BasicOption handshake-mode multiplexing name password port port-range server traffic-pattern transport udp username
+RealityOptions public-key short-id support-x25519mlkem768
+RestlsOptions password restls-script version-hint
+ShadowSocksOption BasicOption cipher client-fingerprint name password plugin plugin-opts port server udp udp-over-tcp udp-over-tcp-version
+ShadowSocksROption BasicOption cipher name obfs obfs-param password port protocol protocol-param server udp
+ShadowTLSOptions password version
+SingMuxOption brutal-opts enabled max-connections max-streams min-streams only-tcp padding protocol statistic
+Socks5Option BasicOption certificate fingerprint name name-cert-verify password port private-key server skip-cert-verify tls udp username
+TLSMirrorConnectionEnrolment primary-egress-outbound primary-ingress-outbound
+TLSMirrorOptions connection-enrolment defer-instance-derived-write-time embedded-traffic-generator explicit-nonce-ciphersuites primary-key sequence-watermarking-enabled transport-layer-padding
+TLSMirrorTimeSpec base-nanoseconds uniform-random-multiplier-nanoseconds
+TLSMirrorTrafficGenerator steps
+TLSMirrorTrafficHeader name value values
+TLSMirrorTrafficStep connection-ready connection-recall-exit h2-do-not-wait-for-download-finish headers host method name next-step path wait-time
+TLSMirrorTrafficTransferCandidate goto-location weight
+TLSMirrorTransportLayerPadding enabled
+TrojanOption BasicOption alpn certificate client-fingerprint ech-opts fingerprint grpc-opts jls-opts name name-cert-verify network password port private-key reality-opts restls-opts server shadow-tls-opts skip-cert-verify sni ss-opts udp ws-opts
+TrojanSSOption enabled method password
+TuicOption BasicOption alpn bbr-profile certificate congestion-controller cwnd disable-mtu-discovery disable-sni ech-opts fast-open fingerprint heartbeat-interval ip max-datagram-frame-size max-open-streams max-udp-relay-packet-size name name-cert-verify password port private-key recv-window recv-window-conn reduce-rtt request-timeout server skip-cert-verify sni token udp-over-stream udp-over-stream-version udp-relay-mode uuid
+VlessOption BasicOption alpn certificate client-fingerprint ech-opts encryption fingerprint flow grpc-opts h2-opts http-opts jls-opts name name-cert-verify network packet-addr packet-encoding port private-key reality-opts restls-opts server servername shadow-tls-opts skip-cert-verify tls udp uuid ws-headers ws-opts xhttp-opts xudp
+VmessOption BasicOption alpn alterId authenticated-length certificate cipher client-fingerprint ech-opts fingerprint global-padding grpc-opts h2-opts http-opts jls-opts mekya-opts mkcp-opts name name-cert-verify network packet-addr packet-encoding port private-key reality-opts restls-opts server servername shadow-tls-opts skip-cert-verify tls tlsmirror-opts udp uuid ws-opts xudp
+WSOptions early-data-header-name headers max-early-data path v2ray-http-upgrade v2ray-http-upgrade-fast-open
+XHTTPDownloadSettings alpn certificate client-fingerprint ech-opts fingerprint headers host jls-opts name-cert-verify path port private-key reality-opts restls-opts reuse-settings server servername shadow-tls-opts skip-cert-verify tls
+XHTTPOptions download-settings headers host mode no-grpc-header path reuse-settings sc-max-each-post-bytes sc-min-posts-interval-ms seq-key seq-placement session-key session-length session-placement session-table uplink-chunk-size uplink-data-key uplink-data-placement uplink-http-method x-padding-bytes x-padding-header x-padding-key x-padding-method x-padding-obfs-mode x-padding-placement
+XHTTPReuseSettings c-max-reuse-times h-keep-alive-period h-max-request-times h-max-reusable-secs max-concurrency max-connections
+obfs ECHOptions config enable query-server-name
+obfs gostObfsOption certificate ech-opts fingerprint headers host mode mux name-cert-verify path private-key skip-cert-verify tls
+obfs jlsOption alpn host password username
+obfs kcpTunOption acknodelay autoexpire conn crypt datashard dscp framesize interval keepalive key mode mtu nc nocomp nodelay parityshard ratelimit rcvwnd resend scavengettl smuxbuf smuxver sndwnd sockbuf streambuf
+obfs restlsOption fingerprint force-tls12 host name-cert-verify password restls-script skip-cert-verify version-hint
+obfs shadowTLSOption alpn certificate fingerprint host name-cert-verify password private-key skip-cert-verify version
+obfs simpleObfsOption host mode
+obfs v2rayObfsOption certificate ech-opts fingerprint headers host mode mux name-cert-verify path private-key skip-cert-verify tls v2ray-http-upgrade v2ray-http-upgrade-fast-open

@@ -645,6 +645,9 @@ func TestSessionChange_MihomoServerResolvers(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			ips, err := lookup.LookupIPv4(ctx, "server.test")
+			if list, err := lookup.ResolveECH(ctx, "server.test"); err == nil || ctx.Err() != nil {
+				t.Errorf("an empty ECH list was handed on as %v, %v", list, err)
+			}
 			cancel()
 			if err != nil || len(ips) != 1 || !ips[0].IsLoopback() {
 				t.Fatalf("lookup with %v = %v, %v", pair, ips, err)
