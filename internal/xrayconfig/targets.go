@@ -165,10 +165,6 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 
 var errEchLookup = linkverdict.New(linkverdict.Unsafe, "a hop after the first cannot query for its ECH config, which would leave outside the hop before it; give the config list in the link")
 
-// echQueries: xray reads an ECH config list that holds "://" as where to query
-// one, with a socket of its own.
-func echQueries(list string) bool { return strings.Contains(list, "://") }
-
 // setDialerProxy makes the outbound dial through the one tagged via, the
 // download leg of an xhttp hop included: it is a connection of its own with its
 // own socket options. It refuses a hop that would look an ECH config up itself,

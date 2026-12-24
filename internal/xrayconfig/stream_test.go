@@ -182,13 +182,9 @@ func TestStream_TLSOptions(t *testing.T) {
 				}
 			}
 			for _, query := range []string{"https://resolver.test/query", "name.test+udp://127.0.0.1"} {
-				res, err := BuildConfigResolvingAtDial(link + "&ech=" + url.QueryEscape(query))
-				if name == "vmess" {
-					if err != nil || res.Config.OutboundConfigs[0].StreamSetting.TLSSettings.ECHConfigList != query {
-						t.Error("lost VMess ECH lookup")
-					}
-				} else if err == nil || strings.Contains(err.Error(), query) {
-					t.Error("expected a safe ECH lookup refusal")
+				res, err := BuildConfigResolvingAtDial(link + "&sni=name.test&ech=" + url.QueryEscape(query))
+				if err != nil || res.Config.OutboundConfigs[0].StreamSetting.TLSSettings.ECHConfigList != query {
+					t.Errorf("lost the ECH lookup: %v", err)
 				}
 			}
 		})

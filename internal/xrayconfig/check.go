@@ -41,15 +41,15 @@ func checkOutbound(ob xrayConf.OutboundDetourConfig, proxyTags []string, fingerp
 	return instance.CheckOutbound(built.Outbound[0])
 }
 
-// BuildCoreConfig applies the session fingerprint, and what REALITY servers
-// accept of it, before xray validates the config.
+// BuildCoreConfig applies the session fingerprint, and what REALITY and ECH
+// can use of it, before xray validates the config.
 func BuildCoreConfig(cfg *xrayConf.Config, proxyTags []string, fingerprint string) (built *xrayCore.Config, err error) {
 	ApplyFingerprint(cfg, proxyTags, fingerprint)
 	for _, ob := range cfg.OutboundConfigs {
 		if err := checkFingerprint(ob.StreamSetting); err != nil {
 			return nil, err
 		}
-		if err := boundReality(ob.StreamSetting); err != nil {
+		if err := boundHandshake(ob.StreamSetting); err != nil {
 			return nil, err
 		}
 	}
@@ -62,11 +62,15 @@ func BuildCoreConfig(cfg *xrayConf.Config, proxyTags []string, fingerprint strin
 	return cfg.Build()
 }
 
-// boundReality gives a REALITY stream, and an XHTTP download of its own, a hello
-// current servers accept and a spider of Xray's default size.
-func boundReality(stream *xrayConf.StreamConfig) error {
+// boundHandshake gives a stream, and an XHTTP download of its own, a hello that
+// ECH or a current REALITY server can use, and a REALITY spider of Xray's
+// default size.
+func boundHandshake(stream *xrayConf.StreamConfig) error {
 	if stream == nil {
 		return nil
+	}
+	if tls := stream.TLSSettings; tls != nil && tls.ECHConfigList != "" {
+		tls.Fingerprint = echFingerprint(tls.Fingerprint)
 	}
 	if reality := stream.REALITYSettings; reality != nil {
 		reality.Fingerprint = realityFingerprint(reality.Fingerprint)
@@ -78,7 +82,7 @@ func boundReality(stream *xrayConf.StreamConfig) error {
 	if err != nil {
 		return err
 	}
-	return boundReality(download)
+	return boundHandshake(download)
 }
 
 // realityFingerprint replaces a browser hello that REALITY servers turn away

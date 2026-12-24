@@ -499,8 +499,8 @@ func TestNamedTargets_XhttpDownloadLegDialsThroughTheHopBefore(t *testing.T) {
 	}
 }
 
-// xray looks an ECH config up itself with a socket of its own, so a hop after
-// the first that needs the lookup would send it outside the hop before it.
+// A lookup leaves from the device, so a hop after the first that needs one would
+// tell what it hides outside the hop before it.
 func TestNamedTargets_LaterHopEchLookupIsRefused(t *testing.T) {
 	resolveAs(t, map[string]string{"one.example": "192.0.2.11"})
 	const vmessECH = "vmess://" + testVMessUUID + "@192.0.2.61:443?type=tcp&security=tls&sni=h.example&ech="
