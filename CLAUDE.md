@@ -437,8 +437,8 @@ kept for as long as the record allows, ten minutes at most, by the session that
 asked or by the run of pings (`ShareECHKeys`), and for no other: a list of servers
 behind one name asks once. An asking belongs to the dials of one network: a
 reset ends it, what it brings later is dropped, and the next flow asks anew. When
-the asking fails, the last list of a running session serves; with none yet, the
-flows of the next second fail with it. Xray is handed a
+the asking fails, the last list of a running session serves; with none yet,
+flows wait for the next asking, a second later. Xray is handed a
 resolver inside the process, since its own lookup outlives the dial. XHTTP builds its clients under one lock
 for the whole process, so its lists are asked for before Xray's dialer runs
 (`askBeforeXHTTP`), which `transport_dialers.go` puts itself in front of by name.

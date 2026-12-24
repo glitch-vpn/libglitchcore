@@ -396,13 +396,16 @@ func exchangeRecordOver(ctx context.Context, dial resolverDial, scheme string, a
 		if _, err := conn.Write(wire); err != nil {
 			return nil, err
 		}
-		wire = make([]byte, buf.Size)
-		n, err := conn.Read(wire)
+		// A datagram can be lost, and whoever asks may have no time for more.
+		again := time.AfterFunc(recordQueryRepeat, func() { _, _ = conn.Write(wire) })
+		defer again.Stop()
+		answer := make([]byte, buf.Size)
+		n, err := conn.Read(answer)
 		if err != nil {
 			return nil, err
 		}
 		reply := new(mdns.Msg)
-		return reply, reply.Unpack(wire[:n])
+		return reply, reply.Unpack(answer[:n])
 	}
 	reply, err := exchange(scheme)
 	if err == nil && scheme == "udp" && reply.Truncated {
@@ -410,6 +413,9 @@ func exchangeRecordOver(ctx context.Context, dial resolverDial, scheme string, a
 	}
 	return reply, err
 }
+
+// recordQueryRepeat is how long a query over UDP waits before it is sent again.
+const recordQueryRepeat = time.Second
 
 type resolverDial func(context.Context, string, string) (net.Conn, error)
 
