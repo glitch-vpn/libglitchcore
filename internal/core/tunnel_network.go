@@ -19,6 +19,7 @@ type outsideNetwork struct {
 	updates    tun.NetworkUpdateMonitor
 	monitor    tun.DefaultInterfaceMonitor
 	watcher    atomic.Pointer[networkWatcher]
+	controller *CoreController
 }
 
 // networkWatcher is told that the machine's interfaces changed in some way, and
@@ -39,12 +40,12 @@ func (f announcingFinder) Update() error {
 	return f.DefaultInterfaceFinder.Update()
 }
 
-func followOutsideNetwork() (*outsideNetwork, error) {
+func followOutsideNetwork(x *CoreController) (*outsideNetwork, error) {
 	updates, err := tun.NewNetworkUpdateMonitor(logger.NOP())
 	if err != nil {
 		return nil, err
 	}
-	n := &outsideNetwork{interfaces: control.NewDefaultInterfaceFinder(), updates: updates}
+	n := &outsideNetwork{controller: x, interfaces: control.NewDefaultInterfaceFinder(), updates: updates}
 	n.monitor, err = tun.NewDefaultInterfaceMonitor(updates, logger.NOP(), tun.DefaultInterfaceMonitorOptions{InterfaceFinder: announcingFinder{n.interfaces, n}})
 	if err != nil {
 		return nil, err
@@ -61,6 +62,9 @@ func followOutsideNetwork() (*outsideNetwork, error) {
 }
 
 func (n *outsideNetwork) defaultChanged(current *control.Interface, _ int) {
+	if s := n.controller.current.Load(); s != nil {
+		s.names.forget()
+	}
 	if current == nil {
 		log.Println("[tun] no default interface")
 	} else {

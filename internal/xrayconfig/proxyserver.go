@@ -53,7 +53,7 @@ func outboundFromProxy(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		StreamSetting: stream,
 	}
 	// The name stays for each dial. The lookup ends a ping whose time ran out.
-	if _, err := resolve(l.Host); err != nil {
+	if _, err := resolve(l.Host, l.TLS); err != nil {
 		return nil, "", err
 	}
 	return ob, l.Host, nil

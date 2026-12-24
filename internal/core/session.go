@@ -35,6 +35,7 @@ type engineSession struct {
 	// linkState holds a liveness.State.
 	linkState   atomic.Int32
 	linkProbeMs atomic.Int64
+	names       serverNames
 	// Last ServerEvent/IPEvent payloads, replayed to reattaching clients
 	// (atomic.Value of string; "" = none).
 	serverSelJSON atomic.Value
@@ -117,6 +118,7 @@ func (s *engineSession) setOver() {
 // outlives it. Its engine runs on until the second half closes it.
 func (s *engineSession) end() {
 	s.setOver()
+	s.names.forget()
 	s.stopLiveness()
 	s.stopSelectionWatch()
 	s.stopIPResolve()

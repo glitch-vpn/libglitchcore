@@ -2,10 +2,10 @@ package core
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 
+	"github.com/miekg/dns"
 	"go4.org/netipx"
 
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
@@ -26,28 +26,13 @@ var parkedLAN = []netip.Prefix{
 	netip.MustParsePrefix("fc00::/7"),
 }
 
-var lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
-	return net.DefaultResolver.LookupIP(ctx, "ip4", host)
-}
-
-// errResolverSilent: no DNS server answered at all, not even with a refusal.
-var errResolverSilent = errors.New("no DNS server answered")
-
-// untilResolverSilent is lookup for the names of one pool, which are asked one
-// after another under coreMutex: once every server stayed silent for one name,
-// the rest fail at once instead of each waiting as long.
-func untilResolverSilent(lookup func(context.Context, string) ([]net.IP, error)) func(context.Context, string) ([]net.IP, error) {
-	var silent error
-	return func(ctx context.Context, host string) ([]net.IP, error) {
-		if silent != nil {
-			return nil, silent
-		}
-		ips, err := lookup(ctx, host)
-		if errors.Is(err, errResolverSilent) {
-			silent = err
-		}
-		return ips, err
+// lookupDevice asks the device's own resolvers for a name's A or AAAA records.
+var lookupDevice = func(ctx context.Context, host string, record uint16) ([]net.IP, error) {
+	family := "ip4"
+	if record == dns.TypeAAAA {
+		family = "ip6"
 	}
+	return net.DefaultResolver.LookupIP(ctx, family, host)
 }
 
 // parkedRoutes are the routes of the sink adapter, or of a tunnel. They name no

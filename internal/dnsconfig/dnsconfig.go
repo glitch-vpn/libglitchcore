@@ -18,6 +18,9 @@ const (
 	// DefaultResolver answers when the caller named none, on both engines.
 	DefaultResolver = "1.1.1.1"
 
+	// SecondResolver is asked beside it for a server's own name.
+	SecondResolver = "8.8.8.8"
+
 	// FirefoxCanary signals Firefox to leave DNS to the system resolver.
 	FirefoxCanary = "use-application-dns.net"
 )

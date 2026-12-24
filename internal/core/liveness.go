@@ -395,6 +395,7 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 			state := tr.State()
 			if state != liveness.StateUnknown {
 				s.linkState.Store(int32(state))
+				s.names.linkReads(state == liveness.StateDown)
 			}
 			if state == liveness.StateUp && settled != liveness.StateUp {
 				// The exit IP may (re)appear or change when the link comes up;
@@ -590,6 +591,7 @@ func (x *CoreController) requestServerConnectionReset() {
 	if s == nil {
 		return
 	}
+	s.names.forget()
 	s.loopsMu.Lock()
 	defer s.loopsMu.Unlock()
 	select {

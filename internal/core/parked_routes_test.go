@@ -1,13 +1,8 @@
 package core
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"math/rand"
-	"net"
 	"net/netip"
-	"slices"
 	"testing"
 
 	"go4.org/netipx"
@@ -95,28 +90,4 @@ func longestParkedRoute(routes []netip.Prefix, addr netip.Addr) int {
 		}
 	}
 	return best
-}
-
-// One silent lookup answers for the rest of a pool; a name that only failed does not.
-func TestAPoolStopsAskingASilentResolver(t *testing.T) {
-	var asked []string
-	lookup := untilResolverSilent(func(_ context.Context, host string) ([]net.IP, error) {
-		asked = append(asked, host)
-		switch host {
-		case "unknown.example":
-			return nil, errors.New("no such host")
-		case "silent.example":
-			return nil, fmt.Errorf("%w: timeout", errResolverSilent)
-		}
-		return []net.IP{net.IPv4(203, 0, 113, 2)}, nil
-	})
-	for _, host := range []string{"unknown.example", "found.example", "silent.example", "late.example", "later.example"} {
-		ips, err := lookup(t.Context(), host)
-		if (err == nil) != (host == "found.example") || (len(ips) == 1) != (err == nil) {
-			t.Errorf("lookup of %s = %v, %v", host, ips, err)
-		}
-	}
-	if want := []string{"unknown.example", "found.example", "silent.example"}; !slices.Equal(asked, want) {
-		t.Errorf("asked %v, want %v", asked, want)
-	}
 }

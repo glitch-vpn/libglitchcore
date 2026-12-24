@@ -78,7 +78,7 @@ func (c deviceDNSClient) ExchangeContext(ctx context.Context, q *D.Msg) (*D.Msg,
 	done := make(chan result, 1)
 	name := q.Question[0].Name
 	go func() {
-		ips, err := lookupIPv4(ctx, strings.TrimSuffix(name, "."))
+		ips, err := lookupDevice(ctx, strings.TrimSuffix(name, "."), D.TypeA)
 		done <- result{ips, err}
 	}()
 	select {

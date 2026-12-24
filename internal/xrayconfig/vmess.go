@@ -51,7 +51,7 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		gap = streamGap
 	}
 
-	addrForDial, err := resolve(l.Host)
+	addrForDial, err := resolve(l.Host, true)
 	if err != nil {
 		return nil, "", err
 	}

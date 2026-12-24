@@ -389,7 +389,7 @@ session, and for each session the core's tunnel feeds under a name of its
 own (`easytier://device-3`), which `bindDNS` puts into the parsed config.
 A session's lookup is admitted and ended with its other DNS work, since a
 Hysteria2 dial waiting on it holds a lock that a reset needs. The client
-uses `lookupIPv4`, drops known fake addresses, `0.0.0.0` and loopback, and
+uses `lookupDevice`, drops known fake addresses, `0.0.0.0` and loopback, and
 gives real answers a 60-second TTL. An empty result must be an error so
 the public clients can still answer. Return on cancellation even if the
 device read is blocked. Mihomo waits for every client to return.
@@ -410,12 +410,23 @@ previous resolver even on failure. Never put session choices into CMFA's
 process-wide `UpdateSystemDNS` list. An explicit `system://` on CMFA has
 no device servers to ask.
 
+### How often a server's name is asked for
+
+`engineSession.names` keeps what each name led to over dials,
+retries and resets. An address serves for a minute. A name that gave none is asked for again after one second and then after
+twice as long each time, up to a quarter of an hour, or a minute while nobody
+answers at all. While the link reads down a name with an address is asked for at
+the same distances, since the address may be the wrong one. An older address
+serves where the new question fails. `forget` drops everything when the network
+beneath changes and when the session ends. A reset on the liveness schedule does
+not.
+
 ### Server sockets (Windows)
 
 The tunnel's routes name no server, so a server's socket left unbound enters
 the tunnel it carries and loops. Every socket xray opens toward a server, of any
 transport, passes `instanceSocketDial.open`, which asks the session's
-`SocketRoute` (`xrayServerRoute`) just before it opens it: the interface with
+`SocketRoute` (`engineSession.xrayServerRoute`) just before it opens it: the interface with
 the machine's default route at that moment, and an address for a name. The
 config holds no interface for a server. A transport that dials by a way of its
 own has to be brought there (`server_route_test.go` lists those that do pass).
@@ -440,10 +451,13 @@ too leave by the interface that is the default as they open. A server-connection
 reset leaves direct sockets open. Ending the session closes them. A direct name is dialed at its IPv4 address where it has one
 (`DirectIPv4First`).
 
-Xray uses the physical interface's resolvers for server names while a
-tunnel stands, the switch is on or a hold applies. It asks at start and
-at each dial by name, since the system lookup would go through the tunnel and
-return a fake address under fake-ip. Shadowsocks, SOCKS5, HTTP and an XHTTP download
+Xray asks the device for its servers' names (`serverNames.xrayServer`), A then
+AAAA: the system's resolver, or, while a tunnel stands, the switch is on or a
+hold applies, every DNS server of the physical interface in its order, since the
+system lookup would then go through the tunnel and return a fake address under
+fake-ip. One on the computer itself (AdGuard Home, dnscrypt-proxy) is asked
+like the rest, though the switch may hold its way out. It asks at start and at
+each dial by name. Shadowsocks, SOCKS5, HTTP and an XHTTP download
 server keep their names, and so does any server whose name gets no answer
 at start, so a session starts with no network and carries traffic once
 there is one. The log then says once why a name got no address, with no
@@ -451,6 +465,15 @@ name and no address in it. A pool leaves out one kind of server at start, and
 the log counts them: VLESS in the clear to a public-looking name that did not
 resolve, since only its address can show it private. A name that is private
 as it stands (`.lan`, `.local`, one without a dot) is kept.
+
+Where the device gives no address (silence, a failure, a denial, only `0.0.0.0`,
+loopback or a fake address) a second resolver is asked, on every platform: the
+session's general ones and nobody after them, or Cloudflare and then Google over
+HTTPS by address when it names none. Plain, `tcp://`, `tls://` and `https://`
+servers can be asked; one of the last two given by a name is found first. Only a
+server that proves who it is, by a checked certificate or a key, is asked for
+there. With no answer at all in a pool, neither is waited for again
+(`silentResolvers`). The pass asks the interface's servers alone.
 
 ### Traffic block (Windows)
 
@@ -472,13 +495,10 @@ If parking fails, event 601 carries the error and the frame block stays in
 effect. The tun2socks variant has no sink or dynamic frame permit. WSL loses
 network access while the traffic block is on in that variant.
 
-When the block is on, xray resolves its servers' names on the physical default
-interface using that interface's DNS servers. It asks the servers that stayed
-silent again, as Windows' own client does, until the lookup's three seconds
-end, retries truncated UDP answers over TCP on the same interface and keeps
-an unresolved name for the dial. The interface's loopback DNS servers are not
-asked, so where it has no others such a name never resolves. Once every server
-stayed silent for one name of a pool, the pool's other names are not asked.
+When the block is on, xray asks the physical interface's DNS servers for its
+servers' names, those that stayed silent again, as Windows' own client does,
+until the lookup's three seconds end. It retries truncated UDP answers over TCP
+on the same interface and keeps an unresolved name for the dial.
 Mihomo binds its own sockets and keeps its
 servers' addresses within the tunnel's route coverage, subject to the
 profile's LAN policy.
@@ -507,7 +527,7 @@ nothing is held, the old session runs on untouched, and the caller goes on.
   included, are held as at boot.
 - While the switch is on the hold lays nothing. A turn-off during a hold lays
   its filters before the switch's go, and a turn-on lifts them after.
-- Xray uses the physical interface's resolvers for the new session's servers,
+- Xray asks the physical interface's resolvers first for the new session's servers,
   as with the switch on.
 - The client refuses it (4) without the service and over a proxy session of its
   own process, and ends the service's when a proxy session takes over.

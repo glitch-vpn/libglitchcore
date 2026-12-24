@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/miekg/dns"
 	"golang.org/x/sys/windows"
 )
 
@@ -233,7 +234,7 @@ func TestReplaceHoldAsksThePhysicalResolvers(t *testing.T) {
 	// No resolver is asked for a name that is none; which one refused it shows
 	// in the error.
 	refusedBySystem := func() bool {
-		_, err := lookupIPv4(context.Background(), "not..a.name")
+		_, err := lookupDevice(context.Background(), "not..a.name", dns.TypeA)
 		if err == nil {
 			t.Fatal("a name that is none resolved")
 		}

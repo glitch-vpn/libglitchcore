@@ -158,7 +158,7 @@ func requireBoundServerSockets(t *testing.T, host string) {
 				return server, physical, nil
 			}
 			res, err := xrayconfig.BuildConfigPreResolvedBy([]string{test.link}, xrayconfig.BalancerOptions{}, test.profile, xrayconfig.InstanceLogLevel,
-				func(context.Context, string) ([]net.IP, error) { return nil, errors.New("left to the dial") })
+				func(string, bool) (net.IP, error) { return nil, errors.New("left to the dial") })
 			if err != nil {
 				t.Fatal(err)
 			}

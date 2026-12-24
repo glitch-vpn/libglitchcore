@@ -89,6 +89,9 @@ type BuildResult struct {
 	// client dials itself, so a chain counts once, at its entry hop.
 	TrafficTags []string
 	ServerDials map[string]ServerDialTarget
+	// DownloadServers are the names of the servers XHTTP downloads come from,
+	// with whether each proves who it is.
+	DownloadServers map[string]bool
 }
 
 // Vision flow ↔ TCP mux are mutually exclusive.
@@ -106,16 +109,23 @@ func BuildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 }
 
 // BuildConfigPreResolvedBy is BuildConfig with the caller's resolver: a name it
-// does not resolve is kept for the dial.
-func BuildConfigPreResolvedBy(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, lookup func(context.Context, string) ([]net.IP, error)) (*BuildResult, error) {
-	return buildConfig(links, opts, routing, xrayLogLevel, func(host string) (string, error) {
-		address, _ := resolveServerIPv4(context.Background(), host, lookup)
-		return address, nil
+// does not resolve is kept for the dial. It is told whether the server has to
+// prove who it is, by a certificate that is checked or by a key.
+func BuildConfigPreResolvedBy(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, lookup func(host string, proves bool) (net.IP, error)) (*BuildResult, error) {
+	return buildConfig(links, opts, routing, xrayLogLevel, func(host string, proves bool) (string, error) {
+		if net.ParseIP(host) != nil {
+			return host, nil
+		}
+		ip, err := lookup(host, proves)
+		if err != nil {
+			return host, nil
+		}
+		return ip.String(), nil
 	})
 }
 
 func BuildProbeConfig(ctx context.Context, link string) (*BuildResult, error) {
-	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(host string) (string, error) {
+	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(host string, _ bool) (string, error) {
 		address, _ := resolveServerIPv4(ctx, host, lookupIPv4)
 		return address, ctx.Err()
 	})
@@ -139,6 +149,37 @@ func buildConfig(links []string, opts BalancerOptions, routing RoutingProfile, x
 }
 
 func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, resolve dialResolver, managed bool) (*BuildResult, error) {
+	res, err := buildOutbounds(links, opts, routing, xrayLogLevel, resolve, managed)
+	if err != nil {
+		return nil, err
+	}
+	res.noteDownloadServers()
+	return res, nil
+}
+
+func (res *BuildResult) noteDownloadServers() {
+	res.DownloadServers = map[string]bool{}
+	for _, ob := range res.Config.OutboundConfigs {
+		if ob.StreamSetting == nil || ob.StreamSetting.XHTTPSettings == nil {
+			continue
+		}
+		// Only read here: the settings keep the link's extra as it came.
+		settings, err := resolveXHTTPExtra(ob.StreamSetting.XHTTPSettings)
+		if err != nil || settings.DownloadSettings == nil {
+			continue
+		}
+		download := settings.DownloadSettings
+		if download.Address == nil || !download.Address.Family().IsDomain() {
+			continue
+		}
+		proves := download.Security != "" && !strings.EqualFold(download.Security, "none")
+		name := download.Address.Domain()
+		before, known := res.DownloadServers[name]
+		res.DownloadServers[name] = proves && (before || !known)
+	}
+}
+
+func buildOutbounds(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, resolve dialResolver, managed bool) (*BuildResult, error) {
 	clean := make([]string, 0, len(links))
 	for _, l := range links {
 		if t := strings.TrimSpace(l); t != "" {
@@ -320,11 +361,12 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	if err != nil {
 		return nil, "", linkverdict.Wrap(linkverdict.Invalid, "invalid VLESS encryption", err)
 	}
-	addrForDial, err := resolve(host)
+	secured := stream.Security != "" || encryption != vlessencryption.None
+	addrForDial, err := resolve(host, secured)
 	if err != nil {
 		return nil, "", err
 	}
-	if err := requireVLESSSecurity(addrForDial, stream.Security != "" || encryption != vlessencryption.None); err != nil {
+	if err := requireVLESSSecurity(addrForDial, secured); err != nil {
 		return nil, "", err
 	}
 	if gap != nil {
@@ -517,7 +559,7 @@ var lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
 // preResolveIPv4 returns host's first IPv4 (short DNS timeout) for use as the
 // dial address, leaving TLS SNI / WS Host as the original domain. Returns host
 // unchanged if it is already an IP or resolution fails.
-func preResolveIPv4(host string) (string, error) {
+func preResolveIPv4(host string, _ bool) (string, error) {
 	address, _ := resolveServerIPv4(context.Background(), host, lookupIPv4)
 	return address, nil
 }
@@ -572,7 +614,7 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 	if gap != nil {
 		return nil, "", fmt.Errorf("trojan: %w", gap)
 	}
-	addrForDial, err := resolve(host)
+	addrForDial, err := resolve(host, true)
 	if err != nil {
 		return nil, "", err
 	}
@@ -625,15 +667,16 @@ func outboundFromSS(link, tag string, resolve dialResolver) (*xrayConf.OutboundD
 		},
 	}
 	// The name stays for each dial. The lookup ends a ping whose time ran out.
-	if _, err := resolve(host); err != nil {
+	if _, err := resolve(host, true); err != nil {
 		return nil, "", err
 	}
 	return ob, host, nil
 }
 
-// dialResolver turns a server host into the address its outbound dials.
-type dialResolver func(host string) (string, error)
+// dialResolver turns a server host into the address its outbound dials. proves
+// says that a stranger at a wrong address could not pass for the server.
+type dialResolver func(host string, proves bool) (string, error)
 
 // keepHost leaves the name for the hop before to resolve: a later hop of a
 // chain is dialled through that hop, so a lookup here would leave outside it.
-func keepHost(host string) (string, error) { return host, nil }
+func keepHost(host string, _ bool) (string, error) { return host, nil }
