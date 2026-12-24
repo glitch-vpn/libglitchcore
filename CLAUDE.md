@@ -103,6 +103,7 @@ internal/
   smoke/                   # end-to-end self-verification (integration tag)
   loopbackport/            # loopback ports free on TCP and UDP, for the tests
   routing/ dnsconfig/ logfmt/ conninspect/ procname/
+cmd/cutcount/              # counts where a network cuts connections to servers; part of no release
 tools/gonotices/           # writes THIRD_PARTY_GO_MODULES.txt (make notices)
 third_party/nolzo/         # stub for github.com/rasky/go-lzo (GPL-2.0 only): refuses LZO
 Makefile, Dockerfile       # deploy builds (Docker)
@@ -224,6 +225,7 @@ third was answered after that, and the two stayed silent. Everything else keeps
 the ping's answer. Only `steadyPages` are asked this way, since another page can
 close or go silent by its own rule. WireGuard links, pings with `ownTraffic` and
 any ping while the desktop tunnel stands are measured for the delay alone.
+`cmd/cutcount` counts where a cut falls, to set `carriedBytes`.
 
 ### The tunnel
 
