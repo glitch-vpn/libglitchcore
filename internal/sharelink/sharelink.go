@@ -25,6 +25,23 @@ func ParseURL(link, protocol string) (*url.URL, error) {
 	return u, nil
 }
 
+// Remark is the name a link's fragment gives its server, "" for none, read as
+// the app reads it: a '+' is a space, as form-encoding generators write one,
+// unless the name spells its spaces out, and a '%' that starts no escape is a
+// '%'.
+func Remark(link string) string {
+	_, fragment, _ := strings.Cut(strings.TrimSpace(link), "#")
+	if strings.Contains(fragment, "%20") || strings.Contains(fragment, " ") {
+		return strings.TrimSpace(unescapeFragment(fragment))
+	}
+	return strings.TrimSpace(unescapeQuery(fragment))
+}
+
+// unescapeFragment keeps a '+', and a '%' that starts no escape.
+func unescapeFragment(s string) string {
+	return unescapeQuery(strings.ReplaceAll(s, "+", "%2B"))
+}
+
 // Parts is a share link cut by hand. UserInfo and Fragment are
 // percent-decoded with '+' kept, as a base64 credential needs.
 type Parts struct {

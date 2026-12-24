@@ -5,13 +5,13 @@ package serverinfo
 
 import (
 	"encoding/json"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
+	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
 
@@ -81,6 +81,14 @@ func FromLink(link string, idx int) Server {
 		return s
 	}
 
+	if scheme, _, ok := strings.Cut(link, "://"); ok && strings.EqualFold(scheme, "ss") {
+		// The address stands even where the engines refuse the rest.
+		server, _ := sharelink.ParseShadowsocks(link)
+		s.Protocol, s.Host, s.Port = "ss", server.Host, server.Port
+		s.Name = sharelink.Remark(link)
+		return s
+	}
+
 	u, err := url.Parse(link)
 	if err != nil {
 		return s
@@ -88,8 +96,6 @@ func FromLink(link string, idx int) Server {
 	switch scheme := strings.ToLower(u.Scheme); scheme {
 	case "hy2", "hysteria2":
 		s.Protocol = "hysteria2"
-	case "ss":
-		s.Protocol = "ss"
 	default:
 		s.Protocol = scheme
 	}
@@ -97,13 +103,6 @@ func FromLink(link string, idx int) Server {
 	// (v2rayN-style UrlEncode) use '+' for spaces in remarks.
 	s.Name = strings.TrimSpace(strings.ReplaceAll(u.Fragment, "+", " "))
 
-	// Legacy ss://BASE64(method:pass@host:port) keeps the address inside the
-	// base64 payload - url.Parse then mistakes the payload for a hostname.
-	// Same plain-form test as xrayconfig's outboundFromSS.
-	if s.Protocol == "ss" && (u.User == nil || u.Hostname() == "" || u.Port() == "") {
-		s.Host, s.Port = ssLegacyHostPort(link)
-		return s
-	}
 	s.Host = u.Hostname()
 	if p, perr := strconv.Atoi(u.Port()); perr == nil && p > 0 && p <= 65535 {
 		s.Port = p
@@ -116,27 +115,4 @@ func FromLink(link string, idx int) Server {
 // The mihomo builders' portOrDefault: these links may leave the port out.
 func defaultsTo443(protocol string) bool {
 	return protocol == "tuic" || protocol == "anytls"
-}
-
-func ssLegacyHostPort(link string) (string, int) {
-	raw := strings.TrimPrefix(link, "ss://")
-	raw = strings.SplitN(raw, "#", 2)[0]
-	raw = strings.SplitN(raw, "?", 2)[0]
-	decoded, err := awgconfig.DecodeBase64Flexible(raw)
-	if err != nil {
-		return "", 0
-	}
-	at := strings.LastIndex(decoded, "@")
-	if at < 0 || at == len(decoded)-1 {
-		return "", 0
-	}
-	host, portStr, err := net.SplitHostPort(decoded[at+1:])
-	if err != nil {
-		return decoded[at+1:], 0
-	}
-	port, _ := strconv.Atoi(strings.TrimSpace(portStr))
-	if port < 0 || port > 65535 {
-		port = 0
-	}
-	return host, port
 }

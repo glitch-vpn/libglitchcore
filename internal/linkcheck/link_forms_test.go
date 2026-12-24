@@ -1,0 +1,76 @@
+//go:build !no_xray && !no_mihomo
+
+package linkcheck
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+)
+
+// The forms a share link's own format allows, read alike by both engines. An
+// empty code is a carried link.
+func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {
+	userInfo := base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:hunter2"))
+	padded := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:hunter2x"))
+	legacy := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:hunter2@192.0.2.1:8388"))
+	key := "YctPZ6U7xPPcU%2Bgp3u%2B0tx%2FtRizJN9K8y%2BuKlW2qjlI%3D"
+
+	// "aes-256-gcm:aa?x" is YWVzLTI1Ni1nY206YWE/eA== in the standard alphabet.
+	slashed := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:aa?x"))
+	urlSafe := base64.URLEncoding.EncodeToString([]byte("aes-256-gcm:aa?x"))
+	slashKey := "tx/tRizJN9K8y+uKlW2qjlIYctPZ6U7xPPcUgp3u0AA="
+
+	type form struct{ name, link, code string }
+	shadowsocks := []form{
+		{"plain", "ss://aes-256-gcm:hunter2@192.0.2.1:8388", ""},
+		{"base64 user info", "ss://" + userInfo + "@192.0.2.1:8388#n", ""},
+		{"percent-encoded padding", "ss://" + padded[:len(padded)-1] + "%3D@192.0.2.1:8388", ""},
+		{"trailing slash", "ss://" + userInfo + "@192.0.2.1:8388/", ""},
+		{"slash and name", "ss://" + userInfo + "@192.0.2.1:8388/#name", ""},
+		{"outline", "ss://" + userInfo + "@192.0.2.1:8388/?outline=1", ""},
+		{"empty plugin", "ss://" + userInfo + "@192.0.2.1:8388/?plugin=", ""},
+		{"legacy", "ss://" + legacy + "#n", ""},
+		{"2022 percent-encoded", "ss://2022-blake3-aes-256-gcm:" + key + "@192.0.2.1:8888#Example3", ""},
+		{"IPv6", "ss://" + userInfo + "@[2001:db8::1]:8388/", ""},
+		{"unbracketed IPv6", "ss://" + userInfo + "@2001:db8::1:8388/?outline=1", ""},
+		{"lone percent in the name", "ss://" + userInfo + "@192.0.2.1:8388#50%", ""},
+		{"base64 with a slash", "ss://" + slashed + "@192.0.2.1:8388", ""},
+		{"base64 with a slash, unpadded", "ss://" + strings.TrimRight(slashed, "=") + "@192.0.2.1:8388/?outline=1", ""},
+		{"URL-safe base64", "ss://" + urlSafe + "@192.0.2.1:8388", ""},
+		{"URL-safe base64, unpadded", "ss://" + strings.TrimRight(urlSafe, "=") + "@192.0.2.1:8388", ""},
+		{"2022 key with a slash as written", "ss://2022-blake3-aes-256-gcm:" + slashKey + "@192.0.2.1:8888", ""},
+		{"2022 keys with slashes as written", "ss://2022-blake3-aes-256-gcm:/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:" + slashKey + "@[2001:db8::1]:8888/#n", ""},
+		{"slash in the password", "ss://aes-256-gcm:a/b@192.0.2.1:8388", ""},
+		{"slash, then at sign in the password", "ss://aes-256-gcm:a/b@c@192.0.2.1:8388", ""},
+		{"at sign, then slash in the password", "ss://aes-256-gcm:a@b/c@192.0.2.1:8388", linkverdict.Malformed},
+		{"host in the password", "ss://aes-256-gcm:a@192.0.2.9:81/b@192.0.2.1:80", linkverdict.Malformed},
+		{"host with no port in the password", "ss://aes-256-gcm:pw@good.example.com/@192.0.2.9:81", linkverdict.Malformed},
+		{"host after base64 user info", "ss://" + userInfo + "@good.example.com/@192.0.2.9:81", linkverdict.Malformed},
+		{"host after base64 with a slash", "ss://" + slashed + "@192.0.2.1:80/@192.0.2.9:81", linkverdict.Malformed},
+		{"host with no port before an at sign", "ss://good.example.com/@192.0.2.9:80", linkverdict.Malformed},
+		{"two plugin parameters", "ss://" + userInfo + "@192.0.2.1:8388?plugin=&plugin=obfs-local", linkverdict.Unsupported},
+		{"legacy with escaped padding", "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pw@192.0.2.1:8388x"))[:39] + "%3D", linkverdict.Malformed},
+		{"plugin", "ss://" + userInfo + "@192.0.2.1:8388/?plugin=obfs-local%3Bobfs%3Dhttp#name", linkverdict.Unsupported},
+		{"plugin unescaped", "ss://" + userInfo + "@192.0.2.1:8388?plugin=v2ray-plugin;tls", linkverdict.Unsupported},
+		{"at sign after the path", "ss://aes-256-gcm:pw@192.0.2.1:80/@192.0.2.9:80", linkverdict.Malformed},
+		{"no password", "ss://aes-256-gcm:@192.0.2.1:8388", linkverdict.Malformed},
+		{"no method", "ss://:pw@192.0.2.1:8388", linkverdict.Malformed},
+		{"user info not base64", "ss://nocolon@192.0.2.1:8388", linkverdict.Malformed},
+		{"space in user info", "ss://aes-256-gcm:a b@192.0.2.1:8388", linkverdict.Malformed},
+		{"bad escape", "ss://aes-256-gcm:a%zz@192.0.2.1:8388", linkverdict.Malformed},
+		{"no port", "ss://" + userInfo + "@192.0.2.1/", linkverdict.Malformed},
+		{"unbracketed address that is none", "ss://" + userInfo + "@2001:db8:1:8388", linkverdict.Malformed},
+	}
+	for _, f := range shadowsocks {
+		t.Run("ss/"+f.name, func(t *testing.T) {
+			got := Check(Request{Links: []string{f.link}}).Results[0]
+			if got.Xray.Code != f.code || got.Mihomo.Code != f.code {
+				t.Errorf("xray %q (%s), mihomo %q (%s), want %q", got.Xray.Code, got.Xray.Detail, got.Mihomo.Code, got.Mihomo.Detail, f.code)
+			}
+		})
+	}
+
+}

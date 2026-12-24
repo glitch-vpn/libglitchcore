@@ -5,7 +5,6 @@ package xrayconfig
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -252,6 +251,8 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 			return outboundFromVMess(link, tag, resolve)
 		case proxylink.ProtocolForScheme(prefix) != "":
 			return outboundFromProxy(link, tag, resolve)
+		case strings.EqualFold(prefix, "ss"):
+			return outboundFromSS(link, tag, resolve)
 		}
 	}
 	u, err := url.Parse(link)
@@ -269,8 +270,6 @@ func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.Outboun
 	switch scheme {
 	case "vless":
 		build = outboundFromVLESS
-	case "ss":
-		build = outboundFromSS
 	case "trojan":
 		build = outboundFromTrojan
 	case "":
@@ -570,58 +569,12 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 	return ob, host, nil
 }
 
-func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
-	// Takes ss://method:password@host:port, SIP002's
-	// ss://BASE64(method:password)@host:port and ss://BASE64(method:password@host:port).
-	method := ""
-	password := ""
-	host := ""
-	port := uint16(0)
-
-	if u.User != nil && u.Hostname() != "" && u.Port() != "" {
-		method = u.User.Username()
-		if pw, ok := u.User.Password(); ok {
-			password = pw
-		} else if decoded, err := tryDecodeBase64(method); err == nil {
-			method, password, _ = strings.Cut(decoded, ":")
-		}
-		host = u.Hostname()
-		if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 && p <= 65535 {
-			port = uint16(p)
-		}
-	} else {
-		raw := strings.TrimPrefix(u.String(), "ss://")
-		raw = strings.SplitN(raw, "#", 2)[0]
-		raw = strings.SplitN(raw, "?", 2)[0]
-		decoded, derr := tryDecodeBase64(raw)
-		if derr != nil {
-			return nil, "", derr
-		}
-		at := strings.LastIndex(decoded, "@")
-		if at <= 0 {
-			return nil, "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks payload")
-		}
-		creds := decoded[:at]
-		addr := decoded[at+1:]
-		col := strings.Index(creds, ":")
-		if col <= 0 {
-			return nil, "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks credentials")
-		}
-		method = creds[:col]
-		password = creds[col+1:]
-		h, pstr, serr := net.SplitHostPort(addr)
-		if serr != nil {
-			return nil, "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks server address")
-		}
-		host = h
-		if p, err := strconv.Atoi(pstr); err == nil && p > 0 && p <= 65535 {
-			port = uint16(p)
-		}
+func outboundFromSS(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
+	server, err := sharelink.ParseShadowsocks(link)
+	if err != nil {
+		return nil, "", err
 	}
-
-	if method == "" || password == "" || host == "" || port == 0 {
-		return nil, "", linkverdict.New(linkverdict.Malformed, "missing cipher, password, server host or port for Shadowsocks")
-	}
+	method, password, host, port := server.Method, server.Password, server.Host, uint16(server.Port)
 	if err := checkSSCipher(method); err != nil {
 		return nil, "", err
 	}
@@ -651,26 +604,6 @@ func outboundFromSS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.Out
 		return nil, "", err
 	}
 	return ob, host, nil
-}
-
-func tryDecodeBase64(s string) (string, error) {
-	if decoded, err := base64.RawURLEncoding.DecodeString(s); err == nil {
-		return string(decoded), nil
-	}
-	if decoded, err := base64.URLEncoding.DecodeString(padBase64(s)); err == nil {
-		return string(decoded), nil
-	}
-	if decoded, err := base64.StdEncoding.DecodeString(padBase64(s)); err == nil {
-		return string(decoded), nil
-	}
-	return "", linkverdict.New(linkverdict.Malformed, "invalid Shadowsocks base64")
-}
-
-func padBase64(s string) string {
-	if m := len(s) % 4; m != 0 {
-		s += strings.Repeat("=", 4-m)
-	}
-	return s
 }
 
 // dialResolver turns a server host into the address its outbound dials.
