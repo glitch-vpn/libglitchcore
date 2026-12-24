@@ -525,8 +525,13 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		password = u.User.Username()
 	}
 	host := u.Hostname()
-	port := uint16(0)
-	if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 && p <= 65535 {
+	// The Trojan link format lets the port be left out, for 443.
+	port := uint16(443)
+	if u.Port() != "" {
+		p, err := strconv.Atoi(u.Port())
+		if err != nil || p <= 0 || p > 65535 {
+			p = 0
+		}
 		port = uint16(p)
 	}
 	if password == "" || host == "" || port == 0 {

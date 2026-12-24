@@ -1174,7 +1174,7 @@ func trojanProxy(link, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	port, err := linkPort(u.Port())
+	port, err := portOrDefault(u)
 	if err != nil {
 		return nil, err
 	}

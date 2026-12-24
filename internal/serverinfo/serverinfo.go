@@ -112,7 +112,11 @@ func FromLink(link string, idx int) Server {
 	return s
 }
 
-// The mihomo builders' portOrDefault: these links may leave the port out.
+// The engines' builders read these links without a port as 443.
 func defaultsTo443(protocol string) bool {
-	return protocol == "tuic" || protocol == "anytls"
+	switch protocol {
+	case "tuic", "anytls", "trojan", "hysteria2":
+		return true
+	}
+	return false
 }
