@@ -79,6 +79,20 @@ func TestStream_SkipVerificationIsRefusedNamingPCS(t *testing.T) {
 	}
 }
 
+func TestStream_PinAnswersForASkippedVerification(t *testing.T) {
+	for name, link := range map[string]string{
+		"vless": testVLESSLink + "security=tls&allowInsecure=1&pcs=" + testPin,
+		"vmess": vmessShared(t, map[string]any{"tls": "tls", "allowInsecure": 1, "pcs": testPin}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			tls := buildLink(t, link).Config.OutboundConfigs[0].StreamSetting.TLSSettings
+			if tls.AllowInsecure || tls.PinnedPeerCertSha256 != testPin {
+				t.Fatalf("tls = %+v", tls)
+			}
+		})
+	}
+}
+
 func TestStream_SkipVerificationWithoutTLSIsHarmless(t *testing.T) {
 	for name, link := range map[string]string{
 		"vless": testLocalVLESS + "security=none&allowInsecure=1",

@@ -472,7 +472,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			Path: q.Get("path"),
 			Mode: q.Get("mode"), // "packet-up", "stream-up", "auto"
 		}
-		extra, _, err := xhttplink.ParseExtra(q.Get("extra"))
+		extra, _, err := xhttplink.ParseExtra(q)
 		if err != nil {
 			return nil, nil, linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp extra settings", err)
 		}
@@ -517,13 +517,14 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		if tls.Fingerprint == "" && choosesCipherSuites(tls.CipherSuites) {
 			tls.Fingerprint = "unsafe"
 		}
-		// xray refuses allowInsecure outright since 2026-06-01.
-		if sharelink.SkipsVerification(q) {
-			return nil, nil, linkverdict.New(linkverdict.Unsafe, "skipping certificate verification is not supported; pin the certificate with pcs")
-		}
 		pin, err := certificatePin(q.Get("pcs"))
 		if err != nil {
 			return nil, nil, err
+		}
+		// xray refuses allowInsecure outright since 2026-06-01. A pin answers
+		// for the certificate without it.
+		if pin == "" && sharelink.SkipsVerification(q) {
+			return nil, nil, linkverdict.New(linkverdict.Unsafe, "skipping certificate verification is not supported; pin the certificate with pcs")
 		}
 		tls.PinnedPeerCertSha256 = pin
 		tls.VerifyPeerCertByName = strings.TrimSpace(q.Get("vcn"))

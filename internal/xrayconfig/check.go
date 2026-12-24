@@ -59,7 +59,24 @@ func BuildCoreConfig(cfg *xrayConf.Config, proxyTags []string, fingerprint strin
 			err = errors.New("xray failed while building the config")
 		}
 	}()
-	return cfg.Build()
+	return buildWithSafeXHTTPErrors(cfg)
+}
+
+func buildWithSafeXHTTPErrors(cfg *xrayConf.Config) (*xrayCore.Config, error) {
+	built, err := cfg.Build()
+	if err == nil {
+		return built, nil
+	}
+	// Xray can quote a link's option values when it refuses an XHTTP outbound.
+	for _, ob := range cfg.OutboundConfigs {
+		if stream := ob.StreamSetting; stream == nil || stream.XHTTPSettings == nil {
+			continue
+		}
+		if _, refused := ob.Build(); refused != nil {
+			return nil, errors.New("xray rejected a server's XHTTP settings")
+		}
+	}
+	return nil, err
 }
 
 // boundHandshake gives a stream, and an XHTTP download of its own, a hello that
