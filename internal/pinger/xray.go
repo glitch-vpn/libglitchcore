@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
@@ -24,6 +25,7 @@ func init() {
 				strings.HasPrefix(lower, "vmess://") ||
 				strings.HasPrefix(lower, "ss://") ||
 				strings.HasPrefix(lower, "trojan://") ||
+				documentlink.Scheme(trimmed) == documentlink.Xray ||
 				proxylink.IsLink(trimmed)
 		},
 		open: openXrayDialer,

@@ -8,6 +8,19 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
+func TestDocumentProxyName(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`[{"name":"discard"}]`))
+	for _, c := range []struct{ link, name string }{
+		{"mihomo://" + payload + "#A%2BB%2CC", "A+B C"},
+		{"xray://" + payload + "#DIRECT", "DIRECT (2)"},
+		{"mihomo://broken!#unread", "proxy-0"},
+	} {
+		if got := ProxyNames([]string{c.link}); len(got) != 1 || got[0] != c.name {
+			t.Errorf("names = %q, want %q", got, c.name)
+		}
+	}
+}
+
 func vmessShared(t *testing.T, fields map[string]any) string {
 	t.Helper()
 	base := map[string]any{"v": "2", "ps": "VM", "add": "203.0.113.5", "port": "443", "id": testUUID, "aid": "0"}

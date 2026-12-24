@@ -78,3 +78,9 @@ out: PrivateKey = [redacted]
 in: peerpublickey=kVNWJ0pOFM11/p62BQNCmJQIffiVca8AipT6DTXxeVA= psk=Vl19HfL05ZncotJbmutyz3Pq3OnDgD8NFaoeTP4L4NQ=
 out: peerpublickey=[redacted] psk=[redacted]
 
+in: refused MiHoMo://W3t9XQ#private%20display%20name
+out: refused MiHoMo://[redacted]
+
+in: invalid "xray://short junk#private%20display%20name"
+out: invalid "xray://[redacted]"
+
