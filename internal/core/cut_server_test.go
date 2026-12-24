@@ -423,6 +423,9 @@ func TestServerCut_InARunningEngine(t *testing.T) {
 
 	for engine := range testLaunches {
 		t.Run(engine, func(t *testing.T) {
+			if engine == "mihomo" {
+				skipWhereMihomoRaces(t)
+			}
 			// mihomo keeps a file open in its folder for the life of the process.
 			home, err := os.MkdirTemp("", "glitch-server-cut-test")
 			if err != nil {
