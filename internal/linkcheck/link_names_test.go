@@ -15,6 +15,8 @@ import (
 func TestAServerIsNamedAsItsLinkWritesIt(t *testing.T) {
 	for _, base := range []string{
 		"ss://aes-256-gcm:pw@192.0.2.1:8388",
+		"trojan://pw@192.0.2.1:443",
+		"socks5://alice:pw@192.0.2.1:1080",
 	} {
 		for fragment, want := range map[string]struct{ info, proxy string }{
 			"A%20B+C":               {"A B+C", "A B C"},

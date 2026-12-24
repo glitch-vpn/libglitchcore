@@ -16,3 +16,10 @@ func TestChainableOnXrayReadsTheSchemeAlone(t *testing.T) {
 		}
 	}
 }
+
+// A Vision server is left out of the mux, also under a name with a bad escape.
+func TestVisionIsReadWhateverTheName(t *testing.T) {
+	if !linkHasVision("vless://u@192.0.2.1:443?security=tls&flow=xtls-rprx-vision#50%") {
+		t.Error("the flow is not read")
+	}
+}

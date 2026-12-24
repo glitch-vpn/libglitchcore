@@ -16,12 +16,15 @@ import (
 
 // ParseURL fails with a fixed message: url.Parse quotes its whole input,
 // and even its inner error quotes part of the authority, which in a
-// malformed link can be the password.
+// malformed link can be the password. A bad escape in the fragment, the
+// server's name, is kept as written and costs no server.
 func ParseURL(link, protocol string) (*url.URL, error) {
+	link, fragment, _ := strings.Cut(link, "#")
 	u, err := url.Parse(link)
 	if err != nil {
 		return nil, fmt.Errorf("%s: malformed link", protocol)
 	}
+	u.Fragment = unescapeFragment(fragment)
 	return u, nil
 }
 
@@ -43,7 +46,8 @@ func unescapeFragment(s string) string {
 }
 
 // Parts is a share link cut by hand. UserInfo and Fragment are
-// percent-decoded with '+' kept, as a base64 credential needs.
+// percent-decoded with '+' kept, as a base64 credential needs, and Fragment
+// keeps a '%' that starts no escape.
 type Parts struct {
 	Scheme   string // lowercased
 	UserInfo string
@@ -110,7 +114,7 @@ func Split(link, protocol string) (Parts, error) {
 	rest, rawQuery, _ := strings.Cut(rest, "?")
 	p := Parts{Scheme: strings.ToLower(scheme), RawQuery: rawQuery}
 	var err error
-	if p.Fragment, err = url.PathUnescape(fragment); err != nil || strings.ContainsFunc(p.Fragment, unicode.IsControl) {
+	if p.Fragment = unescapeFragment(fragment); strings.ContainsFunc(p.Fragment, unicode.IsControl) {
 		return Parts{}, malformed
 	}
 	if query, err := url.QueryUnescape(rawQuery); err != nil || strings.ContainsFunc(query, unicode.IsControl) {
