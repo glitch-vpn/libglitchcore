@@ -82,7 +82,9 @@ listener and the open connections, waits for the accept loop (`serveDone`) and
 for every handler (a `WaitGroup`), and only then releases what the handlers
 used. Whoever stops it second waits on `stopped` instead of returning early, so
 a stop always returns with the link released. An accept error that is not a stop
-ends the relay through the same path.
+ends the relay through the same path. A single-use listener has no stop to
+call: its lifetime or its first login closes it, and the connection it carries
+ends with either side.
 
 The fourth is a tunnel's watch of its routes (`tunnel_watch.go`). The tunnel's
 close ends it with `quit` and does not wait: the watch may be what closes the
