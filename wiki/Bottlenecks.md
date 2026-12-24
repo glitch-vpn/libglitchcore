@@ -33,11 +33,9 @@ set by the app process would not.
   and Linux, where neither has a default, a mihomo start without one fails;
   pass the app's files directory, or set `xray.location.asset` to it once
   through `SetEnvVar`.
-* **mihomo validates by loading the `cn` list.** A trimmed .dat without it is
-  rejected. Upstream mihomo would delete such a file and download a
-  replacement; the core verifies first and fails the start with the file
-  intact, and its download URLs are blanked so nothing is fetched behind your
-  back.
+* **Nothing is deleted or fetched behind your back.** Upstream mihomo deletes a
+  .dat whose `cn` list does not load and downloads a replacement. The core
+  switches both off, so a trimmed .dat needs only the lists your rules name.
 * **Replacing files in place needs a restart.** mihomo memoises matchers per
   directory, so overwriting geoip.dat and reconnecting keeps the old data for
   the rest of the process lifetime. Write a new directory per version.

@@ -353,6 +353,11 @@ of whichever session runs, and takes over an open one.
   sweep keeps the folders of the current session and of every start or change
   worker still running, including one superseded while it opened its lists.
 
+### Geo files
+
+mihomo's marks of a verified file (`initGeoSite`, `initGeoIP`) are set by hand,
+by linkname: its own verification loads `cn`, and deletes the file without one.
+
 ### Fake addresses
 
 An app keeps the address fake-ip gave it for longer than a session lasts, so

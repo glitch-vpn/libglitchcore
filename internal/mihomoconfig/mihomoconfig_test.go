@@ -741,8 +741,8 @@ func TestBuildConfig_GeoAssetsAreCallerSupplied(t *testing.T) {
 		t.Fatalf("missing geoip.dat: err = %v, want a not-found error", err)
 	}
 
-	// A .dat mihomo cannot validate (no "cn" list) fails the build with the
-	// file intact - mihomo's own bootstrap would delete it first.
+	// A file mihomo cannot read fails the build and is left as it was: mihomo's
+	// own bootstrap would delete it.
 	junk := t.TempDir()
 	C.SetHomeDir(junk)
 	geodata.ClearGeoSiteCache()
@@ -753,8 +753,8 @@ func TestBuildConfig_GeoAssetsAreCallerSupplied(t *testing.T) {
 	}
 	_, err = BuildConfig([]string{link}, Inbound{MixedPort: 17890}, Options{},
 		routing.Profile{Tiers: []routing.Tier{{Direct: []string{"geosite:category-ru"}}}})
-	if err == nil || !strings.Contains(err.Error(), "unusable by mihomo") {
-		t.Fatalf("unverifiable geosite.dat: err = %v, want an unusable-file error", err)
+	if err == nil || !strings.Contains(err.Error(), "failed to decode") {
+		t.Fatalf("an unreadable geosite.dat: err = %v, want a decoding error", err)
 	}
 	if _, statErr := os.Stat(site); statErr != nil {
 		t.Fatalf("the caller's geosite.dat was destroyed: %v", statErr)

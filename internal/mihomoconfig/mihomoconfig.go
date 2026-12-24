@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	_ "unsafe" // go:linkname
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
@@ -29,7 +30,6 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 	"github.com/metacubex/mihomo/common/orderedmap"
-	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
@@ -332,18 +332,17 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 	return raw, geoRules, nil
 }
 
-// checkGeoAssets validates the caller's .dat files before mihomo reaches its
-// own bootstrap path. That path does not just download: a file that fails
-// mihomo's CN-load check is **deleted** first, and with the URLs blanked
-// nothing replaces it - so a slimmed or truncated file supplied by the caller
-// would be destroyed. Verifying here fails the start with the file intact.
+// checkGeoAssets has mihomo take the caller's .dat files as they are. Its own
+// bootstrap downloads a missing file, and it deletes one whose "cn" list does
+// not load, whichever lists the rules name. So a file has to be there, and each
+// list answers for itself as the config is parsed.
 func checkGeoAssets(rules, fakeIPFilter []string) error {
 	var needSite, needIP bool
 	for _, r := range rules {
 		switch {
 		case strings.HasPrefix(r, "GEOSITE,"):
 			needSite = true
-		case strings.HasPrefix(r, "GEOIP,"):
+		case strings.HasPrefix(r, "GEOIP,") && !strings.HasPrefix(r, "GEOIP,lan,"):
 			needIP = true
 		}
 	}
@@ -352,28 +351,36 @@ func checkGeoAssets(rules, fakeIPFilter []string) error {
 			needSite = true
 		}
 	}
-	// C.Path resolves these against the home dir the caller's asset dir set,
-	// and sets C.GeositeName/C.GeoipName to the filenames it found.
+	geoSiteVerified, geoIPVerified = true, geoIPVerifiedAsDat
+	// C.Path resolves these against the home dir the caller's asset dir set.
 	if needSite {
-		if err := requireGeoFile(C.Path.GeoSite(), C.GeositeName, "geosite.dat"); err != nil {
+		if err := requireGeoFile(C.Path.GeoSite(), "geosite.dat"); err != nil {
 			return err
 		}
 	}
 	if needIP {
-		if err := requireGeoFile(C.Path.GeoIP(), C.GeoipName, "geoip.dat"); err != nil {
+		if err := requireGeoFile(C.Path.GeoIP(), "geoip.dat"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func requireGeoFile(path, listName, label string) error {
+// mihomo's own marks of the files it has verified; guarded by the caller's lock
+// over the parse, as the parse that reads them is.
+//
+//go:linkname geoSiteVerified github.com/metacubex/mihomo/component/geodata.initGeoSite
+var geoSiteVerified bool
+
+//go:linkname geoIPVerified github.com/metacubex/mihomo/component/geodata.initGeoIP
+var geoIPVerified int
+
+const geoIPVerifiedAsDat = 1
+
+func requireGeoFile(path, label string) error {
 	st, err := os.Stat(path)
 	if path == "" || err != nil || st.IsDir() {
 		return fmt.Errorf("%s not found (looked for %q); the caller supplies geo assets", label, path)
-	}
-	if err := geodata.Verify(listName); err != nil {
-		return fmt.Errorf("%s at %q is unusable by mihomo (it validates by loading the \"cn\" list): %w", label, path, err)
 	}
 	return nil
 }
