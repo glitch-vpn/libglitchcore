@@ -414,7 +414,7 @@ func choosesCipherSuites(list string) bool {
 }
 
 // buildStreamSettings maps the transport (type=) and security (security=) query
-// params VLESS, Trojan and VMess links share into an xray StreamConfig. A value
+// params VLESS, Trojan, VMess and Shadowsocks links share into an xray StreamConfig. A value
 // it does not map fails the link: run as plain TCP or without TLS, it would
 // connect to nothing the server speaks, or in the clear.
 //
@@ -684,6 +684,20 @@ func outboundFromSS(link, tag string, resolve dialResolver) (*xrayConf.OutboundD
 		return nil, "", err
 	}
 
+	stream, gap, err := buildStreamSettings(host, server.Params)
+	if err != nil {
+		return nil, "", fmt.Errorf("shadowsocks: %w", err)
+	}
+	if err := maskOwnDatagrams(stream, server.Params); err != nil {
+		return nil, "", fmt.Errorf("shadowsocks: %w", err)
+	}
+	if err := server.WithoutPlugin(); err != nil {
+		gap = NotCarriedError{err}
+	}
+	if gap != nil {
+		return nil, "", gap
+	}
+
 	ssSettings := &xrayConf.ShadowsocksClientConfig{
 		Address:  &xrayConf.Address{Address: xrayNet.ParseAddress(host)},
 		Port:     port,
@@ -695,14 +709,10 @@ func outboundFromSS(link, tag string, resolve dialResolver) (*xrayConf.OutboundD
 	settingsRaw := json.RawMessage(settingsBytes)
 
 	ob := &xrayConf.OutboundDetourConfig{
-		Protocol: "shadowsocks",
-		Tag:      tag,
-		Settings: &settingsRaw,
-		StreamSetting: &xrayConf.StreamConfig{
-			SocketSettings: &xrayConf.SocketConfig{
-				TCPKeepAliveInterval: 15,
-			},
-		},
+		Protocol:      "shadowsocks",
+		Tag:           tag,
+		Settings:      &settingsRaw,
+		StreamSetting: stream,
 	}
 	// The name stays for each dial. The lookup ends a ping whose time ran out.
 	if _, err := resolve(host); err != nil {

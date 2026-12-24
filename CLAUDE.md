@@ -431,6 +431,8 @@ it. A new row also bounds in `withinLimits` what its numbers and lists cost, on
 fail then) those no open instance uses. The core chooses the socket on
 both XHTTP legs. What a stream does not run, or its server never sees, is left
 out instead of refused: `leaveOutUnused`, and `resolveXHTTPExtra` for a download.
+A Shadowsocks server takes datagrams beside its stream, so its link keeps the UDP
+masks whatever the transport (`maskOwnDatagrams`).
 An ECH config list to be asked of a DNS server is asked by the core
 (`xraydialer/ech_lookup.go`), over a socket dialed as its server's own are and
 kept for as long as the record allows, ten minutes at most, by the session that
