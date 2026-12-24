@@ -492,6 +492,10 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			}
 		}
 		stream.XHTTPSettings = xhttp
+	case "kcp", "mkcp":
+		proto := xrayConf.TransportProtocol("kcp")
+		stream.Network = &proto
+		stream.KCPSettings = kcpPace(q)
 	default:
 		gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "link transport is not supported")}
 	}
@@ -503,7 +507,10 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		tls := &xrayConf.TLSConfig{ServerName: q.Get("sni"), Fingerprint: q.Get("fp"), CipherSuites: q.Get("cs")}
 		stream.TLSSettings = tls
 		if tls.ServerName == "" {
-			tls.ServerName = q.Get("host")
+			// Over mKCP the host names the site its DNS header asks for.
+			if stream.KCPSettings == nil {
+				tls.ServerName = q.Get("host")
+			}
 			if stream.TCPSettings != nil {
 				tls.ServerName, _, _ = strings.Cut(tls.ServerName, ",")
 				tls.ServerName = strings.TrimSpace(tls.ServerName)
@@ -574,9 +581,17 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 	if stream.FinalMask, err = linkFinalMask(q); err != nil {
 		return nil, nil, err
 	}
-	leaveOutUnused(stream.FinalMask, stream.XHTTPSettings != nil && xhttpRunsQUIC(stream))
+	if stream.KCPSettings != nil {
+		if stream.FinalMask, err = kcpMasks(stream.FinalMask, q); err != nil {
+			return nil, nil, err
+		}
+	}
+	leaveOutUnused(stream.FinalMask, stream.KCPSettings != nil || stream.XHTTPSettings != nil && xhttpRunsQUIC(stream))
 	if err := checkFinalMask(stream.FinalMask); err != nil {
 		return nil, nil, err
+	}
+	if stream.KCPSettings != nil {
+		boundKCPPace(stream.KCPSettings, stream.FinalMask)
 	}
 	if stream.GRPCSettings != nil && stream.Security == "" && deadlocksPlainGRPC(stream.FinalMask) {
 		return nil, nil, linkverdict.New(linkverdict.Unsupported, "a custom header is not supported over gRPC without TLS")

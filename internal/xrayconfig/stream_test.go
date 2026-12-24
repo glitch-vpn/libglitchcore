@@ -221,14 +221,13 @@ func TestStream_RealityVerification(t *testing.T) {
 
 func TestStream_UnmappedTransportOrSecurityIsRefused(t *testing.T) {
 	cases := map[string]string{
-		"vless_kcp":         testLocalVLESS + "type=kcp",
 		"vless_h2":          testVLESSLink + "type=h2&security=tls",
 		"vless_http":        testVLESSLink + "type=http&security=tls",
 		"vless_quic":        testVLESSLink + "type=quic&security=tls",
 		"vless_unknown":     testLocalVLESS + "type=meek",
 		"vless_tcp_header":  testLocalVLESS + "type=tcp&headerType=unknown",
 		"vless_security":    testVLESSLink + "security=xtls",
-		"trojan_kcp":        testTrojanLink + "type=kcp",
+		"trojan_h2":         testTrojanLink + "type=h2",
 		"trojan_grpc_typo":  testTrojanLink + "type=gprc",
 		"trojan_tcp_header": testTrojanLink + "headerType=unknown",
 	}

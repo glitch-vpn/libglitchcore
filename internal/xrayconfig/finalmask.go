@@ -325,6 +325,10 @@ func fitsAnswers(masks []proto.Message) bool {
 // 0 for any. A custom header reports the whole of a longer one to QUIC, whose
 // buffer it does not fit, and quic-go panics.
 func WidestAnswer(stream *internet.StreamConfig) (int, error) {
+	// The others read into Xray's own buffer, which has room for all a mask reads.
+	if transport := stream.GetEffectiveProtocol(); transport != "splithttp" && transport != "hysteria" {
+		return 0, nil
+	}
 	widest := 0
 	var outer []proto.Message
 	for _, typed := range stream.GetUdpmasks() {
@@ -598,6 +602,48 @@ func tryMasks(tcp []finalmask.TCPMask, udp []finalmask.UDPMask) (err error) {
 		_ = conn.Close()
 	}
 	return nil
+}
+
+// maskedGrowth is how much longer UDP masks make a packet at most. A noise sends
+// packets of its own, and the tables of a sudoku are too dear to build for it.
+func maskedGrowth(mask *xrayConf.FinalMask) (growth int) {
+	if mask == nil {
+		return 0
+	}
+	defer func() { _ = recover() }()
+	var masks []finalmask.UDPMask
+	for _, m := range withoutMasks(mask.Udp, "noise", "sudoku") {
+		built, err := buildMask(m, udpMasks)
+		if err != nil {
+			return 0
+		}
+		masks = append(masks, built.(finalmask.UDPMask))
+	}
+	packet := make([]byte, minKCPMTU)
+	dialUDP := func(context.Context, xrayNet.Destination) (net.PacketConn, net.Addr, error) {
+		return growthMeter{widest: &growth, bare: len(packet)}, &net.UDPAddr{IP: net.IPv4zero}, nil
+	}
+	conn, err := finalmask.NewFinalMask(nil, masks, nil, nil, dialUDP, nil).DialUDP(context.Background(), xrayNet.UDPDestination(xrayNet.AnyIP, 1))
+	if err != nil {
+		return 0
+	}
+	_, _ = conn.Write(packet)
+	_ = conn.Close()
+	return growth
+}
+
+// growthMeter keeps how far the longest packet written to it is past bare.
+type growthMeter struct {
+	nowherePackets
+	widest *int
+	bare   int
+}
+
+func (growthMeter) LocalAddr() net.Addr { return &net.UDPAddr{IP: net.IPv4zero} }
+
+func (m growthMeter) WriteTo(p []byte, _ net.Addr) (int, error) {
+	*m.widest = max(*m.widest, len(p)-m.bare)
+	return len(p), nil
 }
 
 type nowhereConn struct{ net.Conn }
