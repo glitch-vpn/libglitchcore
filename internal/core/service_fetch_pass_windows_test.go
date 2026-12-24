@@ -180,11 +180,21 @@ func TestFetchPassIsRefused(t *testing.T) {
 }
 
 func TestFetchPassIsAllowedOverADeadLink(t *testing.T) {
-	rig := newPassRig(t)
-	s := &engineSession{x: rig.ctl, engine: "xray"}
-	s.linkState.Store(int32(liveness.StateDown))
-	rig.ctl.current.Store(s)
-	rig.open(t, pipeCaller{user: rig.user})
+	for name, session := range map[string]func(*engineSession){
+		"that answers nothing": func(s *engineSession) { s.linkState.Store(int32(liveness.StateDown)) },
+		"whose server cuts connections": func(s *engineSession) {
+			s.linkState.Store(int32(liveness.StateUp))
+			s.cut.said.Store(1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newPassRig(t)
+			s := &engineSession{x: rig.ctl, engine: "xray"}
+			session(s)
+			rig.ctl.current.Store(s)
+			rig.open(t, pipeCaller{user: rig.user})
+		})
+	}
 }
 
 func TestASecondFetchPassIsRefusedAndTheNextOneIsNot(t *testing.T) {

@@ -261,6 +261,7 @@ func TestSessionChange_ThatCannotStartLeavesTheSession(t *testing.T) {
 				started := session.connectedAtUnixMs.Load()
 				const ip = `{"ipv4":"192.0.2.10","ipv6Verdict":"unknown"}`
 				session.ipStateJSON.Store(ip)
+				session.cut.said.Store(session.cut.epoch.Load() + 1)
 				request := r.request("B")
 				spoil(&request)
 				result := r.x.engineStart(pair[1], request)
@@ -279,6 +280,9 @@ func TestSessionChange_ThatCannotStartLeavesTheSession(t *testing.T) {
 				newRX, newTX := current.traffic()
 				if currentIP != ip || newRX < rx || newTX < tx {
 					t.Errorf("rollback lost state: IP %q, bytes %d/%d from %d/%d", currentIP, newRX, newTX, rx, tx)
+				}
+				if !current.cut.stands() {
+					t.Error("rollback lost the verdict on a server that cuts connections")
 				}
 				if current != session {
 					requireChangeClosedTCP(t, open)

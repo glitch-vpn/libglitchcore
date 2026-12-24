@@ -33,7 +33,10 @@ type mihomoTraffic struct {
 	others mihomoCount
 }
 
-type mihomoCount struct{ up, down atomic.Int64 }
+type mihomoCount struct {
+	up, down atomic.Int64
+	cut      *serverCut // nil for servers that are not the main exit
+}
 
 func (t *mihomoTraffic) proxied() (rx, tx uint64) {
 	return uint64(t.exit.down.Load() + t.others.down.Load()), uint64(t.exit.up.Load() + t.others.up.Load())
@@ -210,9 +213,10 @@ func (c *mihomoCount) sent(n int64) {
 	}
 }
 
-func (c *mihomoCount) received(n int64) {
-	if c != nil {
+func (c *mihomoCount) received(n int64, flow *flowReceipt) {
+	if c != nil && n > 0 {
 		c.down.Add(n)
+		flow.add(uint64(n), c.cut)
 	}
 }
 
@@ -224,6 +228,7 @@ type mihomoTCPFlow struct {
 	C.Conn
 	outbound *followedOutbound
 	route    *mihomoRoute // nil unless the inspector recorded as a rule took it
+	receipt  flowReceipt
 }
 
 func (c *mihomoTCPFlow) carrier() *followedOutbound { return c.outbound }
@@ -235,7 +240,7 @@ func (c *mihomoTCPFlow) Close() error {
 
 func (c *mihomoTCPFlow) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	c.outbound.count.received(int64(n))
+	c.outbound.count.received(int64(n), &c.receipt)
 	return n, err
 }
 
@@ -247,7 +252,7 @@ func (c *mihomoTCPFlow) Write(b []byte) (int, error) {
 
 func (c *mihomoTCPFlow) ReadBuffer(buffer *buf.Buffer) error {
 	err := c.Conn.ReadBuffer(buffer)
-	c.outbound.count.received(int64(buffer.Len()))
+	c.outbound.count.received(int64(buffer.Len()), &c.receipt)
 	return err
 }
 
@@ -259,7 +264,7 @@ func (c *mihomoTCPFlow) WriteBuffer(buffer *buf.Buffer) error {
 }
 
 func (c *mihomoTCPFlow) UnwrapReader() (io.Reader, []N.CountFunc) {
-	return c.Conn, []N.CountFunc{func(n int64) { c.outbound.count.received(n) }}
+	return c.Conn, []N.CountFunc{func(n int64) { c.outbound.count.received(n, &c.receipt) }}
 }
 
 func (c *mihomoTCPFlow) UnwrapWriter() (io.Writer, []N.CountFunc) {
@@ -279,6 +284,7 @@ type mihomoUDPFlow struct {
 	outbound   *followedOutbound
 	fromTunnel bool
 	route      *mihomoRoute // as mihomoTCPFlow's
+	receipt    flowReceipt
 }
 
 func (c *mihomoUDPFlow) carrier() *followedOutbound { return c.outbound }
@@ -290,13 +296,13 @@ func (c *mihomoUDPFlow) Close() error {
 
 func (c *mihomoUDPFlow) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, addr, err := c.PacketConn.ReadFrom(b)
-	c.outbound.count.received(int64(n))
+	c.outbound.count.received(int64(n), &c.receipt)
 	return n, addr, err
 }
 
 func (c *mihomoUDPFlow) WaitReadFrom() ([]byte, func(), net.Addr, error) {
 	data, put, addr, err := c.PacketConn.WaitReadFrom()
-	c.outbound.count.received(int64(len(data)))
+	c.outbound.count.received(int64(len(data)), &c.receipt)
 	return data, put, addr, err
 }
 

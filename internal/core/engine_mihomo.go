@@ -186,6 +186,7 @@ type mihomoRun struct {
 
 func newMihomoRun(s *engineSession) *mihomoRun {
 	run := &mihomoRun{session: s, exit: mihomoconfig.ProxyNames(s.links)}
+	run.carried.exit.cut = &s.cut
 	run.life, run.endLife = context.WithCancel(context.Background())
 	run.tunFlows = newMihomoFlows(run)
 	return run
@@ -416,9 +417,8 @@ func (r *mihomoRun) watches() sessionWatches {
 			engine:  "mihomo",
 			timings: o.liveness,
 			traffic: counted(r.carried.byExit),
-			probe:   tunnelProber(r.session.mihomoProbeDial(r.inbound), o.probeURL),
 			reset:   r.resetConnections,
-		},
+		}.probing(r.session.mihomoProbeDial(r.inbound), o.probeURL),
 	}
 }
 

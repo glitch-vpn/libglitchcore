@@ -606,6 +606,18 @@ interval (120 an hour by default), and an exit flow beside direct or blocked tra
 first. A flow that sends continuously and is answered only every few seconds is asked about as the
 silence window comes round, at most every 5 s.
 
+A server can carry only the first packets of each connection: every new flow is answered, so the loop
+above reads up while pages hang. `cut_server.go` finds it, and `livenessSnapshot` reads down while the
+verdict stands; the loop's own state stays up, so nothing is reset. Suspicion sends nothing: 64 KiB came in
+through the main exit with no flow passing a multiple of 64 KiB, for 10 s. Then one connection asks the
+probe's page 32 times. Silence of `livenessProbeTimeoutSec` after at least one answer, while a new connection
+is answered, twice in a row, is the verdict; a close, an error or no first answer says nothing. Every check
+without a verdict doubles the bytes the next suspicion takes, up to 1 MiB. A flow that passes 64 KiB ends
+suspicion and verdict at once, as do a change of the network, another server picked by the balancer and a
+check that passes, asked again after 30 s, 60 s, 2 min and then every 5 min. A restored session keeps the
+verdict. It is skipped where servers are picked for each connection. The one-connection pass (*One connection
+past the block*) counts such a link as down: a subscription does not fit through it.
+
 The Android notification reads the same state in the JNI call `glitchEngineTraffic`, which answers
 `rx,tx,link` while an engine runs, `starting` while a start has not returned and an empty string when
 there is neither. `link` is `up` or `down` as `linkUp` says, and empty while nothing conclusive was

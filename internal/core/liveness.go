@@ -270,13 +270,28 @@ func probeUntilAnswered(ctx context.Context, p livenessParams, backoff *probeBac
 // byte counters of what the user's own flows send and get back through the
 // main exit, with ok false when it cannot. The probe's own bytes are never in
 // them, so a probe's failure cannot be undone by its own traffic and its
-// teardown cannot read as the tunnel sending.
+// teardown cannot read as the tunnel sending. dial and probeURL are the probe's
+// own, for the check of a server that cuts connections; without dial there is
+// none.
 type livenessParams struct {
-	engine  string
-	timings livenessTimings
-	probe   func(ctx context.Context) (time.Duration, error)
-	traffic func() (rx, tx uint64, ok bool)
-	reset   func()
+	engine   string
+	timings  livenessTimings
+	probe    func(ctx context.Context) (time.Duration, error)
+	dial     tunnelDialFunc
+	probeURL string
+	traffic  func() (rx, tx uint64, ok bool)
+	reset    func()
+}
+
+// probing sets the probe that asks for probeURL through dial.
+func (p livenessParams) probing(dial tunnelDialFunc, probeURL string) livenessParams {
+	if probeURL == "" {
+		probeURL = defaultLivenessProbeURL
+	}
+	p.dial, p.probeURL, p.probe = dial, probeURL, func(ctx context.Context) (time.Duration, error) {
+		return probeOnce(ctx, probeURL, dial)
+	}
+	return p
 }
 
 // counted is the livenessParams' traffic of counters that can always be read.
@@ -323,6 +338,8 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 
 	go func() {
 		defer close(done)
+		var following sync.WaitGroup
+		defer following.Wait()
 		// A stop waits for this loop inside its FFI call, which a Flutter host
 		// makes on its UI thread: it must not sit out a probe's timeout.
 		probes, cancelProbes := context.WithCancel(context.Background())
@@ -334,6 +351,10 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 			case <-probes.Done():
 			}
 		}()
+		looks := make(chan uint64)
+		if p.dial != nil {
+			following.Go(func() { s.followServerCut(probes, p, looks) })
+		}
 		var tr liveness.Tracker
 		rx, tx, _ := p.traffic()
 		lastProof := time.Now()
@@ -378,6 +399,7 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 				armRetry(wait)
 				return
 			}
+			s.cut.startOver()
 			log.Printf("[liveness] reset server connections: the network beneath changed")
 		}
 		clearResetSchedule := func() {
@@ -560,6 +582,12 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 			if settleResetSchedule() {
 				continue
 			}
+			if trafficKnown && tr.State() == liveness.StateUp && !tr.Pending() {
+				select {
+				case looks <- rx:
+				default: // a check is under way
+				}
+			}
 			next := p.timings.silence
 			switch {
 			case tr.State() == liveness.StateDown:
@@ -616,17 +644,19 @@ func (s *engineSession) pauseLiveness() {
 
 func (s *engineSession) stopLiveness() {
 	s.pauseLiveness()
+	s.cut.startOver()
 	s.linkState.Store(int32(liveness.StateUnknown))
 	s.linkProbeMs.Store(-1)
 }
 
-// livenessSnapshot: known=false until the first conclusive observation.
+// livenessSnapshot: known=false until the first conclusive observation. A
+// server that cuts connections is no link that is up, though it answers.
 func (s *engineSession) livenessSnapshot() (up bool, probeMs int64, known bool) {
 	st := liveness.State(s.linkState.Load())
 	if st == liveness.StateUnknown {
 		return false, -1, false
 	}
-	return st == liveness.StateUp, s.linkProbeMs.Load(), true
+	return st == liveness.StateUp && !s.cut.stands(), s.linkProbeMs.Load(), true
 }
 
 // Any HTTP response = end-to-end connectivity; keep-alive off so each probe re-dials.
@@ -702,14 +732,5 @@ func (s *engineSession) ipv4UntilExitCarriesIPv6(dial tunnelDialFunc, resolveIPv
 			return nil, err
 		}
 		return dial(ctx, "tcp4", net.JoinHostPort(ip.String(), port))
-	}
-}
-
-func tunnelProber(dial tunnelDialFunc, probeURL string) func(ctx context.Context) (time.Duration, error) {
-	if probeURL == "" {
-		probeURL = defaultLivenessProbeURL
-	}
-	return func(ctx context.Context) (time.Duration, error) {
-		return probeOnce(ctx, probeURL, dial)
 	}
 }

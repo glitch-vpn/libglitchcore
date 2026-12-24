@@ -350,9 +350,8 @@ func (r *xrayRun) watches() sessionWatches {
 			engine:  "xray",
 			timings: o.liveness,
 			traffic: counted(r.users.read),
-			probe:   tunnelProber(dial, o.probeURL),
 			reset:   r.sockets.Reset,
-		},
+		}.probing(dial, o.probeURL),
 	}
 }
 
@@ -377,6 +376,7 @@ func waitSocksReady(endpoint string) bool {
 // loop.
 func newXrayRun(ctx context.Context, s *engineSession, cfg *xrayCore.Config, sockets *xraydialer.InstanceSockets, exitTags []string) (*xrayRun, error) {
 	run := &xrayRun{session: s, sockets: sockets, users: newXrayUserTraffic(exitTags)}
+	run.users.cut = &s.cut
 	if !countUserTraffic(cfg) {
 		return nil, errors.New("config has no dispatcher to count the user's traffic at")
 	}

@@ -87,6 +87,13 @@ connection reset and immediate probe through
 `GlitchVpnService.nativeEngineUnderlyingNetwork`. Each reset logs its reason.
 The engine keeps its TUN and session while its transports reconnect.
 
+`linkUp` is also false while the server carries only the first packets of each
+connection: pages stop half loaded though every new connection is answered.
+The core suspects this when 64 KiB have arrived within small flows only, and
+then asks `probeUrl` up to 32 times over one connection. Nothing is reset. The
+first flow that receives 64 KiB, a change of network or server, or a later
+check that passes makes it true again.
+
 ## The start request
 
 Everything engine-specific travels as JSON, which is why the ABI stays put

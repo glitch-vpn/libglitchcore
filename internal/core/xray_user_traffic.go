@@ -42,6 +42,7 @@ type xrayUserTraffic struct {
 	exit       map[string]bool
 	inst       atomic.Pointer[xrayCore.Instance]
 	rx, tx     atomic.Uint64
+	cut        *serverCut
 	dispatchMu sync.Mutex
 	dispatches sync.WaitGroup
 	closing    bool
@@ -85,6 +86,7 @@ type xrayUserFlow struct {
 	traffic  *xrayUserTraffic
 	toExit   atomic.Bool
 	unrouted atomic.Uint64
+	receipt  flowReceipt
 }
 
 func (f *xrayUserFlow) sent(n int) {
@@ -102,6 +104,7 @@ func (f *xrayUserFlow) sent(n int) {
 func (f *xrayUserFlow) received(n int) {
 	if f.toExit.Load() {
 		f.traffic.rx.Add(uint64(n))
+		f.receipt.add(uint64(n), f.traffic.cut)
 	}
 }
 

@@ -66,7 +66,7 @@ func admitFetchPass(ctl *CoreController, payload json.RawMessage) pipeResponse {
 }
 
 // mayFetchPastBlockLocked: the block is on and kept, and no session could carry
-// the download. A start counts before it ends the pass there is, so one that
+// the download, one on a server that cuts connections included. A start counts before it ends the pass there is, so one that
 // comes in meanwhile is either seen here or ends the pass this admits. The
 // caller holds trafficBlockMu.
 func mayFetchPastBlockLocked(ctl *CoreController) bool {

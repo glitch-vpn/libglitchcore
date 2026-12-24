@@ -153,7 +153,7 @@ func (s *engineSession) echoRoundStarting(gen int64) {
 // server, the first one a group names included, makes the exit's IPv6 unknown
 // again and ends the echo round in flight, whose answer is the old exit's: a
 // group's first echo may have gone through a server its health check has not
-// confirmed.
+// confirmed. What was found out of the old server's cut goes with it.
 func (s *engineSession) noteExitSelection(prev string, sel *serverinfo.Selection) {
 	s.ipFetchMu.Lock()
 	defer s.ipFetchMu.Unlock()
@@ -170,6 +170,7 @@ func (s *engineSession) noteExitSelection(prev string, sel *serverinfo.Selection
 	case s.exitPerConnection.Load():
 		s.storeExitIPv6Locked(exitIPv6Unknown)
 	case !reflect.DeepEqual(before.Selected, sel.Selected):
+		s.cut.startOver()
 		s.ipGen.Add(1)
 		s.settleExitIPv6Locked(cfg)
 	}

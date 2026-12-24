@@ -217,6 +217,21 @@ func TestXrayCountingDispatcher_CountsWhatWasSentBeforeTheRouteWasKnown(t *testi
 	}
 }
 
+// Only a flow of the main exit shows that its server carries.
+func TestXrayUserTraffic_ALargeFlowOfTheMainExitClearsItsServer(t *testing.T) {
+	traffic := newXrayUserTraffic(nil)
+	traffic.cut = new(serverCut)
+	flow := &xrayUserFlow{traffic: traffic}
+	flow.received(carriedFlowBytes)
+	if traffic.cut.epoch.Load() != 0 {
+		t.Fatal("a flow that did not reach the main exit cleared it")
+	}
+	flow.reachedExit()
+	if flow.received(carriedFlowBytes); traffic.cut.epoch.Load() != 1 {
+		t.Fatal("the main exit's large flow did not clear it")
+	}
+}
+
 // answeringExit is a SOCKS5 server on loopback standing for an exit. It answers
 // every CONNECT with success and, in blackhole mode, relays nothing, or relays
 // to the destination and refuses when that fails. With trickleEvery set it

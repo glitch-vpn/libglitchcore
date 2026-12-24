@@ -47,6 +47,24 @@ func TestMihomoTraffic_CountsWhatTheServersCarried(t *testing.T) {
 	}
 }
 
+// Only a flow of the main exit shows that its server carries.
+func TestMihomoTraffic_ALargeFlowOfTheMainExitClearsItsServer(t *testing.T) {
+	run := newMihomoRun(&engineSession{})
+	run.carried.others.received(carriedFlowBytes, new(flowReceipt))
+	if run.session.cut.epoch.Load() != 0 {
+		t.Fatal("another server's flow cleared the main exit")
+	}
+	var flow flowReceipt
+	run.carried.exit.received(carriedFlowBytes-1, &flow)
+	run.carried.exit.received(carriedFlowBytes-1, new(flowReceipt))
+	if run.session.cut.epoch.Load() != 0 {
+		t.Fatal("two small flows were taken for a large one")
+	}
+	if run.carried.exit.received(1, &flow); run.session.cut.epoch.Load() != 1 {
+		t.Fatal("the main exit's large flow did not clear it")
+	}
+}
+
 // Counters and flows belong to the run that opened them.
 func TestMihomoFlows_OfTwoSessionsDoNotMix(t *testing.T) {
 	open := func() (*mihomoRun, map[string]C.Conn) {

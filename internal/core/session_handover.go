@@ -227,6 +227,7 @@ func (x *CoreController) finishChange(change *sessionChange, current, next *engi
 		next.connectedAtUnixMs.Store(current.connectedAtUnixMs.Load())
 		next.linkState.Store(current.linkState.Load())
 		next.linkProbeMs.Store(current.linkProbeMs.Load())
+		next.cut.takeOver(&current.cut)
 		if selection, ok := current.serverSelJSON.Load().(string); ok {
 			next.serverSelJSON.Store(selection)
 		}

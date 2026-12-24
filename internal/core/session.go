@@ -35,6 +35,7 @@ type engineSession struct {
 	// linkState holds a liveness.State.
 	linkState   atomic.Int32
 	linkProbeMs atomic.Int64
+	cut         serverCut
 	// Last ServerEvent/IPEvent payloads, replayed to reattaching clients
 	// (atomic.Value of string; "" = none).
 	serverSelJSON atomic.Value

@@ -20,7 +20,9 @@ import (
 
 type freezeRelayConn struct {
 	frozen atomic.Bool
-	done   chan struct{}
+	// passes is how many reads of either side go on to the other, 0 for all.
+	passes, passed atomic.Int64
+	done           chan struct{}
 }
 
 type freezeRelayWriter struct {
@@ -29,7 +31,8 @@ type freezeRelayWriter struct {
 }
 
 func (w freezeRelayWriter) Write(p []byte) (int, error) {
-	if w.conn.frozen.Load() {
+	passed, passes := w.conn.passed.Add(1), w.conn.passes.Load()
+	if w.conn.frozen.Load() || passes > 0 && passed > passes {
 		return len(p), nil
 	}
 	return w.Writer.Write(p)

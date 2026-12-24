@@ -84,7 +84,7 @@ func TestMihomoProbeDial_AWireGuardProbeReachesItsHostThroughTheExit(t *testing.
 
 	s := &engineSession{links: links}
 	s.exitIPv6.Store(exitIPv6Pending)
-	probe := tunnelProber(s.mihomoProbeDial(inbound), "http://probe.test:"+pingPort+"/generate_204")
+	probe := livenessParams{}.probing(s.mihomoProbeDial(inbound), "http://probe.test:"+pingPort+"/generate_204").probe
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := probe(ctx); err != nil {
