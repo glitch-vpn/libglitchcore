@@ -187,7 +187,10 @@ when an engine gains an option:
   public plain server of `dnsConfig` or else 1.1.1.1, and built with the answer;
   a lookup that fails fails the start. A later hop that would look up its ECH
   config itself (`ech=1` on mihomo, `ech=` naming a DNS server on xray) is
-  refused: give the config list in the link. An xhttp hop's download leg dials
+  refused: give the config list in the link. The server a chain starts with, and
+  one outside a chain, may name a DNS server on xray
+  (`ech=name+https://server/dns-query`), which is asked over that server's own
+  way out. An xhttp hop's download leg dials
   through the hop before it too. A refusal is the start's error text.
 * `dnsConfig` — resolvers (plain, DoT, DoH, DoQ), fake-ip mode, a hosts table
   and separate resolvers for direct-routed names.

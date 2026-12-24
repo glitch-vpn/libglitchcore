@@ -30,6 +30,7 @@ func init() {
 		},
 		open: openXrayDialer,
 	})
+	shareOverRun = xraydialer.ShareECHKeys
 }
 
 // A link xray refuses for a capability it lacks (xrayconfig.NotCarriedError)
@@ -53,7 +54,7 @@ func openXrayDialer(ctx context.Context, link string, resolveAtDial bool) (dialF
 		}
 		return nil, nil, fmt.Errorf("build config: %w", err)
 	}
-	return openXrayConfig(res)
+	return openXrayConfig(ctx, res)
 }
 
 func XrayCandidateHost(candidate owntraffic.Candidate) (string, error) {
@@ -84,7 +85,7 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 			}
 		}
 	}
-	dial, release, err := openXrayConfig(res)
+	dial, release, err := openXrayConfig(context.Background(), res)
 	if err != nil {
 		releaseSocket()
 		return nil, owntraffic.Unsupported
@@ -95,7 +96,7 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 	}}, nil
 }
 
-func openXrayConfig(res *xrayconfig.BuildResult) (dialFunc, func(), error) {
+func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult) (dialFunc, func(), error) {
 	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, "")
 	if err != nil {
 		return nil, nil, fmt.Errorf("build core config: %w", err)
@@ -105,6 +106,7 @@ func openXrayConfig(res *xrayconfig.BuildResult) (dialFunc, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("new instance: %w", err)
 	}
+	xraydialer.JoinRun(ctx, inst)
 	if err := inst.Start(); err != nil {
 		_ = xraydialer.Close(inst)
 		return nil, nil, fmt.Errorf("start instance: %w", err)

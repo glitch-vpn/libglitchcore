@@ -292,13 +292,17 @@ func exchangeRecords(ctx context.Context, inst *xrayCore.Instance, query *mdns.M
 		reply, err := exchangeRecord(attempt, inst, direct, scheme, address, query)
 		stop()
 		cancel()
-		if err == nil && reply != nil && reply.Response && reply.Id == query.Id &&
-			len(reply.Question) == 1 && strings.EqualFold(reply.Question[0].Name, query.Question[0].Name) &&
-			reply.Question[0].Qtype == query.Question[0].Qtype && reply.Question[0].Qclass == query.Question[0].Qclass {
+		if err == nil && answersQuery(reply, query) {
 			return reply
 		}
 	}
 	return nil
+}
+
+func answersQuery(reply, query *mdns.Msg) bool {
+	return reply != nil && reply.Response && reply.Id == query.Id &&
+		len(reply.Question) == 1 && strings.EqualFold(reply.Question[0].Name, query.Question[0].Name) &&
+		reply.Question[0].Qtype == query.Question[0].Qtype && reply.Question[0].Qclass == query.Question[0].Qclass
 }
 
 func parseRecordResolver(server string) (string, *url.URL, error) {
@@ -357,6 +361,10 @@ func exchangeRecord(ctx context.Context, inst *xrayCore.Instance, direct bool, s
 		}
 		return xrayCore.Dial(ctx, inst, target)
 	}
+	return exchangeRecordOver(ctx, dial, scheme, address, q)
+}
+
+func exchangeRecordOver(ctx context.Context, dial resolverDial, scheme string, address *url.URL, q *mdns.Msg) (*mdns.Msg, error) {
 	switch scheme {
 	case "https", "h2c":
 		return exchangeRecordHTTP(ctx, dial, scheme, address, q)

@@ -318,7 +318,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
-	stream, gap, err := buildStreamSettings(host, q, false)
+	stream, gap, err := buildStreamSettings(host, q)
 	if err != nil {
 		return nil, "", fmt.Errorf("vless: %w", err)
 	}
@@ -419,7 +419,7 @@ func choosesCipherSuites(list string) bool {
 // build goes on: the caller runs every safety check on the link first and
 // returns the gap only after them, so a link refused for its safety never
 // reads as one another engine could carry.
-func buildStreamSettings(host string, q url.Values, allowECHLookup bool) (stream *xrayConf.StreamConfig, gap, err error) {
+func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConfig, gap, err error) {
 	stream = &xrayConf.StreamConfig{}
 	switch network := strings.ToLower(strings.TrimSpace(q.Get("type"))); network {
 	case "tcp", "raw", "":
@@ -527,19 +527,8 @@ func buildStreamSettings(host string, q url.Values, allowECHLookup bool) (stream
 		}
 		tls.PinnedPeerCertSha256 = pin
 		tls.VerifyPeerCertByName = strings.TrimSpace(q.Get("vcn"))
-		switch ech := strings.TrimSpace(q.Get("ech")); strings.ToLower(ech) {
-		case "", "0", "false":
-		case "1", "true":
-			return nil, nil, linkverdict.New(linkverdict.Invalid, "missing ECH config list")
-		default:
-			if echQueries(ech) {
-				if !allowECHLookup {
-					return nil, nil, linkverdict.New(linkverdict.Unsupported, "ECH requires an inline config list")
-				}
-			} else if _, err := base64.StdEncoding.DecodeString(ech); err != nil {
-				return nil, nil, linkverdict.New(linkverdict.Invalid, "invalid base64 ECH config list")
-			}
-			tls.ECHConfigList = ech
+		if tls.ECHConfigList, err = echConfigList(q.Get("ech"), tls.ServerName); err != nil {
+			return nil, nil, err
 		}
 	case "reality":
 		stream.Security = "reality"
@@ -652,7 +641,7 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		s = "tls"
 	}
 	q.Set("security", s)
-	stream, gap, err := buildStreamSettings(host, q, false)
+	stream, gap, err := buildStreamSettings(host, q)
 	if err != nil {
 		return nil, "", fmt.Errorf("trojan: %w", err)
 	}
