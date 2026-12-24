@@ -20,8 +20,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
+	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
-	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
@@ -951,10 +951,14 @@ func linkProxy(link, name string) (map[string]any, error) {
 		return trojanProxy(link, name)
 	case vmesslink.IsLink(link):
 		return vmessProxy(link, name)
+	case hysterialink.IsLink(link):
+		return hysteria2Proxy(link, name)
+	case strings.HasPrefix(lower, "hysteria://"):
+		// mihomo's client keeps its lock through a dial that no context ends,
+		// so a stop would wait for a server that does not answer.
+		return nil, linkverdict.New(linkverdict.Protocol, "Hysteria version 1 is not supported")
 	case strings.HasPrefix(lower, "ss://"):
 		p, err = ssProxy(link, name)
-	case strings.HasPrefix(lower, "hysteria2://"), strings.HasPrefix(lower, "hy2://"):
-		p, err = hysteria2Proxy(link, name)
 	case strings.HasPrefix(lower, "tuic://"):
 		p, err = tuicProxy(link, name)
 	case strings.HasPrefix(lower, "anytls://"):
@@ -1032,6 +1036,8 @@ func linkName(link string, idx int) string {
 	case vmesslink.IsLink(link):
 		l, _ := vmesslink.Parse(link)
 		frag = l.Name
+	case hysterialink.IsLink(link):
+		frag = sharelink.Remark(link)
 	default:
 		if awgconfig.IsLink(link) {
 			frag = awgconfig.LinkName(link)
@@ -1299,196 +1305,6 @@ func applyTrojanTransport(p map[string]any, q url.Values) error {
 		return linkverdict.New(linkverdict.Unsupported, "unsupported Trojan transport")
 	}
 	return nil
-}
-
-func hysteria2Proxy(link, name string) (map[string]any, error) {
-	normalized, portSpec, err := normalizeHy2Link(link)
-	if err != nil {
-		return nil, err
-	}
-	normalized, _, _ = strings.Cut(normalized, "#")
-	u, err := url.Parse(normalized)
-	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed Hysteria2 link", logfmt.WithoutURL(err))
-	}
-	host := u.Hostname()
-	if host == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "missing Hysteria2 server host")
-	}
-	port, ports, err := hy2Ports(portSpec)
-	if err != nil {
-		return nil, err
-	}
-
-	password := ""
-	if u.User != nil {
-		password = u.User.Username()
-		if pass, ok := u.User.Password(); ok {
-			password = password + ":" + pass
-		}
-	}
-
-	p := map[string]any{
-		"name":     name,
-		"type":     "hysteria2",
-		"server":   host,
-		"password": password,
-	}
-	if ports != "" {
-		// mihomo ignores port when ports is set, but some builds still require port.
-		p["ports"] = ports
-		p["port"] = port
-	} else {
-		p["port"] = port
-	}
-
-	q := sharelink.ParseQuery(u.RawQuery)
-	if sni := q.Get("sni"); sni != "" {
-		p["sni"] = sni
-	}
-	if obfs := q.Get("obfs"); obfs != "" {
-		p["obfs"] = obfs
-		if op := q.Get("obfs-password"); op != "" {
-			p["obfs-password"] = op
-		}
-	}
-	if v := q.Get("obfs-min-packet-size"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			p["obfs-min-packet-size"] = n
-		}
-	}
-	if v := q.Get("obfs-max-packet-size"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			p["obfs-max-packet-size"] = n
-		}
-	}
-	switch strings.ToLower(q.Get("insecure")) {
-	case "1", "true":
-		p["skip-cert-verify"] = true
-	}
-	if pin := q.Get("pinSHA256"); pin != "" {
-		p["fingerprint"] = pin
-	}
-	if alpn := q.Get("alpn"); alpn != "" {
-		parts := strings.Split(alpn, ",")
-		out := make([]string, 0, len(parts))
-		for _, a := range parts {
-			if a = strings.TrimSpace(a); a != "" {
-				out = append(out, a)
-			}
-		}
-		if len(out) > 0 {
-			p["alpn"] = out
-		}
-	}
-	if up := strings.TrimSpace(q.Get("up")); up != "" {
-		p["up"] = up
-	}
-	if down := strings.TrimSpace(q.Get("down")); down != "" {
-		p["down"] = down
-	}
-	if hop := strings.TrimSpace(q.Get("hop-interval")); hop != "" {
-		p["hop-interval"] = hop
-	}
-	return p, nil
-}
-
-// url.Parse rejects hopping ports — rewrite to the first port, return the original spec.
-func normalizeHy2Link(link string) (normalized, portSpec string, err error) {
-	schemeIdx := strings.Index(link, "://")
-	if schemeIdx < 0 {
-		return "", "", linkverdict.New(linkverdict.Malformed, "missing Hysteria2 scheme")
-	}
-	prefix := link[:schemeIdx+3]
-	rest := link[schemeIdx+3:]
-
-	end := len(rest)
-	for _, sep := range []byte{'?', '#', '/'} {
-		if i := strings.IndexByte(rest, sep); i >= 0 && i < end {
-			end = i
-		}
-	}
-	authority, suffix := rest[:end], rest[end:]
-
-	userinfo, hostport := "", authority
-	if at := strings.LastIndex(authority, "@"); at >= 0 {
-		userinfo = authority[:at]
-		hostport = authority[at+1:]
-	}
-
-	host, portSpec := hy2SplitHostPort(hostport)
-	if host == "" {
-		return "", "", linkverdict.New(linkverdict.Malformed, "missing Hysteria2 server host")
-	}
-	firstPort := "443"
-	if portSpec != "" {
-		first := portSpec
-		if i := strings.IndexAny(portSpec, ",-"); i >= 0 {
-			first = portSpec[:i]
-		}
-		if first != "" {
-			firstPort = first
-		}
-	} else {
-		portSpec = ""
-	}
-
-	var b strings.Builder
-	b.WriteString(prefix)
-	if userinfo != "" {
-		b.WriteString(userinfo)
-		b.WriteByte('@')
-	}
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		b.WriteByte('[')
-		b.WriteString(host)
-		b.WriteByte(']')
-	} else {
-		b.WriteString(host)
-	}
-	b.WriteByte(':')
-	b.WriteString(firstPort)
-	b.WriteString(suffix)
-	return b.String(), portSpec, nil
-}
-
-func hy2SplitHostPort(hostport string) (host, portSpec string) {
-	if hostport == "" {
-		return "", ""
-	}
-	if strings.HasPrefix(hostport, "[") {
-		if i := strings.Index(hostport, "]:"); i >= 0 {
-			return hostport[:i+1], hostport[i+2:]
-		}
-		return hostport, ""
-	}
-	if i := strings.LastIndex(hostport, ":"); i >= 0 {
-		return hostport[:i], hostport[i+1:]
-	}
-	return hostport, ""
-}
-
-// Empty → 443; hopping → ports + first as port.
-func hy2Ports(portSpec string) (port int, ports string, err error) {
-	portSpec = strings.TrimSpace(portSpec)
-	if portSpec == "" {
-		return 443, "", nil
-	}
-	if n, err := strconv.Atoi(portSpec); err == nil {
-		if n <= 0 || n > 65535 {
-			return 0, "", linkverdict.New(linkverdict.Invalid, "invalid Hysteria2 port: expected a number from 1 to 65535")
-		}
-		return n, "", nil
-	}
-	first := portSpec
-	if i := strings.IndexAny(portSpec, ",-"); i >= 0 {
-		first = portSpec[:i]
-	}
-	n, err := strconv.Atoi(first)
-	if err != nil || n <= 0 || n > 65535 {
-		return 0, "", linkverdict.New(linkverdict.Invalid, "invalid Hysteria2 port range")
-	}
-	return n, portSpec, nil
 }
 
 // AWG over mihomo's wireguard outbound (amnezia-wg-option). Keys stay base64

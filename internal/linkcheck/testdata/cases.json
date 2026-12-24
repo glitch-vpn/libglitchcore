@@ -857,14 +857,14 @@
     "xrayCode": "protocol"
   },
   {
-    "name": "hysteria2-hop-ports-invalid",
+    "name": "hysteria2-hop-ports-unreadable",
     "link": "hysteria2://fixture-password@vpn.example.org:443,not-a-port",
-    "mihomoCarried": false
+    "mihomoCarried": true
   },
   {
-    "name": "hysteria2-hop-interval-invalid",
+    "name": "hysteria2-hop-interval-unreadable",
     "link": "hysteria2://fixture-password@vpn.example.org:443,8443?hop-interval=fixture-unknown-interval",
-    "mihomoCarried": false
+    "mihomoCarried": true
   },
   {
     "name": "tuic-valid",
