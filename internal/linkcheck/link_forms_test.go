@@ -73,4 +73,32 @@ func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {
 		})
 	}
 
+	for _, link := range []string{"trojan://192.0.2.1", "trojan://:pw@192.0.2.1:443", "vless://@192.0.2.1:443?security=tls"} {
+		if got := Check(Request{Links: []string{link}}).Results[0]; got.Xray.Carried || got.Mihomo.Carried {
+			t.Errorf("%s: xray %+v, mihomo %+v, want both refused", link, got.Xray, got.Mihomo)
+		}
+	}
+	for _, link := range []string{
+		"trojan://pw@192.0.2.1?sni=example.com",
+		"trojan://pw@[2001:db8::1]/#n",
+	} {
+		got := Check(Request{Links: []string{link}}).Results[0]
+		if !got.Xray.Carried || !got.Mihomo.Carried {
+			t.Errorf("%s: xray %+v, mihomo %+v", link, got.Xray, got.Mihomo)
+		}
+	}
+	for _, link := range []string{"hysteria2://pw@192.0.2.1?sni=example.com", "hy2://pw@192.0.2.1/", "anytls://pw@192.0.2.1"} {
+		if got := Check(Request{Links: []string{link}}).Results[0]; !got.Mihomo.Carried {
+			t.Errorf("%s: mihomo %+v", link, got.Mihomo)
+		}
+	}
+	for _, link := range []string{
+		"trojan://pw@192.0.2.1:0?sni=example.com",
+		"vless://b831381d-6324-4d53-ad4f-8cda48b30811@192.0.2.1?security=tls",
+	} {
+		got := Check(Request{Links: []string{link}}).Results[0]
+		if got.Xray.Carried || got.Mihomo.Carried {
+			t.Errorf("%s: xray %+v, mihomo %+v, want both refused", link, got.Xray, got.Mihomo)
+		}
+	}
 }

@@ -212,3 +212,11 @@ func TestFromLink_ProxiesAndWireGuardLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestFromLinkReadsAPortLeftOutAs443(t *testing.T) {
+	for _, link := range []string{"trojan://p@a.example.com", "hy2://p@a.example.com/?sni=x", "hysteria2://p@a.example.com"} {
+		if s := FromLink(link, 0); s.Port != 443 {
+			t.Errorf("%s: port = %d, want 443", link, s.Port)
+		}
+	}
+}
