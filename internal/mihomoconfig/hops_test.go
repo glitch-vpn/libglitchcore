@@ -220,7 +220,7 @@ func TestNamedTargets_LaterHopEchLookupIsRefused(t *testing.T) {
 	if _, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{}, chainOf(base+"&ech=1#t", namedLinkOne)); err != nil {
 		t.Errorf("the first hop is dialled by the client: %v", err)
 	}
-	if _, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{}, chainOf(namedLinkOne, base+"&ech=AEX%2BDQBBAAAgACA=#t")); err != nil {
+	if _, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{}, chainOf(namedLinkOne, base+"&ech="+url.QueryEscape(testECHList))); err != nil {
 		t.Errorf("a config list needs no lookup: %v", err)
 	}
 }

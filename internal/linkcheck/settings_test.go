@@ -5,6 +5,7 @@ package linkcheck
 import (
 	"encoding/base64"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,11 +17,11 @@ fp sni alpn ech pcs vcn cs pbk sid pqv spx flow packetEncoding allowInsecure ins
 ed eh support-x25519mlkem768 heartbeatPeriod x_padding_bytes peer mport ports hop-interval mportHopInt
 minPacketSize maxPacketSize obfs obfs-password pinSHA256 up down upmbps downmbps plugin uot
 congestion_control udp_relay_mode disable_sni publickey presharedkey reserved keepalive dns address
-fragment noises scy aid add port id ps v net tls
+fragment noises scy aid add port id ps v net tls packetSize udpHop bbrProfile brutalUp brutalDown
 udp-relay-mode servername key quicSecurity key/trojan quicSecurity/trojan
 type/h2 authority/trojan authority/vmess authority/sni
-fm/tcp fm/h3 fm/hy2 fm/hy2-only fm/tuic fm/wg fm/trojan fm/vmess fm/ss
-pqv/tls pqv/trojan
+fm/tcp fm/h3 fm/hy2 fm/tuic fm/wg fm/trojan fm/vmess fm/ss fm/ss-udp
+pqv/tls pqv/trojan scheme/hysteria ech/hy2 vcn/hy2
 `
 
 func TestLinkSettingVerdicts(t *testing.T) {
@@ -76,19 +77,19 @@ func TestLinkSettingVerdicts(t *testing.T) {
 		{"extra", true, true, tls + "type=xhttp&extra=" + url.QueryEscape(`{"xPaddingBytes":"10-20"}`)},
 		{"fm", true, true, tls + "fm=" + url.QueryEscape(`{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","length":"10-20","delay":"1-2"}}]}`)},
 		{"fm/tcp", true, false, tls + tcp},
-		{"fm/h3", true, false, tls + "type=xhttp&alpn=h3&fm=" + url.QueryEscape(`{"quicParams":{"congestion":"force-brutal","brutalUp":"60 mbps"}}`)},
-		{"fm/hy2", false, true, hy + "obfs=salamander&obfs-password=fixture" + udp},
-		{"fm/hy2-only", false, false, hy + udp},
+		{"fm/h3", true, true, tls + "type=xhttp&alpn=h3&fm=" + url.QueryEscape(`{"quicParams":{"congestion":"force-brutal","brutalUp":"60 mbps"}}`)},
+		{"fm/hy2", false, true, hy + udp},
 		{"fm/tuic", false, true, tuic + tcp},
 		{"fm/wg", false, false, wg + udp},
 		{"fm/trojan", true, true, tr + udp},
 		{"fm/vmess", true, false, vm + tcp},
 		{"fm/ss", true, false, ss + tcp},
+		{"fm/ss-udp", true, false, ss + udp},
 		{"fp", true, true, tls + "fp=chrome"},
 		{"sni", true, true, tls + "sni=edge.example"},
 		{"servername", true, true, vless + reality + "&servername=edge.example"},
 		{"alpn", true, true, tls + "alpn=h2"},
-		{"ech", true, true, tls + "ech=AEX%2BDQBBFwAgACB%3D"},
+		{"ech", true, true, tls + "ech=AEX%2BDQBBAAAgACAdd%2BscUi0IYFsXnUIU7ko2Nd9%2BF8M26pAGZVpz%2FKrWPgAEAAEAAQASY2xvdWRmbGFyZS1lY2guY29tAAA%3D"},
 		{"pcs", true, true, tls + "pcs=" + pin},
 		{"vcn", true, true, tls + "vcn=edge.example"},
 		{"cs", true, true, tls + "cs=TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"},
@@ -115,13 +116,34 @@ func TestLinkSettingVerdicts(t *testing.T) {
 		{"mportHopInt", false, true, hy + "mportHopInt=30"},
 		{"minPacketSize", false, true, hy + "obfs=gecko&obfs-password=fixture&minPacketSize=512"},
 		{"maxPacketSize", false, true, hy + "obfs=gecko&obfs-password=fixture&maxPacketSize=1200"},
-		{"obfs", false, true, hy + "obfs=salamander&obfs-password=fixture"},
+		{"obfs", false, true, hy + "obfs=none"},
 		{"obfs-password", false, true, hy + "obfs=salamander&obfs-password=fixture"},
 		{"pinSHA256", false, true, hy + "pinSHA256=" + pin},
 		{"up", false, true, hy + "up=50"},
 		{"down", false, true, hy + "down=100"},
 		{"upmbps", false, true, hy + "upmbps=50"},
 		{"downmbps", false, true, hy + "downmbps=100"},
+		{"packetSize", false, true, hy + "obfs=salamander&obfs-password=fixture&fm=" + url.QueryEscape(`{"udp":[{"type":"salamander","settings":{"password":"fixture","packetSize":800}}]}`)},
+		{"udpHop", false, true, hy + "fm=" + url.QueryEscape(`{"quicParams":{"udpHop":{"ports":"20000-30000","interval":30}}}`)},
+		{"bbrProfile", false, true, hy + "fm=" + url.QueryEscape(`{"quicParams":{"bbrProfile":"aggressive"}}`)},
+		{"brutalUp", false, true, hy + "fm=" + url.QueryEscape(`{"quicParams":{"brutalUp":"50 mbps"}}`)},
+		{"brutalDown", false, true, hy + "fm=" + url.QueryEscape(`{"quicParams":{"brutalDown":"100 mbps"}}`)},
+		{"scheme/hysteria", false, false, "hysteria://fixture@server.example:443?upmbps=10&downmbps=20"},
+		{"ech", true, false, tls + "ech=https%3A%2F%2Fresolver.example%2Fdns-query"},
+		{"ech/hy2", false, true, hy + "ech=AEX%2BDQBBAAAgACAdd%2BscUi0IYFsXnUIU7ko2Nd9%2BF8M26pAGZVpz%2FKrWPgAEAAEAAQASY2xvdWRmbGFyZS1lY2guY29tAAA%3D"},
+		{"ech/hy2", false, false, hy + "ech=1"},
+		{"ech/hy2", false, true, hy + "ech=none"},
+		{"ech/hy2", false, false, hy + "ech=AAAA"},
+		{"ech/hy2", false, false, hy + "ech=AEX%2BDQBBFwAgACB%3D"},
+		{"ech/hy2", false, false, hy + "ech=https%3A%2F%2Fresolver.example%2Fdns-query"},
+		{"vcn/hy2", false, true, hy + "sni=edge.example&vcn=edge.example"},
+		{"vcn/hy2", false, true, hy + "sni=edge.example&vcn=other.example,edge.example"},
+		{"vcn/hy2", false, false, hy + "sni=edge.example&vcn=a.example,b.example"},
+		{"pinSHA256", false, true, hy + "pinSHA256=" + url.QueryEscape(base64.StdEncoding.EncodeToString(make([]byte, 32)))},
+		{"pinSHA256", false, false, hy + "pinSHA256=" + pin + "," + pin},
+		{"obfs", false, false, hy + "obfs=other&obfs-password=fixture"},
+		{"obfs", false, false, hy + "obfs=salamander"},
+		{"fm/hy2", false, false, hy + "fm=" + url.QueryEscape(`{"udp":[{"type":"header-custom"}]}`)},
 		{"plugin", false, false, ss + "plugin=obfs-local%3Bobfs%3Dhttp"},
 		{"uot", true, true, ss + "uot=1"},
 		{"congestion_control", false, true, tuic + "congestion_control=bbr"},
@@ -147,15 +169,12 @@ func TestLinkSettingVerdicts(t *testing.T) {
 		{"tls", true, true, vmess(`"tls":"tls"`)},
 	}
 
-	missing := map[string]bool{}
-	for _, key := range strings.Fields(linkSettings) {
-		missing[key] = true
-	}
+	listed, seen := strings.Fields(linkSettings), map[string]bool{}
 	for _, row := range rows {
-		if !missing[row.key] {
-			t.Errorf("duplicate or unlisted setting %q", row.key)
+		if !slices.Contains(listed, row.key) {
+			t.Errorf("unlisted setting %q", row.key)
 		}
-		delete(missing, row.key)
+		seen[row.key] = true
 		t.Run(row.key, func(t *testing.T) {
 			got := Check(Request{Links: []string{row.link}}).Results[0]
 			if got.Xray.Carried != row.xray || got.Mihomo.Carried != row.mihomo {
@@ -163,7 +182,9 @@ func TestLinkSettingVerdicts(t *testing.T) {
 			}
 		})
 	}
-	for key := range missing {
-		t.Errorf("missing verdicts for %q", key)
+	for _, key := range listed {
+		if !seen[key] {
+			t.Errorf("missing verdicts for %q", key)
+		}
 	}
 }

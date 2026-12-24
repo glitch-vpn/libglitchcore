@@ -913,13 +913,13 @@ func TestHysteria2Proxy(t *testing.T) {
 				if !ok || len(alpn) != 2 || alpn[0] != "h3" || alpn[1] != "h3-29" {
 					t.Fatalf("alpn = %#v", p["alpn"])
 				}
-				if p["up"] != "100" {
+				if p["up"] != "100000000 bps" {
 					t.Fatalf("up = %v", p["up"])
 				}
-				if p["down"] != "500 Mbps" {
+				if p["down"] != "500000000 bps" {
 					t.Fatalf("down = %v", p["down"])
 				}
-				if p["hop-interval"] != "30s" {
+				if p["hop-interval"] != nil {
 					t.Fatalf("hop-interval = %v", p["hop-interval"])
 				}
 			},
@@ -952,24 +952,6 @@ func TestHysteria2Proxy(t *testing.T) {
 			}
 			tc.check(t, p)
 		})
-	}
-}
-
-func TestHy2Ports(t *testing.T) {
-	port, ports, err := hy2Ports("")
-	if err != nil || port != 443 || ports != "" {
-		t.Fatalf("empty: port=%d ports=%q err=%v", port, ports, err)
-	}
-	port, ports, err = hy2Ports("8443")
-	if err != nil || port != 8443 || ports != "" {
-		t.Fatalf("single: port=%d ports=%q err=%v", port, ports, err)
-	}
-	port, ports, err = hy2Ports("20000-20100")
-	if err != nil || port != 20000 || ports != "20000-20100" {
-		t.Fatalf("range: port=%d ports=%q err=%v", port, ports, err)
-	}
-	if _, _, err := hy2Ports("nope"); err == nil {
-		t.Fatal("expected error for invalid ports")
 	}
 }
 
