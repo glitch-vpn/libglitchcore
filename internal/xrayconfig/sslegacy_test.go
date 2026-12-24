@@ -2,7 +2,6 @@ package xrayconfig
 
 import (
 	"encoding/base64"
-	"net/url"
 	"testing"
 )
 
@@ -13,11 +12,7 @@ func TestOutboundFromSS_LegacyBase64HostPort(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			u, err := url.Parse("ss://" + base64.StdEncoding.EncodeToString([]byte(c.plain)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, server, err := outboundFromSS(u, "proxy", preResolveIPv4)
+			_, server, err := outboundFromSS("ss://"+base64.StdEncoding.EncodeToString([]byte(c.plain)), "proxy", preResolveIPv4)
 			if err != nil {
 				t.Fatal(err)
 			}

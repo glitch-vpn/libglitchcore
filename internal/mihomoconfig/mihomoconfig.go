@@ -1835,72 +1835,18 @@ func splitWGAddresses(addr string) (v4, v6 string) {
 	return v4, v6
 }
 
-// ssProxy parses ss://method:pass@host:port and the base64-userinfo /
-// fully-base64 SIP002 variants.
 func ssProxy(link, name string) (map[string]any, error) {
-	body := strings.TrimPrefix(link, "ss://")
-	if i := strings.IndexByte(body, '#'); i >= 0 {
-		body = body[:i]
-	}
-	if i := strings.IndexByte(body, '?'); i >= 0 {
-		body = body[:i]
-	}
-
-	// Legacy whole-body base64 -> method:pass@host:port.
-	if !strings.Contains(body, "@") {
-		if decoded, err := decodeBase64(body); err == nil {
-			body = decoded
-		}
-	}
-
-	at := strings.LastIndex(body, "@")
-	if at < 0 {
-		return nil, linkverdict.New(linkverdict.Malformed, "missing Shadowsocks server host and port")
-	}
-	userInfo, hostPort := body[:at], body[at+1:]
-
-	// userInfo is method:pass, or base64(method:pass).
-	if !strings.Contains(userInfo, ":") {
-		if decoded, err := decodeBase64(userInfo); err == nil {
-			userInfo = decoded
-		}
-	}
-	colon := strings.IndexByte(userInfo, ':')
-	if colon < 0 {
-		return nil, linkverdict.New(linkverdict.Malformed, "missing method or password for Shadowsocks")
-	}
-	method, password := userInfo[:colon], userInfo[colon+1:]
-
-	host, portStr, err := net.SplitHostPort(hostPort)
-	if err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Malformed, "malformed Shadowsocks server address", err)
-	}
-	if host == "" {
-		return nil, linkverdict.New(linkverdict.Malformed, "missing Shadowsocks server host")
-	}
-	port, err := linkPort(portStr)
+	server, err := sharelink.ParseShadowsocks(link)
 	if err != nil {
 		return nil, err
 	}
-
 	return map[string]any{
 		"name":     name,
 		"type":     "ss",
-		"server":   host,
-		"port":     port,
-		"cipher":   method,
-		"password": password,
+		"server":   server.Host,
+		"port":     server.Port,
+		"cipher":   server.Method,
+		"password": server.Password,
 		"udp":      true,
 	}, nil
-}
-
-func decodeBase64(s string) (string, error) {
-	for _, enc := range []*base64.Encoding{
-		base64.RawURLEncoding, base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding,
-	} {
-		if b, err := enc.DecodeString(s); err == nil {
-			return string(b), nil
-		}
-	}
-	return "", fmt.Errorf("not base64")
 }
