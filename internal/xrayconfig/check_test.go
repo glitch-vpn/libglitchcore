@@ -16,6 +16,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 	xrayLog "github.com/xtls/xray-core/common/log"
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -264,3 +265,52 @@ func (h *checkLogHandler) Handle(m xrayLog.Message) {
 	}
 }
 func (*checkLogHandler) Severity() xrayLog.Severity { return xrayLog.Severity_Unknown }
+
+func TestBuildCoreConfig_RealityFingerprint(t *testing.T) {
+	const (
+		reality  = testVLESSLink + "security=reality&pbk=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA&fp="
+		download = `{"downloadSettings":{"address":"dl.example.com","port":443,"network":"xhttp","security":"reality",
+			"realitySettings":{"publicKey":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","fingerprint":"iOS"}}}`
+	)
+	build := func(link, fingerprint string) *xrayConf.Config {
+		t.Helper()
+		res, err := BuildConfig([]string{link}, BalancerOptions{}, chainProfile(linkOne, reality+"qq"), "none")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BuildCoreConfig(res.Config, res.OutboundTags, fingerprint); err != nil {
+			t.Fatal(err)
+		}
+		return res.Config
+	}
+	for _, tt := range []struct{ name, link, session, want string }{
+		{"modern", reality + "firefox", "", "firefox"},
+		{"random", reality + "random", "", "random"},
+		{"old in the link", reality + "ios", "", "chrome"},
+		{"old in the session", reality + "firefox", "edge", "chrome"},
+		{"randomized", reality + "randomized", "", "chrome"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := build(tt.link, tt.session)
+			if got := outboundByTag(t, cfg, OutboundTag).StreamSetting.REALITYSettings.Fingerprint; got != tt.want {
+				t.Errorf("server fingerprint = %q, want %q", got, tt.want)
+			}
+			if got := outboundByTag(t, cfg, "rc-c1-1").StreamSetting.REALITYSettings.Fingerprint; got != "chrome" {
+				t.Errorf("chain hop fingerprint = %q, want chrome", got)
+			}
+		})
+	}
+	t.Run("XHTTP download", func(t *testing.T) {
+		cfg := build(reality+"chrome&type=xhttp&extra="+url.QueryEscape(download), "")
+		stream := outboundByTag(t, cfg, OutboundTag).StreamSetting.XHTTPSettings.DownloadSettings
+		if got := stream.REALITYSettings.Fingerprint; got != "chrome" {
+			t.Errorf("download fingerprint = %q, want chrome", got)
+		}
+	})
+	t.Run("plain TLS", func(t *testing.T) {
+		cfg := build(testVLESSLink+"security=tls&fp=chrome", "ios")
+		if got := outboundByTag(t, cfg, OutboundTag).StreamSetting.TLSSettings.Fingerprint; got != "ios" {
+			t.Errorf("fingerprint = %q, want ios", got)
+		}
+	})
+}

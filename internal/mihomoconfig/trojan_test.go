@@ -93,7 +93,7 @@ func TestTrojanProxy_Reality(t *testing.T) {
 	}
 	wantFields(t, p, map[string]any{
 		"client-fingerprint": "chrome",
-		"reality-opts":       map[string]any{"public-key": trojanRealityPublicKey, "short-id": "ab12"},
+		"reality-opts":       map[string]any{"public-key": trojanRealityPublicKey, "short-id": "ab12", "support-x25519mlkem768": true},
 	})
 }
 

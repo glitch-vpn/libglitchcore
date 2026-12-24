@@ -41,11 +41,15 @@ func checkOutbound(ob xrayConf.OutboundDetourConfig, proxyTags []string, fingerp
 	return instance.CheckOutbound(built.Outbound[0])
 }
 
-// BuildCoreConfig applies the session fingerprint before xray validates the config.
+// BuildCoreConfig applies the session fingerprint, and what REALITY servers
+// accept of it, before xray validates the config.
 func BuildCoreConfig(cfg *xrayConf.Config, proxyTags []string, fingerprint string) (built *xrayCore.Config, err error) {
 	ApplyFingerprint(cfg, proxyTags, fingerprint)
 	for _, ob := range cfg.OutboundConfigs {
 		if err := checkFingerprint(ob.StreamSetting); err != nil {
+			return nil, err
+		}
+		if err := applyRealityFingerprint(ob.StreamSetting); err != nil {
 			return nil, err
 		}
 	}
@@ -56,6 +60,40 @@ func BuildCoreConfig(cfg *xrayConf.Config, proxyTags []string, fingerprint strin
 		}
 	}()
 	return cfg.Build()
+}
+
+// applyRealityFingerprint gives a REALITY stream, and an XHTTP download of its
+// own, a hello current servers accept.
+func applyRealityFingerprint(stream *xrayConf.StreamConfig) error {
+	if stream == nil {
+		return nil
+	}
+	if reality := stream.REALITYSettings; reality != nil {
+		reality.Fingerprint = realityFingerprint(reality.Fingerprint)
+	}
+	download, err := xhttpDownloadStreamOf(stream)
+	if err != nil {
+		return err
+	}
+	return applyRealityFingerprint(download)
+}
+
+// realityFingerprint replaces a browser hello that REALITY servers turn away
+// with chrome's. Since Xray 26.9.9 they refuse one without an X25519MLKEM768
+// share, which only xray's modern fingerprints carry. A name xray itself does
+// not take under REALITY stays, for xray to refuse.
+func realityFingerprint(name string) string {
+	fp := strings.ToLower(name)
+	id := xrayTLS.GetFingerprint(fp)
+	if id == nil || fp == "unsafe" || fp == "hellogolang" {
+		return name
+	}
+	for _, modern := range xrayTLS.ModernFingerprints {
+		if *modern == *id {
+			return name
+		}
+	}
+	return "chrome"
 }
 
 func checkFingerprint(stream *xrayConf.StreamConfig) error {

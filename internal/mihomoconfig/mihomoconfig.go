@@ -908,6 +908,11 @@ func proxyFromLink(link, name string, resolvers []string, fingerprint string) (m
 		return nil, err
 	}
 	applyProxyFingerprint(proxy, fingerprint)
+	if _, reality := proxy["reality-opts"]; reality {
+		if fp, ok := proxy["client-fingerprint"].(string); ok {
+			proxy["client-fingerprint"] = realityFingerprint(fp)
+		}
+	}
 	if err := validateProxyTLS(proxy); err != nil {
 		return nil, err
 	}
@@ -1145,8 +1150,10 @@ func vlessProxy(link, name string) (map[string]any, error) {
 	return p, nil
 }
 
+// mihomo leaves the X25519MLKEM768 share out of a REALITY hello unless told to
+// send it, and Xray servers since 26.9.9 refuse a hello without it.
 func applyRealityOpts(p map[string]any, q url.Values) {
-	reality := map[string]any{}
+	reality := map[string]any{"support-x25519mlkem768": true}
 	if pbk := q.Get("pbk"); pbk != "" {
 		reality["public-key"] = pbk
 	}

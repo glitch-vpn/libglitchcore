@@ -397,7 +397,7 @@ func xhttpDownloadTLS(fields, ds map[string]any, path string) error {
 }
 
 func xhttpDownloadReality(fields, ds map[string]any, path string) error {
-	reality := make(map[string]any)
+	reality := map[string]any{"support-x25519mlkem768": true}
 	if err := xhttpMapFields(fields, ds, path, []xhttpField{
 		{"serverName", "servername", xhttpString}, {"fingerprint", "client-fingerprint", xhttpString},
 	}); err != nil {
@@ -411,7 +411,7 @@ func xhttpDownloadReality(fields, ds map[string]any, path string) error {
 	if !validLinkFingerprint(fp) {
 		return xhttpInvalid(path + ".fingerprint")
 	}
-	ds["client-fingerprint"] = fp
+	ds["client-fingerprint"] = realityFingerprint(fp)
 	if err := xhttpMapFields(fields, reality, path, []xhttpField{
 		{"publicKey", "public-key", xhttpString}, {"shortId", "short-id", xhttpString},
 	}); err != nil {

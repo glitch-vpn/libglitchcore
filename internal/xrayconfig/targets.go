@@ -209,22 +209,11 @@ func chainStream(stream *xrayConf.StreamConfig, via string) error {
 	stream.SocketSettings.DomainStrategy = ""
 	stream.SocketSettings.AddressPortStrategy = ""
 	stream.SocketSettings.DialerProxy = via
-	xhttp := &stream.XHTTPSettings
-	if *xhttp == nil {
-		xhttp = &stream.SplitHTTPSettings
-	}
-	if *xhttp == nil {
-		return nil
-	}
-	cfg, err := resolveXHTTPExtra(*xhttp)
-	if err != nil {
+	download, err := xhttpDownloadStreamOf(stream)
+	if err != nil || download == nil {
 		return err
 	}
-	*xhttp = cfg
-	if cfg.DownloadSettings != nil {
-		return chainStream(cfg.DownloadSettings, via)
-	}
-	return nil
+	return chainStream(download, via)
 }
 
 var errBrowserDialerHop = linkverdict.New(linkverdict.Unsafe, "a hop after the first cannot use the browser dialer, which bypasses the previous hop")
