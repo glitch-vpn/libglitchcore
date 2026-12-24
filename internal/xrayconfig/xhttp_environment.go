@@ -36,6 +36,10 @@ func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig
 		// Xray builds a download's own download and never dials it.
 		(*settings).DownloadSettings = nil
 	}
+	if tls := download.TLSSettings; tls != nil {
+		leaveOutLookups(tls.ECHSocketSettings)
+	}
+	leaveOutLookups(download.SocketSettings)
 	leaveOutUnused(download.FinalMask, xhttpRunsQUIC(download))
 	return cfg, nil
 }
@@ -51,6 +55,14 @@ func foldXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig, e
 	extra.Host, extra.Path, extra.Mode = cfg.Host, cfg.Path, cfg.Mode
 	extra.Extra = nil
 	return &extra, nil
+}
+
+// leaveOutLookups leaves a server's name to the session's resolver: by these
+// Xray looks it up before the dial, SRV and TXT records with the system's.
+func leaveOutLookups(socket *xrayConf.SocketConfig) {
+	if socket != nil {
+		socket.DomainStrategy, socket.AddressPortStrategy = "", ""
+	}
 }
 
 // xhttpDownloadStreamOf is the stream an XHTTP download opens for itself, nil
@@ -100,6 +112,9 @@ func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 			return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot use REALITY server settings or log TLS keys")
 		}
 	}
+	if err := checkXHTTPSocket(download.SocketSettings); err != nil {
+		return err
+	}
 	if err := checkFinalMask(download.FinalMask); err != nil {
 		return err
 	}
@@ -119,6 +134,18 @@ func xhttpRunsQUIC(stream *xrayConf.StreamConfig) bool {
 		slices.Equal(*stream.TLSSettings.ALPN, xrayConf.StringList{"h3"})
 }
 
+func checkXHTTPSocket(s *xrayConf.SocketConfig) error {
+	if s == nil {
+		return nil
+	}
+	// Xray reads any other tproxy as off.
+	transparent := strings.EqualFold(s.TProxy, "tproxy") || strings.EqualFold(s.TProxy, "redirect")
+	if s.Interface != "" || s.DialerProxy != "" || s.Mark != 0 || transparent || len(s.CustomSockopt) != 0 {
+		return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot choose the socket it dials with")
+	}
+	return nil
+}
+
 func checkXHTTPTLS(tls *xrayConf.TLSConfig) error {
 	if tls == nil {
 		return nil
@@ -136,6 +163,9 @@ func checkXHTTPTLS(tls *xrayConf.TLSConfig) error {
 	}
 	if tls.MasterKeyLog != "" {
 		return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot log TLS keys")
+	}
+	if err := checkXHTTPSocket(tls.ECHSocketSettings); err != nil {
+		return err
 	}
 	_, err := certificatePin(tls.PinnedPeerCertSha256)
 	return err

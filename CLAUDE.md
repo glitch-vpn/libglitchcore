@@ -424,7 +424,8 @@ one there dials with its stream's own socket options, and nothing of it is left
 after a reset or a stop (`TestSmoke_XrayMaskedSession`, which a new row joins).
 `udphop` and the standalone UDP header fail that and are refused. A new row also
 bounds in `withinLimits` what its numbers and lists cost, on 32 bits too, and a
-verdict builds nothing that stays in the process. What a stream does not run, or its server never sees, is left
+verdict builds nothing that stays in the process. The core chooses the socket on
+both XHTTP legs. What a stream does not run, or its server never sees, is left
 out instead of refused: `leaveOutUnused`, and `resolveXHTTPExtra` for a download.
 An address on a network of the machine's own is reached by that network's
 adapter (`interfaceOutside`). With no default route any other dial is refused. A
