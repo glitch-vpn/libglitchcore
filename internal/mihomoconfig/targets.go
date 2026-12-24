@@ -33,7 +33,7 @@ func freeName(base string, used map[string]bool) string {
 // chain's hop after the first dials through the one before it with
 // dialer-proxy, and mihomo's parser refuses a hop whose dialer is missing or
 // that closes a cycle. A group balances with the session's strategy.
-func addNamedProxies(raw *config.RawConfig, poolNames []string, p routing.Profile, opts Options, resolvers []string) (map[string]string, error) {
+func addNamedProxies(raw *config.RawConfig, used map[string]bool, p routing.Profile, opts Options, resolvers []string) (map[string]string, error) {
 	var ids []string
 	for _, tier := range p.Tiers {
 		for _, r := range tier.Routes {
@@ -45,20 +45,15 @@ func addNamedProxies(raw *config.RawConfig, poolNames []string, p routing.Profil
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	used := make(map[string]bool, len(reservedNames)+len(poolNames))
-	for _, name := range reservedNames {
-		used[name] = true
-	}
-	for _, name := range poolNames {
-		used[name] = true
-	}
-	addProxy := func(id, name, link string) (map[string]any, error) {
-		proxy, err := proxyFromLink(link, name, resolvers, "")
-		if err != nil {
-			return nil, fmt.Errorf("target %q: %w", id, err)
+	addProxy := func(id, name, link string, start int) error {
+		path, err := proxyPath(link, name, resolvers, "")
+		if err == nil {
+			err = appendPath(raw, used, path, start)
 		}
-		raw.Proxy = append(raw.Proxy, proxy)
-		return proxy, nil
+		if err != nil {
+			return fmt.Errorf("target %q: %w", id, err)
+		}
+		return nil
 	}
 
 	named := map[string]string{}
@@ -67,7 +62,7 @@ func addNamedProxies(raw *config.RawConfig, poolNames []string, p routing.Profil
 		switch kind {
 		case routing.KindServerTarget:
 			name := freeName(serverNamePrefix+id, used)
-			if _, err := addProxy(id, name, p.Targets.Link(id)); err != nil {
+			if err := addProxy(id, name, p.Targets.Link(id), len(raw.Proxy)); err != nil {
 				return nil, err
 			}
 			named[id] = name
@@ -76,7 +71,7 @@ func addNamedProxies(raw *config.RawConfig, poolNames []string, p routing.Profil
 			var members []string
 			for i, server := range group.Servers {
 				name := freeName(fmt.Sprintf("%s%s-%d", memberNamePrefix, id, i), used)
-				if _, err := addProxy(id, name, p.Targets.Link(server)); err != nil {
+				if err := addProxy(id, name, p.Targets.Link(server), len(raw.Proxy)); err != nil {
 					return nil, err
 				}
 				members = append(members, name)
@@ -91,27 +86,12 @@ func addNamedProxies(raw *config.RawConfig, poolNames []string, p routing.Profil
 		case routing.KindChainTarget:
 			chain := p.Targets.Chains[slices.IndexFunc(p.Targets.Chains, func(c routing.TargetChain) bool { return c.ID == id })]
 			previous := ""
-			var built []map[string]any
+			start := len(raw.Proxy)
 			for i, hop := range chain.Hops {
 				name := freeName(fmt.Sprintf("%s%s-%d", hopNamePrefix, id, i), used)
-				proxy, err := addProxy(id, name, p.Targets.Link(hop))
-				if err != nil {
+				if err := addProxy(id, name, p.Targets.Link(hop), start); err != nil {
 					return nil, err
 				}
-				if previous != "" {
-					if err := refuseEchLookup(proxy); err != nil {
-						return nil, fmt.Errorf("target %q: %w", id, err)
-					}
-					resolver := opts.HopResolver
-					if resolver == "" {
-						resolver = DefaultHopResolver
-					}
-					if err := resolveLaterHop(proxy, built, resolver); err != nil {
-						return nil, fmt.Errorf("target %q: hop %d: %w", id, i+1, err)
-					}
-					proxy["dialer-proxy"] = previous
-				}
-				built = append(built, proxy)
 				previous = name
 			}
 			named[id] = previous

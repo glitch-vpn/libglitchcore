@@ -3,6 +3,7 @@
 package mihomoconfig
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -10,7 +11,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/component/proxydialer"
+	"github.com/metacubex/mihomo/config"
 	D "github.com/miekg/dns"
 	xrayCore "github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/distro/all"
@@ -99,6 +104,29 @@ func twoPeerWireGuard(hostA, hostB string) string {
 		"[Peer]\nPublicKey = " + wgKeyB + "\nAllowedIPs = 10.0.1.0/24\nEndpoint = " + hostB + ":51821\n"
 }
 
+func buildResolved(t *testing.T, opts Options, profile routing.Profile) (*config.RawConfig, []string, error) {
+	t.Helper()
+	raw, rules, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, opts, profile)
+	if err == nil {
+		err = resolveTestHop(t, raw, opts.HopResolver)
+	}
+	return raw, rules, err
+}
+
+// Inspect the settings passed to the adapter on first use.
+func resolveTestHop(t *testing.T, raw *config.RawConfig, resolver string) error {
+	t.Helper()
+	exit := raw.Proxy[len(raw.Proxy)-1]
+	prev, err := adapter.ParseProxy(raw.Proxy[len(raw.Proxy)-2])
+	if err != nil {
+		return err
+	}
+	defer prev.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	return resolveLaterHop(ctx, exit, proxydialer.New(prev, false), resolver)
+}
+
 // A UDP hop after the first is looked up by mihomo's own resolver unless the
 // core does it first, so the core asks a DNS server through the hop before it
 // and builds the hop with the answer, keeping the name for TLS.
@@ -107,7 +135,7 @@ func TestNamedTargets_UDPLaterHopIsResolvedThroughTheHopBefore(t *testing.T) {
 	first := startFirstHop(t)
 	opts := Options{HopResolver: dnsAddr}
 
-	raw, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, opts, chainOf(first, udpHopByName))
+	raw, _, err := buildResolved(t, opts, chainOf(first, udpHopByName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +147,7 @@ func TestNamedTargets_UDPLaterHopIsResolvedThroughTheHopBefore(t *testing.T) {
 		t.Errorf("the lookup came from %v, want only from the first hop (127.0.0.3)", got)
 	}
 
-	raw, _, err = buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, opts, chainOf(first, twoPeerWireGuard("peera.test", "peerb.test")))
+	raw, _, err = buildResolved(t, opts, chainOf(first, twoPeerWireGuard("peera.test", "peerb.test")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,14 +158,14 @@ func TestNamedTargets_UDPLaterHopIsResolvedThroughTheHopBefore(t *testing.T) {
 	}
 }
 
-func TestNamedTargets_UDPLaterHopLookupFailureRefusesTheStart(t *testing.T) {
+func TestNamedTargets_UDPLaterHopLookupFailureRefusesTheDial(t *testing.T) {
 	dnsAddr, _ := startDNS(t, nil)
 	first := startFirstHop(t)
-	if _, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{HopResolver: dnsAddr}, chainOf(first, udpHopByName)); err == nil {
-		t.Error("a name nobody answers must refuse the start")
+	if _, _, err := buildResolved(t, Options{HopResolver: dnsAddr}, chainOf(first, udpHopByName)); err == nil {
+		t.Error("a name nobody answers must refuse the dial")
 	}
-	if _, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{HopResolver: "127.0.0.1:1"}, chainOf(first, twoPeerWireGuard("192.0.2.50", "peerb.test"))); err == nil {
-		t.Error("an unreachable resolver must refuse the start, a second peer's name included")
+	if _, _, err := buildResolved(t, Options{HopResolver: "127.0.0.1:1"}, chainOf(first, twoPeerWireGuard("192.0.2.50", "peerb.test"))); err == nil {
+		t.Error("an unreachable resolver must refuse the dial, a second peer's name included")
 	}
 }
 
@@ -154,7 +182,7 @@ func TestNamedTargets_XHTTPH3DownloadResolvesThroughThePreviousHop(t *testing.T)
 	} {
 		extra := fmt.Sprintf(`{"downloadSettings":{%s,"security":"tls","tlsSettings":{"alpn":%q}}}`, xhttpTestDownload, tt.downloadALPN)
 		link := xhttpTestLink + "type=xhttp&extra=" + url.QueryEscape(extra) + tt.query
-		raw, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{HopResolver: dnsAddr}, chainOf(first, link))
+		raw, _, err := buildResolved(t, Options{HopResolver: dnsAddr}, chainOf(first, link))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +203,7 @@ func TestNamedTargets_XHTTPH3WithoutDownloadResolvesThroughThePreviousHop(t *tes
 	for _, transport := range []string{"xhttp", "splithttp"} {
 		t.Run(transport, func(t *testing.T) {
 			link := xhttpTestLink + "security=tls&alpn=h3&type=" + transport
-			raw, _, err := buildRaw([]string{namedPoolLink}, Inbound{MixedPort: 7890}, Options{HopResolver: dnsAddr}, chainOf(first, link))
+			raw, _, err := buildResolved(t, Options{HopResolver: dnsAddr}, chainOf(first, link))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -4,6 +4,7 @@ package mihomoconfig
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"runtime"
 	"sync/atomic"
@@ -26,6 +27,21 @@ func systemNameservers(goos string) []dns.NameServer {
 		panic(err) // Only built-in addresses reach this parser.
 	}
 	return servers
+}
+
+// HideNames has a server that asks for ECH fail without a key. mihomo takes a
+// record with an empty list for no ECH, and would send the server's name in the
+// clear.
+func HideNames(r resolver.Resolver) resolver.Resolver { return hidingResolver{r} }
+
+type hidingResolver struct{ resolver.Resolver }
+
+func (r hidingResolver) ResolveECH(ctx context.Context, host string) ([]byte, error) {
+	list, err := r.Resolver.ResolveECH(ctx, host)
+	if err == nil && len(list) == 0 {
+		return nil, errors.New("the name has no ECH key")
+	}
+	return list, err
 }
 
 var systemDNS systemResolver
@@ -83,7 +99,7 @@ func (r *systemResolver) LookupIPv6(ctx context.Context, host string) ([]netip.A
 }
 
 func (r *systemResolver) ResolveECH(ctx context.Context, host string) ([]byte, error) {
-	return r.current.Load().ResolveECH(ctx, host)
+	return HideNames(r.current.Load()).ResolveECH(ctx, host)
 }
 
 func (r *systemResolver) ExchangeContext(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
