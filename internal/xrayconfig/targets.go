@@ -2,7 +2,6 @@ package xrayconfig
 
 import (
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -49,11 +48,9 @@ func chainableOnXray(link string) bool {
 	if vmesslink.IsLink(link) {
 		return true
 	}
-	u, err := url.Parse(link)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(u.Scheme) {
+	// By the scheme alone: what else the link holds is the builder's to judge.
+	scheme, _, _ := strings.Cut(strings.TrimSpace(link), ":")
+	switch strings.ToLower(scheme) {
 	case "vless", "ss", "trojan":
 		return true
 	default:
