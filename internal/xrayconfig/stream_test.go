@@ -1,6 +1,7 @@
 package xrayconfig
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -105,6 +106,109 @@ func TestStream_PinnedCertificateReachesVLESSAndTrojan(t *testing.T) {
 	}
 }
 
+func TestStream_HTTPHeader(t *testing.T) {
+	for name, link := range map[string]string{
+		"vless":  testLocalVLESS + "type=raw&headerType=http&path=/a,/b&host=a.test,b.test",
+		"trojan": testTrojanLink + "headerType=http&path=/a,/b&host=a.test,b.test",
+		"vmess":  vmessShared(t, map[string]any{"net": "tcp", "type": "http", "path": "/a,/b", "host": "a.test,b.test"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			tcp := buildLink(t, link).Config.OutboundConfigs[0].StreamSetting.TCPSettings
+			var header struct {
+				Type    string
+				Request struct {
+					Path    []string
+					Headers map[string][]string
+				}
+			}
+			if tcp == nil || json.Unmarshal(tcp.HeaderConfig, &header) != nil || header.Type != "http" ||
+				strings.Join(header.Request.Path, "|") != "/a|/b" || strings.Join(header.Request.Headers["Host"], "|") != "a.test|b.test" {
+				t.Fatal("missing HTTP header paths or hosts")
+			}
+		})
+	}
+}
+
+func TestStream_HTTPHeaderRejectsInvalidText(t *testing.T) {
+	for _, link := range []string{
+		testLocalVLESS + "headerType=http&path=/%ff",
+		vmessShared(t, map[string]any{"add": "server.test\r\nX-Other: value", "net": "tcp", "type": "http"}),
+	} {
+		if _, err := BuildConfigResolvingAtDial(link); err == nil {
+			t.Error("invalid HTTP header accepted")
+		}
+	}
+}
+
+func TestStream_GRPCAndWebSocket(t *testing.T) {
+	for _, link := range []string{
+		testLocalVLESS + "type=grpc&mode=multi&authority=edge.test&serviceName=svc",
+		vmessShared(t, map[string]any{"net": "grpc", "type": "multi", "path": "svc", "host": "edge.test"}),
+	} {
+		g := buildLink(t, link).Config.OutboundConfigs[0].StreamSetting.GRPCSettings
+		if !g.MultiMode || g.Authority != "edge.test" || g.ServiceName != "svc" {
+			t.Error("missing gRPC options")
+		}
+	}
+	ws := buildLink(t, testTrojanLink+"type=ws&heartbeatPeriod=30").Config.OutboundConfigs[0].StreamSetting.WSSettings
+	if ws.HeartbeatPeriod != 30 {
+		t.Errorf("heartbeat period = %d", ws.HeartbeatPeriod)
+	}
+}
+
+func TestStream_TLSOptions(t *testing.T) {
+	const suites = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
+	for name, link := range map[string]string{
+		"vless":  testVLESSLink + "security=tls",
+		"trojan": testTrojanLink + "security=tls",
+		"vmess":  "vmess://" + testVMessUUID + "@127.0.0.1:443?security=tls",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for cs, want := range map[string]string{
+				" " + suites + " ":                 "unsafe",
+				"garbage":                          "",
+				"TLS_AES_128_GCM_SHA256":           "",
+				"ECDHE-RSA-AES128-GCM-SHA256":      "",
+				"garbage:TLS_RSA_WITH_RC4_128_SHA": "unsafe",
+			} {
+				if tls := buildLink(t, link+"&cs="+url.QueryEscape(cs)).Config.OutboundConfigs[0].StreamSetting.TLSSettings; tls.Fingerprint != want {
+					t.Errorf("the hello for %q is %q, want %q", cs, tls.Fingerprint, want)
+				}
+			}
+			for fp, want := range map[string]string{"": "unsafe", "firefox": "firefox"} {
+				tls := buildLink(t, link+"&ech=AEX%2BDQBBAAAgACA%3D&cs="+suites+"&fp="+fp).Config.OutboundConfigs[0].StreamSetting.TLSSettings
+				if tls.ECHConfigList != "AEX+DQBBAAAgACA=" || tls.CipherSuites != suites || tls.Fingerprint != want {
+					t.Error("missing ECH, cipher suites or fingerprint")
+				}
+			}
+			for _, query := range []string{"https://resolver.test/query", "name.test+udp://127.0.0.1"} {
+				res, err := BuildConfigResolvingAtDial(link + "&ech=" + url.QueryEscape(query))
+				if name == "vmess" {
+					if err != nil || res.Config.OutboundConfigs[0].StreamSetting.TLSSettings.ECHConfigList != query {
+						t.Error("lost VMess ECH lookup")
+					}
+				} else if err == nil || strings.Contains(err.Error(), query) {
+					t.Error("expected a safe ECH lookup refusal")
+				}
+			}
+		})
+	}
+}
+
+func TestStream_RealityVerification(t *testing.T) {
+	key := base64.RawURLEncoding.EncodeToString(make([]byte, 1952))
+	for _, link := range []string{testVLESSLink, testTrojanLink, "vmess://" + testVMessUUID + "@127.0.0.1:443?"} {
+		link += "security=reality&sni=front.test&pbk=" + strings.Repeat("A", 43) + "&pqv="
+		r := buildLink(t, link+key).Config.OutboundConfigs[0].StreamSetting.REALITYSettings
+		if r.Mldsa65Verify != key {
+			t.Error("missing REALITY verification key")
+		}
+		if _, err := BuildConfigResolvingAtDial(link + "fixture-secret"); err == nil || strings.Contains(err.Error(), "fixture-secret") {
+			t.Error("expected a safe refusal for an invalid verification key")
+		}
+	}
+}
+
 func TestStream_UnmappedTransportOrSecurityIsRefused(t *testing.T) {
 	cases := map[string]string{
 		"vless_kcp":         testLocalVLESS + "type=kcp",
@@ -112,11 +216,11 @@ func TestStream_UnmappedTransportOrSecurityIsRefused(t *testing.T) {
 		"vless_http":        testVLESSLink + "type=http&security=tls",
 		"vless_quic":        testVLESSLink + "type=quic&security=tls",
 		"vless_unknown":     testLocalVLESS + "type=meek",
-		"vless_tcp_header":  testLocalVLESS + "type=tcp&headerType=http",
+		"vless_tcp_header":  testLocalVLESS + "type=tcp&headerType=unknown",
 		"vless_security":    testVLESSLink + "security=xtls",
 		"trojan_kcp":        testTrojanLink + "type=kcp",
 		"trojan_grpc_typo":  testTrojanLink + "type=gprc",
-		"trojan_tcp_header": testTrojanLink + "headerType=http",
+		"trojan_tcp_header": testTrojanLink + "headerType=unknown",
 	}
 	for name, link := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -160,7 +264,7 @@ func TestStream_SecurityIsTrimmedBeforeItIsRead(t *testing.T) {
 		})
 	}
 	if _, err := BuildConfig([]string{vmessShared(t, map[string]any{"tls": " reality"})}, BalancerOptions{}, RoutingProfile{}, "none"); err == nil {
-		t.Fatal("vmess reality accepted")
+		t.Fatal("vmess reality accepted without a public key")
 	}
 }
 
