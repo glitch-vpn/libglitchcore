@@ -357,6 +357,23 @@ func TestDownloadOfADownloadIsLeftOut(t *testing.T) {
 	}
 }
 
+func TestXHTTPSizesThatStopTheProcess(t *testing.T) {
+	const padding = `"xPaddingBytes":"1-2147483647"`
+	for _, extra := range []string{`{` + padding + `}`, `{"downloadSettings":{"address":"down.example","port":443,"network":"xhttp","xhttpSettings":{` + padding + `}}}`} {
+		if got := maskVerdict(t, xhttpLink(extra)); got.Carried || got.Code != linkverdict.Invalid {
+			t.Errorf("%s: %+v", extra, got)
+		}
+	}
+	for value, from := range map[string]int32{`"0-100"`: 0, `"-5--1"`: 0, `-1`: 0, `"1000-2000"`: 1000} {
+		link := xhttpLink(`{"SCMAXEACHPOSTBYTES":` + value + `}`)
+		if got := maskVerdict(t, link); !got.Carried {
+			t.Errorf("posts of %s: %+v", value, got)
+		} else if got := dialled(t, link).XHTTPSettings.ScMaxEachPostBytes; got.From != from || got.To < from {
+			t.Errorf("posts of %s run as %s", value, got)
+		}
+	}
+}
+
 func TestQUICParamsHoldNoMoreThanTheirLimit(t *testing.T) {
 	const huge = `{"quicParams":{"debug":true,"initStreamReceiveWindow":18446744073709551615,"maxStreamReceiveWindow":8388608,"initConnectionReceiveWindow":18446744073709551615,"maxConnectionReceiveWindow":18446744073709551615,"maxIncomingStreams":1000000,"keepAlivePeriod":10}}`
 	want, _ := json.Marshal(xrayConf.QuicParamsConfig{

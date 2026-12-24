@@ -310,3 +310,17 @@ func TestBuildCoreConfig_RealityFingerprint(t *testing.T) {
 		}
 	})
 }
+
+func TestRealitySpiderKeepsItsPathAlone(t *testing.T) {
+	const spider = "/a?p=1-9223372036854775807&c=1000000"
+	key := strings.Repeat("A", 43)
+	for leg, link := range map[string]string{
+		"root": testVLESSLink + "type=tcp&security=reality&sni=a.example&fp=chrome&pbk=" + key + "&spx=" + url.QueryEscape(spider),
+		"download": xhttpLink(`{"downloadSettings":{"address":"down.example","port":443,"network":"xhttp","security":"reality",` +
+			`"realitySettings":{"serverName":"a.example","fingerprint":"chrome","publicKey":"` + key + `","spiderX":"` + spider + `"}}}`),
+	} {
+		if got := dialled(t, link).REALITYSettings.SpiderX; got != "/a" {
+			t.Errorf("%s: spider = %q", leg, got)
+		}
+	}
+}
