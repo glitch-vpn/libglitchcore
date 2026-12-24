@@ -20,9 +20,12 @@ import (
 
 func stubDeviceDNS(t *testing.T, lookup func(context.Context, string) ([]net.IP, error)) {
 	t.Helper()
-	old := lookupIPv4
-	lookupIPv4 = lookup
-	t.Cleanup(func() { lookupIPv4 = old })
+	deviceSays(t, func(ctx context.Context, host string, record uint16) ([]net.IP, error) {
+		if record != D.TypeA {
+			t.Errorf("the device was asked for %s records", D.TypeToString[record])
+		}
+		return lookup(ctx, host)
+	})
 }
 
 func TestMihomoDeviceDNSCancellation(t *testing.T) {

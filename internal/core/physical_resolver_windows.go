@@ -3,16 +3,12 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
-	"time"
 
-	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/metacubex/sing/common/control"
-	"github.com/miekg/dns"
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
@@ -28,12 +24,12 @@ func trafficBlockUsesPhysicalDNS() bool {
 }
 
 func init() {
-	systemLookup := lookupIPv4
-	lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
+	systemLookup := lookupDevice
+	lookupDevice = func(ctx context.Context, host string, record uint16) ([]net.IP, error) {
 		if systemResolverIsTunneled() {
-			return lookupPhysical(ctx, host, dns.TypeA)
+			return lookupPhysical(ctx, host, record)
 		}
-		return systemLookup(ctx, host)
+		return systemLookup(ctx, host, record)
 	}
 }
 
@@ -58,33 +54,41 @@ var tunnelStands = func() bool {
 	})
 }
 
+// lookupPhysical asks the physical interface's own DNS servers and nobody else.
+// One that runs on the computer answers like any other, though the kill switch
+// may hold the way to its upstream.
 func lookupPhysical(ctx context.Context, host string, record uint16) ([]net.IP, error) {
+	physical, err := readPhysicalDNS()
+	if err != nil {
+		return nil, err
+	}
+	return queryNameServers(ctx, host, record, physical.nameServers())
+}
+
+// physicalDNS is the DNS the physical interface was given.
+type physicalDNS struct {
+	index   uint32
+	servers []netip.Addr
+}
+
+// readPhysicalDNS reads the machine as it is now; tests replace it.
+var readPhysicalDNS = func() (physicalDNS, error) {
+	physical, err := physicalDefault()
+	if err != nil {
+		return physicalDNS{}, err
+	}
+	servers, err := physical.luid.DNS()
+	return physicalDNS{physical.index, servers}, err
+}
+
+// outsideDialer binds its sockets to the physical interface. Windows lets such a
+// socket reach the computer's own addresses too.
+func outsideDialer() (*net.Dialer, error) {
 	physical, err := physicalDefault()
 	if err != nil {
 		return nil, err
 	}
-	servers, err := physical.luid.DNS()
-	if err != nil {
-		return nil, err
-	}
-	dialer := &net.Dialer{Control: control.BindToInterface(nil, "", int(physical.index))}
-	return queryPhysical(ctx, host, record, physical.index, servers, func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error) {
-		client := dns.Client{Net: network, Dialer: dialer, UDPSize: 1232}
-		return exchangeDNS(ctx, &client, server, query)
-	})
-}
-
-// exchangeDNS closes its socket when ctx is canceled: the client's own exchange
-// minds the deadline alone.
-func exchangeDNS(ctx context.Context, client *dns.Client, server string, query *dns.Msg) (*dns.Msg, error) {
-	conn, err := client.DialContext(ctx, server)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	answer, _, err := client.ExchangeWithConnContext(ctx, query, conn)
-	return answer, err
+	return &net.Dialer{Control: control.BindToInterface(nil, "", int(physical.index))}, nil
 }
 
 // physicalAdapter is the one the machine's own traffic leaves by.
@@ -144,103 +148,22 @@ func physicalDefaultOn(family winipcfg.AddressFamily, interfaceName string) (phy
 	return best, nil
 }
 
-type physicalDNSExchange func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error)
+// siteLocalIPv6 holds the addresses Windows lists for an adapter that was given
+// no IPv6 DNS server. Nothing answers there.
+var siteLocalIPv6 = netip.MustParsePrefix("fec0::/10")
 
-// physicalLookupFirstWait is how long a server has for the first question. Each
-// further round waits twice as long, so one that always answers late is heard too.
-const physicalLookupFirstWait = 500 * time.Millisecond
-
-// physicalLookupLimit bounds a lookup whose caller set no deadline.
-const physicalLookupLimit = 3 * time.Second
-
-// queryPhysical asks the servers for the name's A or AAAA records in turn, and
-// those that stayed silent again until ctx ends, as Windows' own client does: a
-// resolver, or a Wi-Fi link, can lose a single question. Silence from all of
-// them is errResolverSilent.
-func queryPhysical(ctx context.Context, host string, record uint16, index uint32, servers []netip.Addr, exchange physicalDNSExchange) ([]net.IP, error) {
-	name := dns.Fqdn(host)
-	if _, ok := dns.IsDomainName(name); !ok {
-		return nil, errors.New("invalid server DNS name")
-	}
-	if _, bounded := ctx.Deadline(); !bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, physicalLookupLimit)
-		defer cancel()
-	}
-	query := new(dns.Msg)
-	query.SetQuestion(name, record)
-	answered := false
-	unanswered := physicalDNSTargets(index, servers)
-	if len(unanswered) == 0 {
-		return nil, errors.New("the physical interface has no DNS servers")
-	}
-	var lastErr error
-	for wait := physicalLookupFirstWait; ; wait *= 2 {
-		round := time.After(wait)
-		var silent []physicalDNSTarget
-		for _, target := range unanswered {
-			answer, err := askPhysicalDNS(ctx, wait, target, query, exchange)
-			if err != nil {
-				lastErr = err
-				silent = append(silent, target)
-				continue
-			}
-			answered = true
-			if answer.Response && answer.Rcode == dns.RcodeSuccess {
-				if ips := dnsconfig.AnswerIPs(name, answer.Answer); len(ips) != 0 {
-					return ips, nil
-				}
-			}
-			lastErr = fmt.Errorf("physical DNS returned no %s record (rcode %d)", dns.TypeToString[record], answer.Rcode)
-		}
-		unanswered = silent
-		if len(unanswered) == 0 {
-			return nil, lastErr
-		}
-		// A question that failed at once does not bring the next round forward.
-		select {
-		case <-round:
-		case <-ctx.Done():
-		}
-		if ctx.Err() != nil {
-			if !answered {
-				return nil, fmt.Errorf("%w: %w", errResolverSilent, lastErr)
-			}
-			return nil, lastErr
-		}
-	}
-}
-
-type physicalDNSTarget struct{ family, address string }
-
-func physicalDNSTargets(index uint32, servers []netip.Addr) []physicalDNSTarget {
-	var targets []physicalDNSTarget
-	for _, addr := range servers {
+// nameServers are the interface's DNS servers in its own order.
+func (p physicalDNS) nameServers() []nameServer {
+	var servers []nameServer
+	for _, addr := range p.servers {
 		addr = addr.Unmap()
-		if !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
+		if !addr.IsValid() || addr.IsUnspecified() || addr.IsMulticast() || siteLocalIPv6.Contains(addr) {
 			continue
 		}
-		family := "4"
-		if addr.Is6() {
-			family = "6"
-			if addr.IsLinkLocalUnicast() {
-				addr = addr.WithZone(strconv.FormatUint(uint64(index), 10))
-			}
+		if addr.Is6() && addr.IsLinkLocalUnicast() {
+			addr = addr.WithZone(strconv.FormatUint(uint64(p.index), 10))
 		}
-		targets = append(targets, physicalDNSTarget{family: family, address: netip.AddrPortFrom(addr, 53).String()})
+		servers = append(servers, plainNameServer("udp", netip.AddrPortFrom(addr, 53)))
 	}
-	return targets
-}
-
-func askPhysicalDNS(ctx context.Context, wait time.Duration, target physicalDNSTarget, query *dns.Msg, exchange physicalDNSExchange) (*dns.Msg, error) {
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	answer, err := exchange(ctx, "udp"+target.family, target.address, query)
-	if err == nil && answer.Truncated {
-		answer, err = exchange(ctx, "tcp"+target.family, target.address, query)
-	}
-	if err == nil && answer.Truncated {
-		return nil, errors.New("physical DNS answer is truncated")
-	}
-	return answer, err
+	return servers
 }

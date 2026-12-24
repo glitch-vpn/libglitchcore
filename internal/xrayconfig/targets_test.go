@@ -26,9 +26,9 @@ import (
 func TestPreResolvingAsksForFirstHopsOnly(t *testing.T) {
 	profile := namedProfile(routing.Route{To: "c1", Match: []string{"full:chain.example"}})
 	var asked []string
-	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+	lookup := func(host string, _ bool) (net.IP, error) {
 		asked = append(asked, host)
-		return []net.IP{net.ParseIP("192.0.2.11")}, nil
+		return net.ParseIP("192.0.2.11"), nil
 	}
 	res, err := BuildConfigPreResolvedBy([]string{poolLink}, BalancerOptions{}, profile, "none", lookup)
 	if err != nil {
@@ -40,9 +40,9 @@ func TestPreResolvingAsksForFirstHopsOnly(t *testing.T) {
 }
 
 func TestPreResolvingKeepsTheNamesTheResolverDoesNotKnow(t *testing.T) {
-	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+	lookup := func(host string, _ bool) (net.IP, error) {
 		if host == "two.example" {
-			return []net.IP{net.ParseIP("192.0.2.12")}, nil
+			return net.ParseIP("192.0.2.12"), nil
 		}
 		return nil, errors.New("no IPv4 address")
 	}
@@ -54,6 +54,45 @@ func TestPreResolvingKeepsTheNamesTheResolverDoesNotKnow(t *testing.T) {
 	dialed := []string{dialedAddress(t, res, "proxy-0"), dialedAddress(t, res, "proxy-1")}
 	if !slices.Equal(res.PoolLinks, links) || !slices.Equal(dialed, []string{"one.example", "192.0.2.12"}) {
 		t.Fatalf("pool = %v, dialed at %v, want both links and only the second by address", res.PoolLinks, dialed)
+	}
+}
+
+// Only a server that proves who it is may be looked for past the resolvers it is
+// looked for by default.
+func TestPreResolvingTellsWhichServersProveThemselves(t *testing.T) {
+	const id = "b831381d-6324-4d53-ad4f-8cda48b30811"
+	for link, want := range map[string]bool{
+		"vless://" + id + "@one.lan:443?security=tls": true,
+		"vless://" + id + "@one.lan:80?security=none": false,
+		"trojan://pw@one.lan:443":                     true,
+		"ss://chacha20-ietf-poly1305:pw@one.lan:8388": true,
+		"socks5://user:pw@one.lan:1080":               false,
+		"http://user:pw@one.lan:8080":                 false,
+		"https://user:pw@one.lan:8443":                true,
+	} {
+		asked := false
+		_, err := BuildConfigPreResolvedBy([]string{link}, BalancerOptions{}, routing.Profile{}, "none", func(host string, proves bool) (net.IP, error) {
+			if asked = true; host != "one.lan" || proves != want {
+				t.Errorf("%s: %s proves itself: %v, want %v", link, host, proves, want)
+			}
+			return nil, errors.New("not now")
+		})
+		if err != nil || !asked {
+			t.Errorf("%s: %v, asked %v", link, err, asked)
+		}
+	}
+}
+
+func TestDownloadServersAreNamed(t *testing.T) {
+	for security, want := range map[string]bool{"tls": true, "none": false} {
+		extra := url.QueryEscape(`{"downloadSettings":{"address":"down.example","port":443,"network":"xhttp","security":"` + security + `","xhttpSettings":{"path":"/d"}}}`)
+		res, err := BuildConfig([]string{"vless://b831381d-6324-4d53-ad4f-8cda48b30811@192.0.2.10:443?type=xhttp&security=tls&sni=one.example&path=%2Fd&extra=" + extra}, BalancerOptions{}, routing.Profile{}, "none")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if proves, named := res.DownloadServers["down.example"]; !named || proves != want {
+			t.Errorf("%s: %v", security, res.DownloadServers)
+		}
 	}
 }
 

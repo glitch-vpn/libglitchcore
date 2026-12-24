@@ -4,27 +4,21 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
 	xrayNet "github.com/xtls/xray-core/common/net"
 
+	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
-
-func setTunnelStands(t *testing.T, stands bool) {
-	t.Helper()
-	asked := tunnelStands
-	tunnelStands = func() bool { return stands }
-	t.Cleanup(func() { tunnelStands = asked })
-}
 
 // setTrafficBlockOn turns the kill switch on for the test, with no filter laid.
 func setTrafficBlockOn(t *testing.T) {
@@ -45,30 +39,14 @@ func setTrafficBlockOn(t *testing.T) {
 func refuseServerNames(t *testing.T, reason error) (asked func() []string) {
 	t.Helper()
 	var names []string
-	resolver := lookupIPv4
-	lookupIPv4 = func(_ context.Context, host string) ([]net.IP, error) {
-		names = append(names, host)
+	deviceSays(t, func(_ context.Context, host string, record uint16) ([]net.IP, error) {
+		if record == dns.TypeA {
+			names = append(names, host)
+		}
 		return nil, reason
-	}
-	t.Cleanup(func() { lookupIPv4 = resolver })
-	return func() []string { return names }
-}
-
-// answerServerNames takes the place of the physical interface's resolvers.
-func answerServerNames(t *testing.T, lookup func(ctx context.Context, host string, record uint16) ([]net.IP, error)) {
-	t.Helper()
-	physical := serverNames.lookup
-	forget := func() {
-		serverNames.mu.Lock()
-		defer serverNames.mu.Unlock()
-		serverNames.entries = map[string]serverNameEntry{}
-	}
-	forget()
-	serverNames.lookup = lookup
-	t.Cleanup(func() {
-		serverNames.lookup = physical
-		forget()
 	})
+	replaceDNS(t, func(context.Context, nameServer, *dns.Msg) (*dns.Msg, error) { return nil, reason })
+	return func() []string { return names }
 }
 
 func TestXrayServerRoute_LeavesByTheDefaultInterface(t *testing.T) {
@@ -79,6 +57,7 @@ func TestXrayServerRoute_LeavesByTheDefaultInterface(t *testing.T) {
 	if _, err := net.InterfaceByName(physical.name); err != nil {
 		t.Errorf("xray cannot bind to %q: %v", physical.name, err)
 	}
+	route := new(engineSession).xrayServerRoute
 	for _, server := range []struct{ address, interfaceName string }{
 		{"203.0.113.7", physical.name},
 		{"2001:db8::7", physical.name},
@@ -87,7 +66,7 @@ func TestXrayServerRoute_LeavesByTheDefaultInterface(t *testing.T) {
 		{"localhost", ""},
 	} {
 		dst := xrayNet.TCPDestination(xrayNet.ParseAddress(server.address), 443)
-		dialed, name, err := xrayServerRoute(t.Context(), dst)
+		dialed, name, err := route(t.Context(), dst)
 		if err != nil || name != server.interfaceName || dialed != dst {
 			t.Errorf("%s: dialed %s by %q, %v, want itself by %q", server.address, dialed, name, err, server.interfaceName)
 		}
@@ -132,75 +111,85 @@ func TestInterfaceOutside_IsTheOneOnTheAddressesNetwork(t *testing.T) {
 // While a tunnel stands its own resolver would answer for a server, with a
 // fake address under fake-ip, and the kill switch stops the system's lookup.
 func TestXrayServerRoute_AsksThePhysicalResolversWhileTheSystemsOwnAreCutOff(t *testing.T) {
+	if _, err := physicalDefault(); err != nil {
+		t.Skipf("no default route on this machine: %v", err)
+	}
 	for _, test := range []struct {
 		what   string
 		cutOff func(*testing.T)
 	}{
-		{"a tunnel stands", func(t *testing.T) { setTunnelStands(t, true) }},
+		{"a tunnel stands", func(t *testing.T) { systemResolverCutOff(t, true) }},
 		{"the kill switch is on", setTrafficBlockOn},
 	} {
-		t.Run(test.what, func(t *testing.T) { requirePhysicalResolversOnce(t, test.cutOff) })
+		t.Run(test.what, func(t *testing.T) {
+			systemResolverCutOff(t, false)
+			test.cutOff(t)
+			aComputerWithDNS(t, "192.0.2.53")
+			var asked []string
+			replaceDNS(t, func(_ context.Context, server nameServer, query *dns.Msg) (*dns.Msg, error) {
+				asked = append(asked, server.address)
+				return answerWith(query, dns.RcodeSuccess, "203.0.113.7"), nil
+			})
+			route := new(engineSession).xrayServerRoute
+			for range 2 {
+				dialed, _, err := route(t.Context(), xrayNet.UDPDestination(xrayNet.DomainAddress("server.test"), 443))
+				if want := xrayNet.UDPDestination(xrayNet.ParseAddress("203.0.113.7"), 443); err != nil || dialed != want {
+					t.Fatalf("dialed %s, %v, want %s", dialed, err, want)
+				}
+			}
+			if !slices.Equal(asked, []string{"192.0.2.53:53"}) {
+				t.Fatalf("asked %v", asked)
+			}
+		})
 	}
 }
 
-func requirePhysicalResolversOnce(t *testing.T, cutOffSystemResolvers func(*testing.T)) {
-	t.Helper()
-	if _, err := physicalDefault(); err != nil {
-		t.Skipf("no default route on this machine: %v", err)
-	}
-	var asked []string
-	answerServerNames(t, func(_ context.Context, host string, record uint16) ([]net.IP, error) {
-		asked = append(asked, dns.TypeToString[record]+" "+host)
-		if record == dns.TypeA {
-			return []net.IP{net.IPv4(203, 0, 113, 7)}, nil
-		}
-		return nil, errors.New("no such record")
-	})
-	setTunnelStands(t, false)
-	dst := xrayNet.UDPDestination(xrayNet.DomainAddress("server.test"), 443)
-	if dialed, _, err := xrayServerRoute(t.Context(), dst); err != nil || dialed != dst || len(asked) != 0 {
-		t.Fatalf("with neither: dialed %s, %v, asked %v, want the name left to the system", dialed, err, asked)
-	}
-	cutOffSystemResolvers(t)
-	for range 2 {
-		dialed, _, err := xrayServerRoute(t.Context(), dst)
-		if want := xrayNet.UDPDestination(xrayNet.ParseAddress("203.0.113.7"), 443); err != nil || dialed != want {
-			t.Fatalf("dialed %s, %v, want %s", dialed, err, want)
-		}
-	}
-	if want := []string{"A server.test"}; !slices.Equal(asked, want) {
-		t.Fatalf("asked %v, want %v", asked, want)
-	}
-}
-
-func TestServerNames_AnAddressServesForAMinuteAndIPv6StandsInForIPv4(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var asked []string
-		names := serverNameCache{entries: map[string]serverNameEntry{}, lookup: func(_ context.Context, host string, record uint16) ([]net.IP, error) {
-			asked = append(asked, dns.TypeToString[record]+" "+host)
-			switch {
-			case host == "silent.test":
-				return nil, errResolverSilent
-			case host == "six.test" && record == dns.TypeAAAA:
-				return []net.IP{net.ParseIP("2001:db8::7")}, nil
+// With no DNS but the computer's own, whose way out the kill switch or a dead
+// tunnel closes, a server given by a name is found at the start and at a dial.
+func TestXrayFindsAServerWithADNSOnTheComputer(t *testing.T) {
+	for _, test := range []struct {
+		what   string
+		cutOff func(*testing.T)
+		dns    dnsconfig.Config
+		second string
+	}{
+		{"the kill switch is on", func(t *testing.T) { systemResolverCutOff(t, false); setTrafficBlockOn(t) }, dnsconfig.Config{}, "1.1.1.1:443"},
+		{"a tunnel stands and the session names a resolver", func(t *testing.T) { systemResolverCutOff(t, true) }, dnsconfig.Config{Servers: []string{"9.9.9.9"}}, "9.9.9.9:53"},
+	} {
+		t.Run(test.what, func(t *testing.T) {
+			test.cutOff(t)
+			aComputerWithDNS(t, "127.0.0.1")
+			replaceDNS(t, func(_ context.Context, server nameServer, query *dns.Msg) (*dns.Msg, error) {
+				switch server.address {
+				case test.second:
+					return answerWith(query, dns.RcodeSuccess, "203.0.113.7"), nil
+				case "127.0.0.1:53":
+				default:
+					t.Errorf("asked %s", server.address)
+				}
+				return answerWith(query, dns.RcodeServerFailure, ""), nil
+			})
+			session := &engineSession{
+				links: []string{"vless://b831381d-6324-4d53-ad4f-8cda48b30811@server.test:443?security=tls&sni=server.test"},
+				opts:  engineOpts{dns: test.dns},
 			}
-			return nil, errors.New("no such record")
-		}}
-		for range 2 {
-			if ip, err := names.address(t.Context(), "six.test"); err != nil || ip.String() != "2001:db8::7" {
-				t.Fatalf("six.test = %v, %v", ip, err)
+			built, err := session.buildXray()
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		time.Sleep(serverNameLife)
-		_, _ = names.address(t.Context(), "six.test")
-		if _, err := names.address(t.Context(), "silent.test"); !errors.Is(err, errResolverSilent) {
-			t.Fatalf("silent.test: %v", err)
-		}
-		want := []string{"A six.test", "AAAA six.test", "A six.test", "AAAA six.test", "A silent.test"}
-		if !slices.Equal(asked, want) {
-			t.Fatalf("asked %v, want %v", asked, want)
-		}
-	})
+			config, err := json.Marshal(built.Config)
+			if err != nil || !strings.Contains(string(config), "203.0.113.7") {
+				t.Fatalf("the server has no address in %s, %v", config, err)
+			}
+			if _, err := physicalDefault(); err != nil {
+				t.Skipf("no default route on this machine: %v", err)
+			}
+			dialed, _, err := session.xrayServerRoute(t.Context(), xrayNet.TCPDestination(xrayNet.DomainAddress("server.test"), 443))
+			if err != nil || dialed.Address.String() != "203.0.113.7" {
+				t.Fatalf("dialed %s, %v", dialed, err)
+			}
+		})
+	}
 }
 
 // A start whose server's name the physical interface's resolvers do not tell
@@ -212,9 +201,9 @@ func TestXrayStart_KeepsAServerNameThePhysicalResolversDoNotTell(t *testing.T) {
 		cutOff func(*testing.T)
 		reason error
 	}{
-		{"beside a tunnel", func(t *testing.T) { setTunnelStands(t, true) }, errors.New("no such name")},
+		{"beside a tunnel", func(t *testing.T) { systemResolverCutOff(t, true) }, errors.New("no such name")},
 		{"with the kill switch on and no network", func(t *testing.T) {
-			setTunnelStands(t, false)
+			systemResolverCutOff(t, false)
 			setTrafficBlockOn(t)
 		}, errNoPhysicalDefault},
 	} {
@@ -250,12 +239,7 @@ func silentServerLookup(t *testing.T) error {
 	t.Cleanup(func() { _ = server.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	_, err = queryPhysical(ctx, "one.invalid", dns.TypeA, 1, []netip.Addr{netip.MustParseAddr("192.0.2.53")},
-		func(ctx context.Context, network, _ string, query *dns.Msg) (*dns.Msg, error) {
-			client := dns.Client{Net: network}
-			answer, _, err := client.ExchangeContext(ctx, query, server.LocalAddr().String())
-			return answer, err
-		})
+	_, err = queryNameServers(ctx, "one.invalid", dns.TypeA, []nameServer{{network: "udp4", address: server.LocalAddr().String()}})
 	if err == nil || !strings.Contains(err.Error(), "127.0.0.1:") {
 		t.Fatalf("lookup = %v, want a timeout that names both ends", err)
 	}
@@ -265,7 +249,7 @@ func silentServerLookup(t *testing.T) error {
 // A pool built with no network keeps the servers it knows only by name, and the
 // log says once why they have no address, with no name and no address in it.
 func TestXrayPool_KeepsEveryServerWithTheKillSwitchOnAndNoNetwork(t *testing.T) {
-	setTunnelStands(t, false)
+	systemResolverCutOff(t, false)
 	setTrafficBlockOn(t)
 	for _, test := range []struct {
 		failure error
@@ -299,7 +283,7 @@ func TestXrayPool_KeepsEveryServerWithTheKillSwitchOnAndNoNetwork(t *testing.T) 
 }
 
 func TestXrayPool_SaysThatAServerIsLeftOut(t *testing.T) {
-	setTunnelStands(t, false)
+	systemResolverCutOff(t, false)
 	setTrafficBlockOn(t)
 	refuseServerNames(t, errNoPhysicalDefault)
 	logs := captureLogLines(t)

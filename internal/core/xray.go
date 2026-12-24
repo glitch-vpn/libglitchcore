@@ -167,27 +167,31 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 	balancer := xrayconfig.BalancerOptions{Strategy: s.opts.strategy, ProbeURL: s.opts.probeURL}
 	var res *xrayconfig.BuildResult
 	var err error
-	switch {
-	case s.opts.managedServerDNS:
+	if s.opts.managedServerDNS {
 		res, err = xrayconfig.BuildConfigWithManagedServerDials(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
-	case systemResolverIsTunneled():
-		lookup := untilResolverSilent(lookupIPv4)
+	} else {
+		var silent silentResolvers
 		var unresolved error
-		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, func(ctx context.Context, host string) ([]net.IP, error) {
-			ips, err := lookup(ctx, host)
-			if unresolved == nil {
-				unresolved = err
+		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, func(host string, proves bool) (net.IP, error) {
+			s.names.note(host, proves)
+			answer, err := s.names.xrayServer(context.Background(), host, s.opts.dns, &silent)
+			if err != nil {
+				if unresolved == nil {
+					unresolved = err
+				}
+				return nil, err
 			}
-			return ips, err
+			return answer.ips[0], nil
 		})
 		if unresolved != nil {
 			logfmt.Warnf("[Xray] A server's name got no address: %s", lookupFailureReason(unresolved))
 		}
-	default:
-		res, err = xrayconfig.BuildConfig(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Link parse error: %w", err)
+	}
+	for host, proves := range res.DownloadServers {
+		s.names.note(host, proves)
 	}
 	if res.LeftOut > 0 {
 		logfmt.Warnf("[Xray] Servers left out of the pool, VLESS in the clear to a name with no address: %d", res.LeftOut)
@@ -283,7 +287,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Config build failed: %w", err)
 	}
-	sockets, err := xraydialer.BindSessionSockets(built, res, xrayServerRoute, xrayDirectRoute)
+	sockets, err := xraydialer.BindSessionSockets(built, res, s.xrayServerRoute, xrayDirectRoute)
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
