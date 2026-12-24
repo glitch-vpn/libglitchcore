@@ -48,6 +48,15 @@ func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig
 	if tls := download.TLSSettings; tls != nil {
 		tls.MasterKeyLog = ""
 		leaveOutLookups(tls.ECHSocketSettings)
+		if strings.EqualFold(download.Security, "tls") {
+			name := tls.ServerName
+			if name == "" && download.Address != nil {
+				name = download.Address.String()
+			}
+			if tls.ECHConfigList, err = echConfigList(tls.ECHConfigList, name); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if reality := download.REALITYSettings; reality != nil {
 		reality.Show, reality.MasterKeyLog = false, ""

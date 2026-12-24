@@ -34,6 +34,8 @@ type instanceSocketDial struct {
 	session       bool
 	via           string
 	widestAnswer  int
+	echServer     string // the DNS server to ask, for the dial of an ECH lookup
+	xhttp         bool
 }
 
 // SocketRoute is asked before each socket of an instance is opened, whichever
@@ -51,6 +53,8 @@ type InstanceSockets struct {
 	conns       map[uint64]func()
 	markers     []string
 	sudoku      []string // the passwords of its sudoku masks
+	echLists    map[echQuestion]*echList
+	run         *InstanceSockets // of the pings whose ECH lists it shares, nil for its own
 	managed     []*managedSocket
 	direct      *InstanceSockets // kept across server-connection resets
 	instance    atomic.Pointer[xrayCore.Instance]
@@ -91,7 +95,7 @@ func bindProbeSockets(cfg *xrayCore.Config) (*InstanceSockets, error) {
 
 func newInstanceSockets() *InstanceSockets {
 	InstallManagedDialer()
-	s := &InstanceSockets{conns: make(map[uint64]func())}
+	s := &InstanceSockets{conns: make(map[uint64]func()), echLists: make(map[echQuestion]*echList)}
 	s.dials, s.cancelDials = context.WithCancel(context.Background())
 	return s
 }
@@ -141,20 +145,20 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 		if dial.session && opts != nil {
 			dial.via, opts.DialerProxy = opts.DialerProxy, ""
 		}
-		// A stream's options also reach transport redials with detached contexts.
-		marker := instanceSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
 		dial.interfaceName, dial.hasOptions = opts.GetInterface(), opts != nil
+		dial.xhttp = stream.GetEffectiveProtocol() == "splithttp"
 		var err error
 		if dial.widestAnswer, err = xrayconfig.WidestAnswer(stream); err != nil {
 			return err
 		}
-		instanceSocketDials.Store(marker, dial)
-		s.markers = append(s.markers, marker)
 		if opts == nil {
 			opts = &internet.SocketConfig{}
 			stream.SocketSettings = opts
 		}
-		opts.Interface = marker
+		opts.Interface = s.newMarker(dial)
+		if err := s.markECHLookup(stream, dial); err != nil {
+			return err
+		}
 	}
 	for _, transport := range stream.TransportSettings {
 		if transport.ProtocolName != "splithttp" {
@@ -173,6 +177,15 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 		}
 	}
 	return nil
+}
+
+// newMarker names dial in a stream's options, which also reach transport redials
+// with detached contexts.
+func (s *InstanceSockets) newMarker(dial instanceSocketDial) string {
+	marker := instanceSocketPrefix + strconv.FormatUint(managedSocketID.Add(1), 10)
+	instanceSocketDials.Store(marker, dial)
+	s.markers = append(s.markers, marker)
+	return marker
 }
 
 func (s *InstanceSockets) Reset() {
@@ -196,6 +209,13 @@ func (s *InstanceSockets) Close() {
 	s.sudoku = nil
 }
 
+// currentDials ends when the sockets dialed now are closed.
+func (s *InstanceSockets) currentDials() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dials
+}
+
 func (s *InstanceSockets) closeSockets(final bool) {
 	s.mu.Lock()
 	if s.conns == nil {
@@ -203,6 +223,7 @@ func (s *InstanceSockets) closeSockets(final bool) {
 		return
 	}
 	s.cancelDials()
+	s.askECHAnew()
 	conns := s.conns
 	s.conns = nil
 	if !final {
@@ -222,6 +243,13 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 		return nil, net.ErrClosed
 	}
 	marked := entry.(instanceSocketDial)
+	if marked.echServer != "" {
+		return d.answerECHLookup(marked, opts), nil
+	}
+	return d.dialMarked(ctx, src, dst, opts, marked)
+}
+
+func (d *managedSystemDialer) dialMarked(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig, marked instanceSocketDial) (net.Conn, error) {
 	if marked.via != "" {
 		conn, err := marked.sockets.dialSessionHop(ctx, dst, marked.via)
 		if err == nil && marked.widestAnswer > 0 && dst.Network == xrayNet.Network_UDP {
@@ -239,9 +267,7 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 		opts = nil
 	}
 	s := marked.sockets
-	s.mu.Lock()
-	dials := s.dials
-	s.mu.Unlock()
+	dials := s.currentDials()
 	if dials.Err() != nil {
 		return nil, net.ErrClosed
 	}

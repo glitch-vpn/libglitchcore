@@ -75,6 +75,9 @@ var (
 	fallback    *linkEngine
 )
 
+// shareOverRun begins what the pings of one run have in common, and ends it.
+var shareOverRun = func(ctx context.Context) (run context.Context, end func()) { return ctx, func() {} }
+
 func registerLinkEngine(e linkEngine) { linkEngines = append(linkEngines, e) }
 
 func setFallbackLinkEngine(e linkEngine) { fallback = &e }
@@ -178,6 +181,8 @@ func MeasureWithManagedLinks(req Request, open managedLinkOpener) []Result {
 }
 
 func MeasureWithResults(parent context.Context, req Request, open managedLinkOpener, onResult func(Result)) []Result {
+	parent, end := shareOverRun(parent)
+	defer end()
 	probeURL := strings.TrimSpace(req.ProbeURL)
 	if probeURL == "" {
 		probeURL = defaultProbeURL

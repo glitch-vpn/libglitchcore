@@ -431,6 +431,17 @@ it. A new row also bounds in `withinLimits` what its numbers and lists cost, on
 fail then) those no open instance uses. The core chooses the socket on
 both XHTTP legs. What a stream does not run, or its server never sees, is left
 out instead of refused: `leaveOutUnused`, and `resolveXHTTPExtra` for a download.
+An ECH config list to be asked of a DNS server is asked by the core
+(`xraydialer/ech_lookup.go`), over a socket dialed as its server's own are and
+kept for as long as the record allows, ten minutes at most, by the session that
+asked or by the run of pings (`ShareECHKeys`), and for no other: a list of servers
+behind one name asks once. An asking belongs to the dials of one network: a
+reset ends it, what it brings later is dropped, and the next flow asks anew. When
+the asking fails, the last list of a running session serves; with none yet, the
+flows of the next second fail with it. Xray is handed a
+resolver inside the process, since its own lookup outlives the dial. XHTTP builds its clients under one lock
+for the whole process, so its lists are asked for before Xray's dialer runs
+(`askBeforeXHTTP`), which `transport_dialers.go` puts itself in front of by name.
 An address on a network of the machine's own is reached by that network's
 adapter (`interfaceOutside`). With no default route any other dial is refused. A
 loopback server stays unbound. Mihomo's sockets ask the same function.
