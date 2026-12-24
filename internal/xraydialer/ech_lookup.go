@@ -34,7 +34,7 @@ const (
 	// after a failure the next asking is.
 	echRenewalWait = time.Second
 	echRetryPause  = 30 * time.Second
-	// The same with no list yet: every flow fails until one comes.
+	// The same with no list yet: every flow waits it out.
 	echFirstRetryPause = time.Second
 	// A server can change its key long before the record it published runs out.
 	maxECHListLife = 10 * time.Minute
@@ -257,8 +257,15 @@ type echAsking struct {
 // together. When the asking fails the last one serves: the server may well take
 // it still, and a running session does not hang on its resolver. Flows then wait
 // no more until a list comes or the connections are reset. With no list at all
-// they fail as the last asking did, until the next.
+// they wait for the next asking: a protocol that dials five times within the
+// pause would give up inside it.
 func (s *InstanceSockets) usableECHList(ctx context.Context, question echQuestion, ask echAsk) ([]byte, error) {
+	return s.echListAfter(ctx, question, ask, false)
+}
+
+// echListAfter is for a flow that has waited out a pause already, or not: one
+// that has takes a failure since then as its own.
+func (s *InstanceSockets) echListAfter(ctx context.Context, question echQuestion, ask echAsk, waited bool) ([]byte, error) {
 	s.mu.Lock()
 	if s.dials.Err() != nil {
 		s.mu.Unlock()
@@ -274,9 +281,20 @@ func (s *InstanceSockets) usableECHList(ctx context.Context, question echQuestio
 		s.mu.Unlock()
 		return last, nil
 	}
-	if err := kept.err; last == nil && now.Before(kept.retry) {
+	if last == nil && now.Before(kept.retry) {
+		failure, pause, dials := kept.err, time.After(kept.retry.Sub(now)), s.dials
 		s.mu.Unlock()
-		return nil, err
+		if waited {
+			return nil, failure
+		}
+		select {
+		case <-pause:
+			return s.echListAfter(ctx, question, ask, true)
+		case <-dials.Done():
+			return nil, net.ErrClosed
+		case <-ctx.Done():
+			return nil, failure
+		}
 	}
 	if kept.asking == nil {
 		kept.asking = &echAsking{dials: s.dials, began: now, done: make(chan struct{})}

@@ -3,6 +3,7 @@
 package pinger
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -71,5 +72,18 @@ func TestARunAsksForAKeyOnce(t *testing.T) {
 		if n := reached.Load(); int(n) < len(links) {
 			t.Errorf("%d links had the key", n)
 		}
+	}
+}
+
+func TestARunEndsWithItsPings(t *testing.T) {
+	share := shareOverRun
+	t.Cleanup(func() { shareOverRun = share })
+	var measured, ended int
+	shareOverRun = func(ctx context.Context) (context.Context, func()) {
+		return ctx, func() { ended = measured }
+	}
+	MeasureWithResults(t.Context(), Request{Links: []string{"none://a", "none://b"}, Concurrency: 1}, nil, func(Result) { measured++ })
+	if ended != 2 {
+		t.Errorf("the run ended after %d pings of 2", ended)
 	}
 }

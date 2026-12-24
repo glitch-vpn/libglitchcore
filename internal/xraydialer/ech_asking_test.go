@@ -223,16 +223,28 @@ func TestWithNoKeyYetTheAskingsPause(t *testing.T) {
 		s := newInstanceSockets()
 		defer s.Close()
 		r := &echResolver{}
-		for range 1000 { // over 10 seconds
-			r.requireFlow(t, s, echFlow{err: errNoKey})
-			time.Sleep(10 * time.Millisecond)
+		r.requireFlow(t, s, echFlow{err: errNoKey})
+		time.Sleep(300 * time.Millisecond)
+		short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if got := r.flow(short, s); !errors.Is(got.err, errNoKey) || got.took != 100*time.Millisecond {
+			t.Errorf("a flow that gives up within the pause: %+v", got)
 		}
-		if r.asked != 10 {
+		flows := make(chan echFlow, 50)
+		for range 50 {
+			go func() { flows <- r.flow(t.Context(), s) }()
+		}
+		for range 50 {
+			if got := <-flows; !errors.Is(got.err, errNoKey) || got.took != 600*time.Millisecond {
+				t.Fatalf("a flow of the pause: %+v", got)
+			}
+		}
+		if r.asked != 2 {
 			t.Errorf("asked %d times", r.asked)
 		}
-		time.Sleep(echFirstRetryPause)
 		r.list, r.life = "first", time.Minute
-		r.requireFlow(t, s, echFlow{list: "first"})
+		r.requireFlow(t, s, echFlow{list: "first", took: echFirstRetryPause})
+		s.Reset()
 	})
 }
 
