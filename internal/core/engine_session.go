@@ -277,6 +277,7 @@ func (x *CoreController) replyAlreadyRunning(s *engineSession, session int64) in
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected (already running)", label))
 	x.reemitSessionState(s)
+	x.emitSessionSnapshot(s.engine)
 	return glitchCoreResultSuccess
 }
 
@@ -449,7 +450,7 @@ func (x *CoreController) reportFailedStart(s *engineSession, err error) {
 	if x.sessionGen.CompareAndSwap(s.mark, s.mark+1) {
 		InvalidateOwnTraffic()
 		x.emitStatus(EngineError, message)
-		x.emitPendingSessionSnapshot("")
+		x.emitOwedEnd()
 	}
 	x.turn.Unlock()
 	x.endProxySession()
@@ -483,7 +484,10 @@ func (x *CoreController) finishStart(s *engineSession, err error) {
 	s.connectedAtUnixMs.Store(time.Now().UnixMilli())
 	x.startStats(time.Second)
 	x.emitStatus(EngineConnected, fmt.Sprintf("[%s] Connected", label))
-	x.emitPendingSessionSnapshot(s.engine)
+	if x.snapshotPending {
+		x.reemitSessionState(s)
+	}
+	x.emitSessionSnapshot(s.engine)
 }
 
 // stopSession is every engine's stop handler.
@@ -572,7 +576,7 @@ func (x *CoreController) reportDisconnected(label string, stopGen int64) {
 		text += ": TUN still open"
 	}
 	x.emitStatus(EngineDisconnected, text)
-	x.emitPendingSessionSnapshot("")
+	x.emitOwedEnd()
 }
 
 // stopSettled ends the count of a stop. Caller holds turn.
@@ -590,7 +594,7 @@ func (x *CoreController) settle() {
 	// start, and that start can have failed before the replay came, or have
 	// found another engine.
 	if _, starting := x.starts.startingUnder(x.sessionGen.Load()); !starting {
-		x.emitPendingSessionSnapshot("")
+		x.emitOwedEnd()
 	}
 	if !x.starts.underWay() && platformSessionOver != nil && x.platformSession != 0 {
 		platformSessionOver(x.platformSession)

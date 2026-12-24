@@ -93,13 +93,11 @@ type sessionSnapshot struct {
 	Last     *sessionSwapEvent `json:"last,omitempty"`
 }
 
-// The caller holds turn.
-func (x *CoreController) emitPendingSessionSnapshot(engine string) {
+// emitOwedEnd is the snapshot a replay is still owed once no session runs. The
+// caller holds turn.
+func (x *CoreController) emitOwedEnd() {
 	if x.snapshotPending {
-		if engine != "" {
-			x.reemitSessionState(x.current.Load())
-		}
-		x.emitSessionSnapshot(engine)
+		x.emitSessionSnapshot("")
 	}
 }
 

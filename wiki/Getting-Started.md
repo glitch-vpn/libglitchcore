@@ -201,7 +201,7 @@ Everything the caller needs to render arrives on the status port as
 | 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state, the logs' verbosity, the connection inspector, the memory limit) has to be set again |
 | 510 | `{"phase":"switching"\|"switched"\|"failed","engine","from","reason","text"}` — the steps of a change of session under a standing tunnel, see *Changing the server without a reconnect* |
 | 509 | `[service] Gone`: on Windows, the service process the client used has ended or another one took its place; sent once for each process, and before 508. Ask `EngineIsRunning` whether a session survives |
-| 511 | `{"instance","revision","engine"[,"open","last"]}` — the session at the end of a replay: the running `engine`, empty for none, the change under way and the last one that ended |
+| 511 | `{"instance","revision","engine"[,"open","last"]}` — the session, after every 501 and at the end of a replay: the running `engine`, empty for none, the change under way and the last one that ended |
 | 300 / 301 | traffic + memory stats (1 Hz), stats error; rx/tx are the session's proxied traffic on every engine, direct-routed traffic excluded |
 | 302 | connected server: name, host, port, protocol, and the whole pool |
 | 303 | external IPv4/IPv6 of the exit with the country of each (Cloudflare's trace, ipify as the fallback, which names none), fetched through the proxy whatever the routing tiers say |

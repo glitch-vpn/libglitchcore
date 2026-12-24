@@ -131,7 +131,7 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first) and the service has answered, so what was set on the service is to be set again |
 | 509 | ServiceGone | text `[service] Gone`; Windows client builds: the service process that took the client's last subscription or engine start is no longer the service's (not running, uninstalled, or another process id). Once for each process, within half a second of its end, and before 508 when another process took its place. A pipe that breaks, is busy or refuses access with the same process behind it says nothing. It tells nothing about a session: the caller asks `EngineIsRunning` |
 | 510 | SessionSwapEvent | `{"id","instance","revision","phase","engine","from"[,"reason","text"]}` — see *Changing the session* |
-| 511 | SessionSnapshotEvent | `{"instance","revision","engine"[,"open","last"]}` — the session and its latest change at the end of a replay |
+| 511 | SessionSnapshotEvent | `{"instance","revision","engine"[,"open","last"]}` — the session and its latest change, after every 501: a start's, a replay's and an "already running"; also the end of a replay when no session runs |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
 | 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
 
@@ -640,7 +640,7 @@ comes, so the service learns what it needs without one.
   replayed as Connecting and a stop as Disconnecting until their end is
   reported, and that end goes to whoever is attached by then.
   A start of the session already running is no replay: `replyAlreadyRunning`
-  sends 505, 501 and the state, without 511.
+  sends 505, 501, the state and 511, with the open change if there is one.
 - A session ends in two halves: `end` at once, after which it dials nothing
   (`over`) and none of its loops run, then `closeCurrentLocked`, which closes
   the tunnel and the engine. `sessionGen` moves with the first half, which is

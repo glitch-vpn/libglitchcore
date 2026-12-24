@@ -83,7 +83,8 @@ const (
 	// JSON sessionSwapEvent: the steps of a change of session under a standing
 	// tunnel.
 	SessionSwapEvent = 510
-	// SessionSnapshotEvent closes the authoritative replay, even when no session runs.
+	// SessionSnapshotEvent closes the authoritative replay, even when no session
+	// runs, and follows every Connected.
 	SessionSnapshotEvent = 511
 
 	// JSON hotspotSharingEvent: what the shared connection of a Windows
