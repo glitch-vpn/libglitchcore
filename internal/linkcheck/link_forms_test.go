@@ -11,6 +11,19 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
 )
 
+func TestStoredDocumentsUnsupported(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`[{"server":"127.0.0.1","port":443,"password":"secret"}]`))
+	links := []string{"xray://" + payload, "MiHoMo://" + payload, "xray://not-valid!#secret"}
+	for _, result := range Check(Request{Links: links}).Results {
+		for _, got := range []linkverdict.Verdict{result.Xray, result.Mihomo} {
+			want := linkverdict.Verdict{Code: linkverdict.Unsupported, Detail: "outbound document is not supported"}
+			if got != want {
+				t.Errorf("verdict = %+v, want %+v", got, want)
+			}
+		}
+	}
+}
+
 // The forms a share link's own format allows, read alike by both engines. An
 // empty code is a carried link.
 func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {

@@ -46,6 +46,7 @@ var shareLinkSchemes = map[string]bool{
 	"vless": true, "vmess": true, "trojan": true, "ss": true, "ssr": true,
 	"hysteria": true, "hysteria2": true, "hy2": true, "tuic": true,
 	"anytls": true, "awg": true, "wireguard": true, "wg": true,
+	"mihomo": true, "xray": true,
 	"juicity": true, "mieru": true, "snell": true, "naive": true, "ssh": true,
 	"socks": true, "socks4": true, "socks5": true, "socks5h": true,
 }

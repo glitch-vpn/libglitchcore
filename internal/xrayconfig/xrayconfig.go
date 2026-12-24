@@ -22,6 +22,7 @@ import (
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
@@ -244,6 +245,9 @@ func buildConfigMode(links []string, opts BalancerOptions, routing RoutingProfil
 
 // outboundFromLink also returns the server host.
 func outboundFromLink(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
+	if documentlink.Scheme(strings.TrimSpace(link)) != "" {
+		return nil, "", linkverdict.UnsupportedDocument()
+	}
 	// Dispatch by scheme alone so these parsers handle broken separators and base64 that url.Parse would misread.
 	if prefix, _, ok := strings.Cut(strings.TrimSpace(link), ":"); ok {
 		switch {

@@ -2,9 +2,60 @@ package serverinfo
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
+
+func TestDocumentIdentityVectors(t *testing.T) {
+	data, err := os.ReadFile("../documentlink/testdata/vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors []struct {
+		ID, Link, Name string
+		Identity       *Server
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vectors {
+		if v.Identity == nil {
+			continue
+		}
+		t.Run(v.ID, func(t *testing.T) {
+			want := *v.Identity
+			want.Index, want.Name = 9, v.Name
+			if got := FromLink(v.Link, 9); got != want {
+				t.Error("server identity did not match the vector")
+			}
+		})
+	}
+}
+
+func TestFromDocumentLink(t *testing.T) {
+	for _, c := range []struct{ scheme, payload, protocol, host string }{
+		{"mihomo", `[{"type":"ssr","server":"example.test","port":8443,"password":"secret"},{"server":"hop.test","port":123}]`, "ssr", "example.test"},
+		{"mihomo", `[{"type":"socks5","server":"example.test","port":"8443"}]`, "socks", "example.test"},
+		{"mihomo", `[{"type":"socks5","server":"example.test","port":8.443e3}]`, "socks", "example.test"},
+		{"mihomo", `[{"Type":"socks5","server":"example.test","port":8443}]`, "", "example.test"},
+		{"mihomo", `[{"type":"SOCKS5","server":"example.test","port":8443}]`, "", "example.test"},
+		{"mihomo", `[{"type":"hysteria2","server":"example.test","port":443,"ports":"8443,8444"}]`, "hysteria2", "example.test"},
+		{"xray", `[{"protocol":"vless","settings":{"vnext":[{"address":"2001:db8::1","port":8443,"id":"secret"}]}}]`, "vless", "2001:db8::1"},
+		{"xray", `[{"protocol":"shadowsocks","settings":{"servers":[{"address":"example.test","port":8443}]}}]`, "ss", "example.test"},
+		{"xray", `[{"protocol":"trojan","settings":{"address":"example.test","port":8443}}]`, "trojan", "example.test"},
+	} {
+		link := c.scheme + "://" + base64.RawURLEncoding.EncodeToString([]byte(c.payload)) + "#A%2BB"
+		want := Server{Index: 9, Name: "A+B", Protocol: c.protocol, Host: c.host, Port: 8443}
+		if got := FromLink(link, 9); got != want {
+			t.Errorf("%s: got %+v, want %+v", c.protocol, got, want)
+		}
+	}
+	if got := FromLink("xray://never-quote-this#name", 9); got != (Server{Index: 9}) {
+		t.Error("malformed document exposed its payload as identity")
+	}
+}
 
 func TestFromLink_VLESS(t *testing.T) {
 	s := FromLink("vless://uuid@de1.example.com:443?type=ws&security=tls#Frankfurt%20%231", 3)

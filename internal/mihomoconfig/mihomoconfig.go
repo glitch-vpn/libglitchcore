@@ -19,6 +19,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
@@ -940,6 +941,8 @@ func linkProxy(link, name string) (map[string]any, error) {
 	switch {
 	case link == "":
 		return nil, linkverdict.New(linkverdict.Malformed, "missing link")
+	case documentlink.Scheme(link) != "":
+		return nil, linkverdict.UnsupportedDocument()
 	case strings.HasPrefix(lower, "vless://"):
 		return vlessProxy(link, name)
 	case strings.HasPrefix(lower, "ss://"):
@@ -1008,27 +1011,26 @@ func ProxyNames(links []string) []string {
 
 func linkName(link string, idx int) string {
 	var frag string
-	if awgconfig.IsLink(link) {
-		frag = awgconfig.LinkName(link)
-	} else if vmesslink.IsLink(link) {
-		// ps is written as is; '+' is a plus there.
+	switch {
+	case documentlink.Scheme(link) != "":
+		doc, _ := documentlink.Parse(link)
+		frag = doc.Name
+	case vmesslink.IsLink(link):
 		l, _ := vmesslink.Parse(link)
-		if name := strings.TrimSpace(dropUnsafeNameRunes(l.Name)); name != "" {
-			return name
+		frag = l.Name
+	default:
+		if awgconfig.IsLink(link) {
+			frag = awgconfig.LinkName(link)
+		} else if u, err := url.Parse(link); err == nil {
+			frag = u.Fragment
 		}
-		return fmt.Sprintf("proxy-%d", idx)
-	} else if u, err := url.Parse(link); err == nil {
-		frag = u.Fragment // url.Parse already %-decodes
+		// '+' means space in v2rayN-style remarks.
+		frag = strings.ReplaceAll(frag, "+", " ")
 	}
-	if frag = sanitizeName(frag); frag != "" {
+	if frag = strings.TrimSpace(dropUnsafeNameRunes(frag)); frag != "" {
 		return frag
 	}
 	return fmt.Sprintf("proxy-%d", idx)
-}
-
-// '+' means space in v2rayN-style remarks (url.Parse leaves it undecoded).
-func sanitizeName(s string) string {
-	return strings.TrimSpace(dropUnsafeNameRunes(strings.ReplaceAll(s, "+", " ")))
 }
 
 // A comma would break a rule line, and a nameserver names the proxy it

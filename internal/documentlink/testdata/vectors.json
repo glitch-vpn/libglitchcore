@@ -1,0 +1,521 @@
+[
+  {
+    "id": "mihomo-hop-order",
+    "scheme": "mihomo",
+    "name": "EU + café #1",
+    "input": "[ { \"type\":\"ss\",\"server\":\"192.0.2.1\",\"port\":443,\"name\":\"source label\",\"plugin-opts\":{\"z\":false,\"a\":\"<>&\"} }, {\"type\":\"socks5\",\"server\":\"hop.example\",\"port\":1080,\"name\":\"hop\"} ]",
+    "link": "mihomo://W3sicGx1Z2luLW9wdHMiOnsiYSI6Ijw-JiIsInoiOmZhbHNlfSwicG9ydCI6NDQzLCJzZXJ2ZXIiOiIxOTIuMC4yLjEiLCJ0eXBlIjoic3MifSx7InBvcnQiOjEwODAsInNlcnZlciI6ImhvcC5leGFtcGxlIiwidHlwZSI6InNvY2tzNSJ9XQ#EU%20%2B%20caf%C3%A9%20%231"
+  },
+  {
+    "id": "xray-tag-and-arrays",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{\"dialerProxy\":\"cut\"}},\"tag\":\"main\"},{\"tag\":\"cut\",\"protocol\":\"freedom\",\"settings\":{\"fragment\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"interval\":\"1-2\"},\"noises\":[{\"type\":\"rand\",\"packet\":\"8-16\",\"delay\":\"2\"},{\"type\":\"hex\",\"packet\":\"ab\",\"delay\":\"3\"}]}}]}",
+    "name": "",
+    "input": "[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{},\"finalmask\":{\"tcp\":[{\"type\":\"fragment\",\"settings\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"delay\":\"1-2\"}}],\"udp\":[{\"type\":\"noise\",\"settings\":{\"noise\":[{\"rand\":\"8-16\",\"delay\":\"2\"},{\"type\":\"hex\",\"packet\":\"ab\",\"delay\":\"3\"}]}}]}}}]",
+    "link": "xray://W3sicHJvdG9jb2wiOiJ2bGVzcyIsInNldHRpbmdzIjp7InZuZXh0IjpbeyJhZGRyZXNzIjoiMjAwMTpkYjg6OjEiLCJwb3J0Ijo0NDN9XX0sInN0cmVhbVNldHRpbmdzIjp7ImFscG4iOlsiaDIiLCJodHRwLzEuMSJdLCJmaW5hbG1hc2siOnsidGNwIjpbeyJzZXR0aW5ncyI6eyJkZWxheSI6IjEtMiIsImxlbmd0aCI6IjEwLTIwIiwicGFja2V0cyI6InRsc2hlbGxvIn0sInR5cGUiOiJmcmFnbWVudCJ9XSwidWRwIjpbeyJzZXR0aW5ncyI6eyJub2lzZSI6W3siZGVsYXkiOiIyIiwicmFuZCI6IjgtMTYifSx7ImRlbGF5IjoiMyIsInBhY2tldCI6ImFiIiwidHlwZSI6ImhleCJ9XX0sInR5cGUiOiJub2lzZSJ9XX0sInNvY2tvcHQiOnt9fX1d",
+    "identity": {
+      "protocol": "vless",
+      "host": "2001:db8::1",
+      "port": 443
+    }
+  },
+  {
+    "id": "utf8-and-decimals",
+    "scheme": "mihomo",
+    "name": "  東京 + %  ",
+    "input": "[{\"𐀀\":-0.0,\"\":1.2500e-2,\"n\":18446744073709551615,\"escaped\":\"\\u0065\\u0301\",\"nested\":{\"name\":\"keep\",\"line\":\"a\\r\\nb\\tc\"},\"list\":[1e2,-1.200,true,null]}]",
+    "link": "mihomo://W3siZXNjYXBlZCI6ImXMgSIsImxpc3QiOlsxMDAuMCwtMS4yLHRydWUsbnVsbF0sIm4iOjE4NDQ2NzQ0MDczNzA5NTUxNjE1LCJuZXN0ZWQiOnsibGluZSI6ImFcdTAwMERcdTAwMEFiXHUwMDA5YyIsIm5hbWUiOiJrZWVwIn0sIu6AgCI6MC4wMTI1LCLwkICAIjowLjB9XQ#%20%20%E6%9D%B1%E4%BA%AC%20%2B%20%25%20%20"
+  },
+  {
+    "id": "decoded-duplicate",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"never-quote-this\":{\"a\":0,\"\\u0061\":1}}]",
+    "link": ""
+  },
+  {
+    "id": "unpaired-surrogate",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"text\":\"\\ud800\"}]",
+    "link": ""
+  },
+  {
+    "id": "control-in-key",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"bad\\nkey\":true}]",
+    "link": ""
+  },
+  {
+    "id": "underflow",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"n\":1e-324}]",
+    "link": ""
+  },
+  {
+    "id": "nonobject",
+    "scheme": "xray",
+    "name": "",
+    "input": "[1]",
+    "link": ""
+  },
+  {
+    "id": "xray-folded-duplicate",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"settings\":{\"nested\":[{\"port\":443,\"\\u0050ORT\":8443}]}}]",
+    "link": ""
+  },
+  {
+    "id": "mihomo-folded-duplicate",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"settings\":{\"K\":0,\"K\":1}}]",
+    "link": ""
+  },
+  {
+    "id": "mihomo-unresolved-hop",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"server\":\"example.test\",\"Dialer-Proxy\":\"hop\"},{\"server\":\"hop.test\"}]",
+    "link": ""
+  },
+  {
+    "id": "xray-unresolved-hop",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"streamSettings\":{\"sockopt\":{\"DialerProxy\":\"hop\"}}},{\"tag\":\"hop\"}]",
+    "link": ""
+  },
+  {
+    "id": "empty-unresolved-hop",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"dialerProxy\":\"\"}]",
+    "link": ""
+  },
+  {
+    "id": "control-values",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"value\":\"A\\u0000\\b\\t\\n\\f\\r\\u001b\\u007f\\u0085\\\\nB\"}]",
+    "link": "xray://W3sidmFsdWUiOiJBXHUwMDAwXHUwMDA4XHUwMDA5XHUwMDBBXHUwMDBDXHUwMDBEXHUwMDFCXHUwMDdGXHUwMDg1XFxuQiJ9XQ"
+  },
+  {
+    "id": "clash-quoted-yaml-port",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"type\":\"socks5\",\"server\":\"example.test\",\"port\":\"0443\",\"tls\":true}]",
+    "link": "mihomo://W3sicG9ydCI6IjA0NDMiLCJzZXJ2ZXIiOiJleGFtcGxlLnRlc3QiLCJ0bHMiOnRydWUsInR5cGUiOiJzb2NrczUifV0",
+    "identity": {
+      "protocol": "socks",
+      "host": "example.test",
+      "port": 291
+    },
+    "yaml": "proxies: [{type: socks5, server: example.test, port: \"0443\", tls: True}]"
+  },
+  {
+    "id": "xray-resolved-two-hop-chain",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"tag\":\"main\",\"protocol\":\"trojan\",\"settings\":{\"address\":\"main.test\",\"port\":443}},{\"tag\":\"hop\",\"protocol\":\"socks\",\"settings\":{\"address\":\"hop.test\",\"port\":1080}}]",
+    "link": "xray://W3sicHJvdG9jb2wiOiJ0cm9qYW4iLCJzZXR0aW5ncyI6eyJhZGRyZXNzIjoibWFpbi50ZXN0IiwicG9ydCI6NDQzfX0seyJwcm90b2NvbCI6InNvY2tzIiwic2V0dGluZ3MiOnsiYWRkcmVzcyI6ImhvcC50ZXN0IiwicG9ydCI6MTA4MH19XQ",
+    "identity": {
+      "protocol": "trojan",
+      "host": "main.test",
+      "port": 443
+    }
+  },
+  {
+    "id": "xray-folded-direct",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"Protocol\":\"TROJAN\",\"Settings\":{\"Port\":8443,\"Address\":\"example.test\"}}]",
+    "link": "xray://W3siUHJvdG9jb2wiOiJUUk9KQU4iLCJTZXR0aW5ncyI6eyJBZGRyZXNzIjoiZXhhbXBsZS50ZXN0IiwiUG9ydCI6ODQ0M319XQ",
+    "identity": {
+      "protocol": "trojan",
+      "host": "example.test",
+      "port": 8443
+    }
+  },
+  {
+    "id": "xray-folded-vnext",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"Protocol\":\"VLESS\",\"Settings\":{\"Vnext\":[{\"Port\":8443,\"Address\":\"example.test\"}]}}]",
+    "link": "xray://W3siUHJvdG9jb2wiOiJWTEVTUyIsIlNldHRpbmdzIjp7IlZuZXh0IjpbeyJBZGRyZXNzIjoiZXhhbXBsZS50ZXN0IiwiUG9ydCI6ODQ0M31dfX1d",
+    "identity": {
+      "protocol": "vless",
+      "host": "example.test",
+      "port": 8443
+    }
+  },
+  {
+    "id": "xray-folded-servers",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"Protocol\":\"Shadowsocks\",\"Settings\":{\"Servers\":[{\"Port\":8443,\"Address\":\"example.test\"}]}}]",
+    "link": "xray://W3siUHJvdG9jb2wiOiJTaGFkb3dzb2NrcyIsIlNldHRpbmdzIjp7IlNlcnZlcnMiOlt7IkFkZHJlc3MiOiJleGFtcGxlLnRlc3QiLCJQb3J0Ijo4NDQzfV19fV0",
+    "identity": {
+      "protocol": "ss",
+      "host": "example.test",
+      "port": 8443
+    }
+  },
+  {
+    "id": "xray-wireguard-endpoint",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"Protocol\":\"WireGuard\",\"Settings\":{\"Address\":[\"10.0.0.1/32\"],\"Peers\":[{\"Endpoint\":\"[2001:db8::1]:51820\"},{\"Endpoint\":\"unused.test:8443\"}]}}]",
+    "link": "xray://W3siUHJvdG9jb2wiOiJXaXJlR3VhcmQiLCJTZXR0aW5ncyI6eyJBZGRyZXNzIjpbIjEwLjAuMC4xLzMyIl0sIlBlZXJzIjpbeyJFbmRwb2ludCI6IlsyMDAxOmRiODo6MV06NTE4MjAifSx7IkVuZHBvaW50IjoidW51c2VkLnRlc3Q6ODQ0MyJ9XX19XQ",
+    "identity": {
+      "protocol": "wireguard",
+      "host": "2001:db8::1",
+      "port": 51820
+    }
+  },
+  {
+    "id": "mihomo-folded-port",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"type\":\"socks5\",\"Server\":\"example.test\",\"Port\":8443}]",
+    "link": "mihomo://W3siUG9ydCI6ODQ0MywiU2VydmVyIjoiZXhhbXBsZS50ZXN0IiwidHlwZSI6InNvY2tzNSJ9XQ",
+    "identity": {
+      "protocol": "socks",
+      "host": "example.test",
+      "port": 8443
+    }
+  },
+  {
+    "id": "mihomo-ports",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"type\":\"hysteria2\",\"Server\":\"example.test\",\"Ports\":\"8443-8445/8500\"}]",
+    "link": "mihomo://W3siUG9ydHMiOiI4NDQzLTg0NDUvODUwMCIsIlNlcnZlciI6ImV4YW1wbGUudGVzdCIsInR5cGUiOiJoeXN0ZXJpYTIifV0",
+    "identity": {
+      "protocol": "hysteria2",
+      "host": "example.test",
+      "port": 8443
+    }
+  },
+  {
+    "id": "mihomo-port-range",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"type\":\"mieru\",\"Server\":\"example.test\",\"Port_Range\":\"8443-8445\"}]",
+    "link": "mihomo://W3siUG9ydF9SYW5nZSI6Ijg0NDMtODQ0NSIsIlNlcnZlciI6ImV4YW1wbGUudGVzdCIsInR5cGUiOiJtaWVydSJ9XQ",
+    "identity": {
+      "protocol": "mieru",
+      "host": "example.test",
+      "port": 8443
+    }
+  },
+  {
+    "id": "canonical-size",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"values\":[1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308]}]",
+    "link": ""
+  },
+  {
+    "id": "mihomo-alias-hop",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"inner\":[{\"DIALER\\u005fProxy\":\"hop\"}]}]",
+    "link": ""
+  },
+  {
+    "id": "mihomo-alias-duplicate",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"skip_cert_verify\":true,\"skip-cert-verify\":false}]",
+    "link": ""
+  },
+  {
+    "id": "xray-distinct-punctuation",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"a_b\":0,\"a-b\":1}]",
+    "link": "xray://W3siYS1iIjoxLCJhX2IiOjB9XQ"
+  },
+  {
+    "id": "fold-ascii-aliases",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"ſerver\":1,\"Server\":2}]",
+    "link": ""
+  },
+  {
+    "id": "distinct-non-ascii",
+    "scheme": "mihomo",
+    "name": "",
+    "input": "[{\"É\":0,\"é\":1}]",
+    "link": "mihomo://W3siw4kiOjAsIsOpIjoxfV0"
+  },
+  {
+    "id": "header-collision",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"headers\":{\"Host\":\"a\",\"host\":\"b\"}}]",
+    "link": ""
+  },
+  {
+    "id": "dart-fragment",
+    "scheme": "xray",
+    "sourceName": "EU \n(fast)!\u0085*\u2028'",
+    "name": "EU (fast)!*'",
+    "input": "[{}]",
+    "link": "xray://W3t9XQ#EU%20(fast)!*'"
+  },
+  {
+    "id": "clash-scalars",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 0443, tls: True, args: [~, null, FALSE, 2024-01-02, \"True\", yes]}]",
+    "name": "",
+    "input": "[{\"type\":\"socks5\",\"server\":\"a.test\",\"port\":291,\"tls\":true,\"args\":[null,null,false,\"2024-01-02\",\"True\",\"yes\"]}]",
+    "link": "mihomo://W3siYXJncyI6W251bGwsbnVsbCxmYWxzZSwiMjAyNC0wMS0wMiIsIlRydWUiLCJ5ZXMiXSwicG9ydCI6MjkxLCJzZXJ2ZXIiOiJhLnRlc3QiLCJ0bHMiOnRydWUsInR5cGUiOiJzb2NrczUifV0"
+  },
+  {
+    "id": "clash-float-password",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, password: 1e5, n: 18446744073709551616}]",
+    "name": "",
+    "input": "[{\"n\":18446744073709551616,\"password\":1e5,\"port\":1080,\"server\":\"a.test\",\"type\":\"socks5\"}]",
+    "link": "mihomo://W3sibiI6MTg0NDY3NDQwNzM3MDk1NTE2MTYsInBhc3N3b3JkIjoxMDAwMDAuMCwicG9ydCI6MTA4MCwic2VydmVyIjoiYS50ZXN0IiwidHlwZSI6InNvY2tzNSJ9XQ"
+  },
+  {
+    "id": "clash-merge-chain",
+    "scheme": "mihomo",
+    "yaml": "base: &base {type: socks5, port: 1080}\nproxies:\n  - {<<: *base, name: A, server: a.test, port: 443, dialer_proxy: B}\n  - {<<: *base, name: B, server: b.test}\n",
+    "name": "A",
+    "input": "[{\"type\":\"socks5\",\"server\":\"a.test\",\"port\":443},{\"type\":\"socks5\",\"server\":\"b.test\",\"port\":1080}]",
+    "link": "mihomo://W3sicG9ydCI6NDQzLCJzZXJ2ZXIiOiJhLnRlc3QiLCJ0eXBlIjoic29ja3M1In0seyJwb3J0IjoxMDgwLCJzZXJ2ZXIiOiJiLnRlc3QiLCJ0eXBlIjoic29ja3M1In1d#A"
+  },
+  {
+    "id": "clash-nonfinite",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: .inf}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-key",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: 443, 1: a}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-recursive",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: 443, loop: &a [*a]}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-empty",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: 443, dialer-proxy: }]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-cycle",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: 443, dialer-proxy: A}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-direct",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: 443, dialer-proxy: DIRECT}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-missing",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: 443, dialer-proxy: B}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-group",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: A, type: socks5, server: a.test, port: 443, dialer-proxy: G}]\nproxy-groups: [{name: G, type: select, proxies: [DIRECT]}]",
+    "unsupported": true
+  },
+  {
+    "id": "xhttp-inherited",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"socks\",\"settings\":{\"address\":\"a.test\",\"port\":1080},\"streamSettings\":{\"network\":\"xhttp\",\"sockopt\":{\"dialerProxy\":\"B\",\"penetrate\":true},\"xhttpSettings\":{\"extra\":{\"downloadSettings\":{\"address\":\"d.test\",\"network\":\"xhttp\",\"port\":443,\"sockopt\":{},\"xhttpSettings\":{}}}}}},{\"protocol\":\"socks\",\"settings\":{\"address\":\"b.test\",\"port\":1080},\"tag\":\"B\"}]}",
+    "name": "",
+    "input": "[{\"protocol\":\"socks\",\"settings\":{\"address\":\"a.test\",\"port\":1080},\"streamSettings\":{\"network\":\"xhttp\",\"sockopt\":{\"penetrate\":true},\"xhttpSettings\":{\"extra\":{\"downloadSettings\":{\"address\":\"d.test\",\"network\":\"xhttp\",\"port\":443,\"sockopt\":{},\"xhttpSettings\":{}}}}}},{\"protocol\":\"socks\",\"settings\":{\"address\":\"b.test\",\"port\":1080},\"tag\":\"B\"}]",
+    "link": "xray://W3sicHJvdG9jb2wiOiJzb2NrcyIsInNldHRpbmdzIjp7ImFkZHJlc3MiOiJhLnRlc3QiLCJwb3J0IjoxMDgwfSwic3RyZWFtU2V0dGluZ3MiOnsibmV0d29yayI6InhodHRwIiwic29ja29wdCI6eyJwZW5ldHJhdGUiOnRydWV9LCJ4aHR0cFNldHRpbmdzIjp7ImV4dHJhIjp7ImRvd25sb2FkU2V0dGluZ3MiOnsiYWRkcmVzcyI6ImQudGVzdCIsIm5ldHdvcmsiOiJ4aHR0cCIsInBvcnQiOjQ0Mywic29ja29wdCI6e30sInhodHRwU2V0dGluZ3MiOnt9fX19fX0seyJwcm90b2NvbCI6InNvY2tzIiwic2V0dGluZ3MiOnsiYWRkcmVzcyI6ImIudGVzdCIsInBvcnQiOjEwODB9fV0"
+  },
+  {
+    "id": "xhttp-both",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"socks\",\"settings\":{\"address\":\"a.test\",\"port\":1080},\"streamSettings\":{\"network\":\"xhttp\",\"sockopt\":{\"dialerProxy\":\"B\"},\"xhttpSettings\":{\"extra\":{\"downloadSettings\":{\"address\":\"d.test\",\"network\":\"xhttp\",\"port\":443,\"sockopt\":{\"dialerProxy\":\"B\"},\"xhttpSettings\":{}}}}}},{\"protocol\":\"socks\",\"settings\":{\"address\":\"b.test\",\"port\":1080},\"tag\":\"B\"}]}",
+    "name": "",
+    "input": "[{\"protocol\":\"socks\",\"settings\":{\"address\":\"a.test\",\"port\":1080},\"streamSettings\":{\"network\":\"xhttp\",\"sockopt\":{},\"xhttpSettings\":{\"extra\":{\"downloadSettings\":{\"address\":\"d.test\",\"network\":\"xhttp\",\"port\":443,\"sockopt\":{},\"xhttpSettings\":{}}}}}},{\"protocol\":\"socks\",\"settings\":{\"address\":\"b.test\",\"port\":1080},\"tag\":\"B\"}]",
+    "link": "xray://W3sicHJvdG9jb2wiOiJzb2NrcyIsInNldHRpbmdzIjp7ImFkZHJlc3MiOiJhLnRlc3QiLCJwb3J0IjoxMDgwfSwic3RyZWFtU2V0dGluZ3MiOnsibmV0d29yayI6InhodHRwIiwic29ja29wdCI6e30sInhodHRwU2V0dGluZ3MiOnsiZXh0cmEiOnsiZG93bmxvYWRTZXR0aW5ncyI6eyJhZGRyZXNzIjoiZC50ZXN0IiwibmV0d29yayI6InhodHRwIiwicG9ydCI6NDQzLCJzb2Nrb3B0Ijp7fSwieGh0dHBTZXR0aW5ncyI6e319fX19fSx7InByb3RvY29sIjoic29ja3MiLCJzZXR0aW5ncyI6eyJhZGRyZXNzIjoiYi50ZXN0IiwicG9ydCI6MTA4MH19XQ"
+  },
+  {
+    "id": "xhttp-upload-only",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"socks\",\"settings\":{\"address\":\"a.test\",\"port\":1080},\"streamSettings\":{\"network\":\"xhttp\",\"sockopt\":{\"dialerProxy\":\"B\"},\"xhttpSettings\":{\"extra\":{\"downloadSettings\":{\"address\":\"d.test\",\"network\":\"xhttp\",\"port\":443,\"sockopt\":{},\"xhttpSettings\":{}}}}}},{\"protocol\":\"socks\",\"settings\":{\"address\":\"b.test\",\"port\":1080},\"tag\":\"B\"}]}",
+    "unsupported": true
+  },
+  {
+    "id": "xhttp-download-only",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"socks\",\"settings\":{\"address\":\"a.test\",\"port\":1080},\"streamSettings\":{\"network\":\"xhttp\",\"sockopt\":{},\"xhttpSettings\":{\"extra\":{\"downloadSettings\":{\"address\":\"d.test\",\"network\":\"xhttp\",\"port\":443,\"sockopt\":{\"dialerProxy\":\"B\"},\"xhttpSettings\":{}}}}}},{\"protocol\":\"socks\",\"settings\":{\"address\":\"b.test\",\"port\":1080},\"tag\":\"B\"}]}",
+    "unsupported": true
+  },
+  {
+    "id": "xray-native-masks",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{},\"finalmask\":{\"tcp\":[{\"type\":\"fragment\",\"settings\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"delay\":\"1-2\"}}],\"udp\":[{\"type\":\"noise\",\"settings\":{\"noise\":[{\"rand\":\"8-16\",\"delay\":\"2\"},{\"type\":\"hex\",\"packet\":\"ab\",\"delay\":\"3\"}]}}]}},\"tag\":\"renamed\"}]}",
+    "name": "",
+    "input": "[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{},\"finalmask\":{\"tcp\":[{\"type\":\"fragment\",\"settings\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"delay\":\"1-2\"}}],\"udp\":[{\"type\":\"noise\",\"settings\":{\"noise\":[{\"rand\":\"8-16\",\"delay\":\"2\"},{\"type\":\"hex\",\"packet\":\"ab\",\"delay\":\"3\"}]}}]}}}]",
+    "link": "xray://W3sicHJvdG9jb2wiOiJ2bGVzcyIsInNldHRpbmdzIjp7InZuZXh0IjpbeyJhZGRyZXNzIjoiMjAwMTpkYjg6OjEiLCJwb3J0Ijo0NDN9XX0sInN0cmVhbVNldHRpbmdzIjp7ImFscG4iOlsiaDIiLCJodHRwLzEuMSJdLCJmaW5hbG1hc2siOnsidGNwIjpbeyJzZXR0aW5ncyI6eyJkZWxheSI6IjEtMiIsImxlbmd0aCI6IjEwLTIwIiwicGFja2V0cyI6InRsc2hlbGxvIn0sInR5cGUiOiJmcmFnbWVudCJ9XSwidWRwIjpbeyJzZXR0aW5ncyI6eyJub2lzZSI6W3siZGVsYXkiOiIyIiwicmFuZCI6IjgtMTYifSx7ImRlbGF5IjoiMyIsInBhY2tldCI6ImFiIiwidHlwZSI6ImhleCJ9XX0sInR5cGUiOiJub2lzZSJ9XX0sInNvY2tvcHQiOnt9fX1d"
+  },
+  {
+    "id": "xray-freedom-redirect",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{\"dialerProxy\":\"cut\"}},\"tag\":\"main\"},{\"tag\":\"cut\",\"protocol\":\"freedom\",\"settings\":{\"fragment\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"interval\":\"1-2\"},\"redirect\":\"other.test:443\"}}]}",
+    "unsupported": true
+  },
+  {
+    "id": "xray-freedom-empty",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{\"dialerProxy\":\"cut\"}},\"tag\":\"main\"},{\"tag\":\"cut\",\"protocol\":\"freedom\",\"settings\":{}}]}",
+    "unsupported": true
+  },
+  {
+    "id": "xray-empty-reference",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"socks\",\"streamSettings\":{\"sockopt\":{\"dialerProxy\":\"\"}}},{\"tag\":\"\",\"protocol\":\"socks\"}]}",
+    "unsupported": true
+  },
+  {
+    "id": "xray-numeric-reference",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"socks\",\"streamSettings\":{\"sockopt\":{\"dialerProxy\":1}}},{\"tag\":\"1\",\"protocol\":\"socks\"}]}",
+    "unsupported": true
+  },
+  {
+    "id": "bare-utf8",
+    "scheme": "xray",
+    "invalidLink": "xray://W3t9XQ#東京"
+  },
+  {
+    "id": "bare-plus",
+    "scheme": "xray",
+    "invalidLink": "xray://W3t9XQ#a+b"
+  },
+  {
+    "id": "bare-hash",
+    "scheme": "xray",
+    "invalidLink": "xray://W3t9XQ#a#b"
+  },
+  {
+    "id": "clash-overflow-text",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, args: [1e400, 0x10000000000000000, -0x8000000000000001, 0xffffffffffffffff, 1_0e400, 0b10000000000000000000000000000000000000000000000000000000000000000, 0o2000000000000000000000, +0x8000000000000000]}]",
+    "name": "",
+    "input": "[{\"type\":\"socks5\",\"server\":\"a.test\",\"port\":1080,\"args\":[\"1e400\",\"0x10000000000000000\",\"-0x8000000000000001\",18446744073709551615,\"1_0e400\",\"0b10000000000000000000000000000000000000000000000000000000000000000\",\"0o2000000000000000000000\",\"+0x8000000000000000\"]}]",
+    "link": "mihomo://W3siYXJncyI6WyIxZTQwMCIsIjB4MTAwMDAwMDAwMDAwMDAwMDAiLCItMHg4MDAwMDAwMDAwMDAwMDAxIiwxODQ0Njc0NDA3MzcwOTU1MTYxNSwiMV8wZTQwMCIsIjBiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIwbzIwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIrMHg4MDAwMDAwMDAwMDAwMDAwIl0sInBvcnQiOjEwODAsInNlcnZlciI6ImEudGVzdCIsInR5cGUiOiJzb2NrczUifV0"
+  },
+  {
+    "id": "clash-underscores",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, args: [1_, 1__0, 0x_1, 1_e_2, 08, _1, .5_]}]",
+    "name": "",
+    "input": "[{\"type\":\"socks5\",\"server\":\"a.test\",\"port\":1080,\"args\":[1,10,1,100.0,8.0,\"_1\",\".5_\"]}]",
+    "link": "mihomo://W3siYXJncyI6WzEsMTAsMSwxMDAuMCw4LjAsIl8xIiwiLjVfIl0sInBvcnQiOjEwODAsInNlcnZlciI6ImEudGVzdCIsInR5cGUiOiJzb2NrczUifV0"
+  },
+  {
+    "id": "clash-integer-name",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, name: 1, dialer-proxy: 0443}, {type: socks5, server: b.test, port: 1080, name: 291}]",
+    "name": "1",
+    "input": "[{\"type\":\"socks5\",\"server\":\"a.test\",\"port\":1080},{\"type\":\"socks5\",\"server\":\"b.test\",\"port\":1080}]",
+    "link": "mihomo://W3sicG9ydCI6MTA4MCwic2VydmVyIjoiYS50ZXN0IiwidHlwZSI6InNvY2tzNSJ9LHsicG9ydCI6MTA4MCwic2VydmVyIjoiYi50ZXN0IiwidHlwZSI6InNvY2tzNSJ9XQ#1"
+  },
+  {
+    "id": "clash-float-name",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, name: 1e5, dialer-proxy: 1.0}, {type: socks5, server: b.test, port: 1080, name: \"1E+00\"}]",
+    "name": "1E+05",
+    "input": "[{\"type\":\"socks5\",\"server\":\"a.test\",\"port\":1080},{\"type\":\"socks5\",\"server\":\"b.test\",\"port\":1080}]",
+    "link": "mihomo://W3sicG9ydCI6MTA4MCwic2VydmVyIjoiYS50ZXN0IiwidHlwZSI6InNvY2tzNSJ9LHsicG9ydCI6MTA4MCwic2VydmVyIjoiYi50ZXN0IiwidHlwZSI6InNvY2tzNSJ9XQ#1E%2B05"
+  },
+  {
+    "id": "clash-numeric-hop-name",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, name: \"A\", dialer-proxy: 1}, {type: socks5, server: b.test, port: 1080, name: 1}]",
+    "name": "A",
+    "input": "[{\"type\":\"socks5\",\"server\":\"a.test\",\"port\":1080},{\"type\":\"socks5\",\"server\":\"b.test\",\"port\":1080}]",
+    "link": "mihomo://W3sicG9ydCI6MTA4MCwic2VydmVyIjoiYS50ZXN0IiwidHlwZSI6InNvY2tzNSJ9LHsicG9ydCI6MTA4MCwic2VydmVyIjoiYi50ZXN0IiwidHlwZSI6InNvY2tzNSJ9XQ#A"
+  },
+  {
+    "id": "clash-boolean-name",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, name: true}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-boolean-hop",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, dialer-proxy: false}, {type: socks5, server: b.test, port: 1080, name: \"false\"}]",
+    "unsupported": true
+  },
+  {
+    "id": "clash-ambiguous",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{type: socks5, server: a.test, port: 1080, dialer-proxy: 1}, {name: 1}, {name: \"1\"}]",
+    "unsupported": true
+  },
+  {
+    "id": "long-input",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"n\":1.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}]",
+    "link": "xray://W3sibiI6MX1d"
+  },
+  {
+    "id": "long-output",
+    "scheme": "xray",
+    "name": "",
+    "input": "[{\"n\":1.22222222222222222222222222222222222222222222222222222222222222222222222222222222e-320}]",
+    "link": "xray://W3sibiI6MC4wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyfV0"
+  },
+  {
+    "id": "clash-short-id",
+    "scheme": "mihomo",
+    "yaml": "proxies: [{name: 1, type: vless, server: a.test, port: 443, uuid: 00000000-0000-0000-0000-000000000001, tls: true, servername: x.test, client-fingerprint: chrome, reality-opts: {public-key: Vl19HfL05ZncotJbmutyz3Pq3OnDgD8NFaoeTP4L4NQ, short-id: 12e45678}}]",
+    "name": "1",
+    "input": "[{\"type\":\"vless\",\"server\":\"a.test\",\"port\":443,\"uuid\":\"00000000-0000-0000-0000-000000000001\",\"tls\":true,\"servername\":\"x.test\",\"client-fingerprint\":\"chrome\",\"reality-opts\":{\"public-key\":\"Vl19HfL05ZncotJbmutyz3Pq3OnDgD8NFaoeTP4L4NQ\",\"short-id\":\"12e45678\"}}]",
+    "link": "mihomo://W3siY2xpZW50LWZpbmdlcnByaW50IjoiY2hyb21lIiwicG9ydCI6NDQzLCJyZWFsaXR5LW9wdHMiOnsicHVibGljLWtleSI6IlZsMTlIZkwwNVpuY290SmJtdXR5ejNQcTNPbkRnRDhORmFvZVRQNEw0TlEiLCJzaG9ydC1pZCI6IjEyZTQ1Njc4In0sInNlcnZlciI6ImEudGVzdCIsInNlcnZlcm5hbWUiOiJ4LnRlc3QiLCJ0bHMiOnRydWUsInR5cGUiOiJ2bGVzcyIsInV1aWQiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEifV0#1"
+  },
+  {
+    "id": "xray-freedom-fragment",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{\"dialerProxy\":\"cut\"},\"finalmask\":{\"tcp\":[{\"type\":\"fragment\",\"settings\":{\"length\":\"10\",\"delay\":\"1\"}}]}},\"tag\":\"main\"},{\"tag\":\"cut\",\"protocol\":\"freedom\",\"settings\":{\"fragment\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"interval\":\"1-2\"}}}]}",
+    "name": "",
+    "input": "[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{},\"finalmask\":{\"tcp\":[{\"type\":\"fragment\",\"settings\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"delay\":\"1-2\"}},{\"type\":\"fragment\",\"settings\":{\"length\":\"10\",\"delay\":\"1\"}}]}}}]",
+    "link": "xray://W3sicHJvdG9jb2wiOiJ2bGVzcyIsInNldHRpbmdzIjp7InZuZXh0IjpbeyJhZGRyZXNzIjoiMjAwMTpkYjg6OjEiLCJwb3J0Ijo0NDN9XX0sInN0cmVhbVNldHRpbmdzIjp7ImFscG4iOlsiaDIiLCJodHRwLzEuMSJdLCJmaW5hbG1hc2siOnsidGNwIjpbeyJzZXR0aW5ncyI6eyJkZWxheSI6IjEtMiIsImxlbmd0aCI6IjEwLTIwIiwicGFja2V0cyI6InRsc2hlbGxvIn0sInR5cGUiOiJmcmFnbWVudCJ9LHsic2V0dGluZ3MiOnsiZGVsYXkiOiIxIiwibGVuZ3RoIjoiMTAifSwidHlwZSI6ImZyYWdtZW50In1dfSwic29ja29wdCI6e319fV0"
+  },
+  {
+    "id": "xray-freedom-noises",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{\"dialerProxy\":\"cut\"}},\"tag\":\"main\"},{\"tag\":\"cut\",\"protocol\":\"freedom\",\"settings\":{\"noises\":[{\"type\":\"rand\",\"packet\":\"8-16\",\"delay\":\"2\",\"applyTo\":\"all\"},{\"type\":\"hex\",\"packet\":\"ab\",\"delay\":\"3\"}]}}]}",
+    "name": "",
+    "input": "[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{},\"finalmask\":{\"udp\":[{\"type\":\"noise\",\"settings\":{\"noise\":[{\"rand\":\"8-16\",\"delay\":\"2\"},{\"type\":\"hex\",\"packet\":\"ab\",\"delay\":\"3\"}]}}]}}}]",
+    "link": "xray://W3sicHJvdG9jb2wiOiJ2bGVzcyIsInNldHRpbmdzIjp7InZuZXh0IjpbeyJhZGRyZXNzIjoiMjAwMTpkYjg6OjEiLCJwb3J0Ijo0NDN9XX0sInN0cmVhbVNldHRpbmdzIjp7ImFscG4iOlsiaDIiLCJodHRwLzEuMSJdLCJmaW5hbG1hc2siOnsidWRwIjpbeyJzZXR0aW5ncyI6eyJub2lzZSI6W3siZGVsYXkiOiIyIiwicmFuZCI6IjgtMTYifSx7ImRlbGF5IjoiMyIsInBhY2tldCI6ImFiIiwidHlwZSI6ImhleCJ9XX0sInR5cGUiOiJub2lzZSJ9XX0sInNvY2tvcHQiOnt9fX1d"
+  },
+  {
+    "id": "xray-freedom-scoped-noise",
+    "scheme": "xray",
+    "xray": "{\"outbounds\":[{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"port\":443,\"address\":\"2001:db8::1\"}]},\"streamSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"sockopt\":{\"dialerProxy\":\"cut\"}},\"tag\":\"main\"},{\"tag\":\"cut\",\"protocol\":\"freedom\",\"settings\":{\"fragment\":{\"packets\":\"tlshello\",\"length\":\"10-20\",\"interval\":\"1-2\"},\"noises\":[{\"type\":\"rand\",\"packet\":\"8-16\",\"delay\":\"2\",\"applyTo\":\"ipv6\"},{\"type\":\"hex\",\"packet\":\"ab\",\"delay\":\"3\"}]}}]}",
+    "unsupported": true
+  }
+]

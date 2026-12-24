@@ -33,6 +33,8 @@ func (e *refusal) Unwrap() error { return e.cause }
 // New and Wrap take fixed detail text; causes are never included in a verdict.
 func New(code, detail string) error { return Wrap(code, detail, nil) }
 
+func UnsupportedDocument() error { return New(Unsupported, "outbound document is not supported") }
+
 func Wrap(code, detail string, cause error) error {
 	return &refusal{code: code, detail: detail, cause: cause}
 }
