@@ -35,7 +35,7 @@ func TestParse_SharedJSON(t *testing.T) {
 	}
 	want := map[string]string{
 		"type": "ws", "headerType": "none", "host": "cdn.example.com", "path": "/vm?ed=2048",
-		"security": "tls", "sni": "sni.example.com", "alpn": "h2,http/1.1", "fp": "chrome", "allowInsecure": "1",
+		"security": "tls", "sni": "sni.example.com", "alpn": "h2,http/1.1", "fp": "chrome", "insecure": "1",
 	}
 	for k, v := range want {
 		if got := l.Params.Get(k); got != v {
@@ -159,6 +159,130 @@ func TestParse_WrongTypedFieldIsNamed(t *testing.T) {
 	_, err := Parse(sharedLink(t, map[string]any{"add": "vm.example.com", "port": "443", "id": testUUID, "tls": true}))
 	if err == nil || !strings.Contains(err.Error(), `"tls"`) {
 		t.Fatalf("err = %v, want one naming the tls field", err)
+	}
+}
+
+func TestParse_SharedJSONSecurityAndAuthority(t *testing.T) {
+	l, err := Parse(sharedLink(t, map[string]any{
+		"add": "example.com", "port": 443, "id": testUUID,
+		"net": "grpc", "host": "legacy.example.com", "authority": "auth.example.com", "mode": "multi",
+		"tls": "reality", "pbk": "public-key", "sid": "abcd", "spx": "/spider",
+		"pqv": "verify-key", "ech": "AAH+", "cs": "suite", "allowInsecure": true,
+		"fm": map[string]any{"tcp": []any{}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"security": "reality", "pbk": "public-key", "sid": "abcd", "spx": "/spider",
+		"pqv": "verify-key", "ech": "AAH+", "cs": "suite", "allowInsecure": "1",
+		"fm": `{"tcp":[]}`, "authority": "auth.example.com", "mode": "multi",
+	} {
+		if got := l.Params.Get(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestParse_SharedJSONXHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data map[string]any
+		want string
+	}{
+		{"flat", map[string]any{"xPaddingBytes": 37, "x_padding_bytes": "52", "noGRPCHeader": true, "xmux": map[string]any{"maxConcurrency": "8"}}, `{"noGRPCHeader":true,"xPaddingBytes":37,"xmux":{"maxConcurrency":"8"}}`},
+		{"snake case", map[string]any{"x_padding_bytes": "37"}, `{"xPaddingBytes":"37"}`},
+		{"nested", map[string]any{"extra": map[string]any{"headers": map[string]string{"X-Test": "a+b;50%off"}, "xPaddingBytes": "37"}, "xPaddingBytes": 52}, `{"headers":{"X-Test":"a+b;50%off"},"xPaddingBytes":"37"}`},
+		{"text", map[string]any{"extra": `{"xPaddingBytes":"37"}`}, `{"xPaddingBytes":"37"}`},
+		{"flat beside an empty nested", map[string]any{"xPaddingBytes": 37, "sit": "number", "sil": "12", "extra": map[string]any{}}, `{"sil":"12","sit":"number","xPaddingBytes":37}`},
+		{"flat beside nested", map[string]any{"xPaddingBytes": 37, "sessionIDPlacement": "path", "extra": map[string]any{"sessionPlacement": "query"}}, `{"sessionPlacement":"query","xPaddingBytes":37}`},
+		{"settings that say nothing", map[string]any{"headers": "", "xmux": map[string]any{}, "noGRPCHeader": "false", "noSSEHeader": false, "downloadSettings": map[string]any{}, "extra": map[string]any{"xPaddingBytes": ""}}, ""},
+		{"extra of another type", map[string]any{"extra": false}, ""},
+		{"extra list", map[string]any{"extra": []any{}}, ""},
+		{"extra word", map[string]any{"extra": "none"}, ""},
+		{"download without a certificate check", map[string]any{"extra": map[string]any{"xPaddingBytes": 37, "downloadSettings": map[string]any{"address": "a", "tlsSettings": map[string]any{"allowInsecure": true}}}}, `{"xPaddingBytes":37}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.data["add"], tc.data["port"], tc.data["id"] = "example.com", 443, testUUID
+			tc.data["net"], tc.data["mode"] = "splithttp", "packet-up"
+			l, err := Parse(sharedLink(t, tc.data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l.Params.Get("mode") != "packet-up" || l.Params.Get("extra") != tc.want {
+				t.Fatalf("mode = %q, extra = %q", l.Params.Get("mode"), l.Params.Get("extra"))
+			}
+		})
+	}
+}
+
+func TestParse_SharedJSONMode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+		want   string
+	}{
+		{"Xboard names the network in type", map[string]any{"net": "xhttp", "type": "xhttp", "mode": "stream-up"}, "stream-up"},
+		{"HiddifyPanel names no mode", map[string]any{"net": "xhttp", "type": "none"}, ""},
+		{"Marzban names it in type", map[string]any{"net": "xhttp", "type": "packet-up"}, "packet-up"},
+		{"a mode no client knows", map[string]any{"net": "xhttp", "type": "none", "mode": "connect"}, ""},
+		{"Marzban's multi beside a header type", map[string]any{"net": "grpc", "type": "none", "mode": "multi"}, "multi"},
+		{"3x-ui's multi", map[string]any{"net": "grpc", "type": "multi", "mode": "gun"}, "multi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.fields["add"], tc.fields["port"], tc.fields["id"] = "example.com", 443, testUUID
+			l, err := Parse(sharedLink(t, tc.fields))
+			if err != nil || l.Params.Get("mode") != tc.want {
+				t.Fatalf("mode = %q, err = %v, want %q", l.Params.Get("mode"), err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParse_SharedJSONOptionalSettings(t *testing.T) {
+	for _, tc := range []struct {
+		key  string
+		in   any
+		want string
+	}{
+		{"fragment", "10-20,10-20,tlshello", "10-20,10-20,tlshello"},
+		{"heartbeatPeriod", 17, "17"},
+		{"heartbeatPeriod", "often", ""},
+		{"allow_insecure", true, "1"},
+		{"allow_insecure", 1, "1"},
+		{"allowInsecure", false, ""},
+		{"allowInsecure", []any{}, ""},
+		{"ech", "https://1.1.1.1/dns-query", "https://1.1.1.1/dns-query"},
+		{"ech", false, ""},
+		{"ech", "", ""},
+		{"ech", map[string]any{}, ""},
+		{"ech", true, "true"},
+		{"ech", "1", "1"},
+		{"ech", "not a list", "not a list"},
+		{"ech", []any{"https://1.1.1.1/dns-query"}, `["https://1.1.1.1/dns-query"]`},
+		{"sid", []any{}, ""},
+		{"pbk", []any{}, ""},
+		{"authority", []any{}, ""},
+		{"fm", false, ""},
+		{"fm", []any{}, ""},
+	} {
+		l, err := Parse(sharedLink(t, map[string]any{
+			"add": "example.com", "port": 443, "id": testUUID, "net": "ws", "tls": "tls", tc.key: tc.in,
+		}))
+		if err != nil || l.Params.Get(tc.key) != tc.want {
+			t.Errorf("%s %v = %q, err = %v, want %q", tc.key, tc.in, l.Params.Get(tc.key), err, tc.want)
+		}
+	}
+}
+
+func TestParse_SharedJSONErrorKeepsValuesOut(t *testing.T) {
+	_, err := Parse(sharedLink(t, map[string]any{
+		"add": "example.com", "port": "port-secret", "aid": "aid-secret", "id": testUUID,
+		"fm": []string{"mask-secret"}, "pqv": map[string]string{"key": "key-secret"},
+		"net": "xhttp", "extra": []string{"extra-secret"},
+	}))
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("expected an error without field values, got %v", err)
 	}
 }
 

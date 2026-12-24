@@ -5,10 +5,13 @@
 package vmesslink
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,9 +34,16 @@ type Link struct {
 	Cipher  string // the link's own value, "auto" when it names none
 	// Params holds the transport and TLS settings under the URI form's keys
 	// whichever form the link came in: type (tcp | kcp | ws | h2 | quic |
-	// grpc | httpupgrade | xhttp), headerType, host, path, serviceName,
-	// authority, mode, seed, security, sni, alpn, fp, allowInsecure, pcs, vcn.
+	// grpc | httpupgrade | xhttp), extra, and the TLS and REALITY options.
 	Params url.Values
+}
+
+// ChecksCertificateAnyway reports a link that asks for no certificate check
+// where no engine can skip it: only xray carries VMess over XHTTP, and it always
+// checks. Its server still answers when the certificate is good.
+func (l Link) ChecksCertificateAnyway() bool {
+	return l.Params.Get("type") == "xhttp" && l.Params.Get("security") == "tls" &&
+		strings.TrimSpace(l.Params.Get("pcs")) == "" && sharelink.SkipsVerification(l.Params)
 }
 
 func IsLink(link string) bool {
@@ -94,22 +104,17 @@ func parseJSON(payload string) (Link, error) {
 		return Link{}, errors.New("vmess: the base64 payload is not a JSON object")
 	}
 	var errs []error
-	// v2rayN writes numbers as strings or as numbers, depending on version.
 	field := func(key string) string {
-		raw, ok := fields[key]
-		if !ok || string(raw) == "null" {
-			return ""
+		value, ok := scalar(fields[key])
+		if !ok {
+			errs = append(errs, fmt.Errorf("vmess: JSON field %q is neither a string nor a number", key))
 		}
-		var s string
-		if json.Unmarshal(raw, &s) == nil {
-			return strings.TrimSpace(s)
-		}
-		var n json.Number
-		if json.Unmarshal(raw, &n) == nil {
-			return n.String()
-		}
-		errs = append(errs, fmt.Errorf("vmess: JSON field %q is neither a string nor a number", key))
-		return ""
+		return value
+	}
+	// A server answers without these, so a value of another type is left out.
+	optional := func(key string) string {
+		value, _ := scalar(fields[key])
+		return value
 	}
 
 	// The fields of v2rayN's share-link JSON (its wiki, "分享链接格式说明(ver
@@ -127,7 +132,7 @@ func parseJSON(payload string) (Link, error) {
 	}
 	if aid := field("aid"); aid != "" {
 		if l.AlterID, err = strconv.Atoi(aid); err != nil || l.AlterID < 0 {
-			errs = append(errs, fmt.Errorf("vmess: invalid alterId %q", aid))
+			errs = append(errs, errors.New("vmess: invalid alterId"))
 		}
 	}
 	l.Port, err = port(field("port"))
@@ -145,29 +150,165 @@ func parseJSON(payload string) (Link, error) {
 	case "grpc":
 		set("serviceName", field("path"))
 		set("authority", field("host"))
-		set("mode", field("type"))
+		set("authority", optional("authority"))
+		// The multi mode stands in type (v2rayN, 3x-ui) or in mode (Marzban).
+		mode := field("type")
+		if strings.EqualFold(optional("mode"), "multi") {
+			mode = "multi"
+		}
+		set("mode", mode)
 	case "kcp":
 		set("seed", field("path"))
 		set("headerType", field("type"))
 	case "xhttp":
 		set("host", field("host"))
 		set("path", field("path"))
-		set("mode", field("type"))
+		// Panels name the mode in type, or the network there and the mode in
+		// mode. Without either the client chooses.
+		for _, mode := range []string{field("type"), optional("mode")} {
+			if slices.Contains(xhttpModes, mode) {
+				set("mode", mode)
+				break
+			}
+		}
+		set("extra", xhttpExtra(fields))
 	default:
 		set("headerType", field("type"))
 		set("host", field("host"))
 		set("path", field("path"))
 	}
 	set("security", field("tls"))
-	set("sni", field("sni"))
-	set("alpn", field("alpn"))
-	set("fp", field("fp"))
-	set("allowInsecure", field("insecure"))
-	set("pcs", field("pcs"))
-	set("vcn", field("vcn"))
+	for _, key := range []string{"sni", "alpn", "fp", "pcs", "vcn"} {
+		set(key, field(key))
+	}
+	for _, key := range []string{"cs", "pbk", "sid", "spx", "pqv", "fragment"} {
+		set(key, optional(key))
+	}
+	for _, key := range []string{"insecure", "allowInsecure", "allow_insecure"} {
+		if string(fields[key]) == "true" {
+			set(key, "1")
+		} else {
+			set(key, optional(key))
+		}
+	}
+	// Without ECH the server's name goes out in clear, so whatever asks for it
+	// is handed on, for the engines to refuse what they cannot do.
+	if raw := fields["ech"]; saysAnything(raw) {
+		ech, ok := scalar(raw)
+		if !ok {
+			ech = string(raw)
+		}
+		set("ech", ech)
+	}
+	if period := optional("heartbeatPeriod"); network == "ws" {
+		if _, err := strconv.ParseUint(period, 10, 32); err == nil {
+			set("heartbeatPeriod", period)
+		}
+	}
+	if mask := fields["fm"]; len(mask) != 0 && mask[0] == '{' {
+		set("fm", string(mask))
+	} else {
+		set("fm", optional("fm"))
+	}
 	set("type", network)
 	normalizeNetwork(p)
 	return l, errors.Join(errs...)
+}
+
+// scalar reads a string, or a number as text: v2rayN writes numbers either
+// way, depending on version. An absent or null value is empty.
+func scalar(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", true
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s), true
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		return n.String(), true
+	}
+	return "", false
+}
+
+// xhttpModes are the modes XHTTP clients know.
+var xhttpModes = []string{"auto", "packet-up", "stream-up", "stream-one"}
+
+// xhttpFlatKeys are the settings 3x-ui writes beside the connection fields.
+var xhttpFlatKeys = []string{
+	"headers", "noGRPCHeader", "noSSEHeader", "xPaddingBytes", "xPaddingObfsMode",
+	"xPaddingKey", "xPaddingHeader", "xPaddingPlacement", "xPaddingMethod",
+	"uplinkHTTPMethod", "sessionIDPlacement", "sessionIDKey", "sessionIDTable",
+	"sessionIDLength", "sessionPlacement", "sessionKey", "sit", "sil", "seqPlacement",
+	"seqKey", "uplinkDataPlacement", "uplinkDataKey", "uplinkChunkSize", "scMaxEachPostBytes",
+	"scMinPostsIntervalMs", "scMaxBufferedPosts", "scStreamUpServerSecs", "serverMaxHeaderBytes",
+	"xmux", "downloadSettings", "h2Params",
+}
+
+// xhttpOtherNames pairs the two names of one setting.
+var xhttpOtherNames = map[string]string{
+	"sessionIDPlacement": "sessionPlacement", "sessionPlacement": "sessionIDPlacement",
+	"sessionIDKey": "sessionKey", "sessionKey": "sessionIDKey",
+	"sessionIDTable": "sit", "sit": "sessionIDTable",
+	"sessionIDLength": "sil", "sil": "sessionIDLength",
+}
+
+// xhttpExtra joins the XHTTP settings of a link: those nested in extra, as an
+// object or as its text, and for what it does not name the flat ones.
+func xhttpExtra(fields map[string]json.RawMessage) string {
+	raw := fields["extra"]
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		raw = json.RawMessage(text)
+	}
+	var nested map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &nested)
+	extra := make(map[string]json.RawMessage)
+	for key, value := range nested {
+		if saysAnything(value) {
+			extra[key] = value
+		}
+	}
+	flat := make(map[string]json.RawMessage)
+	add := func(key string, value json.RawMessage) {
+		if saysAnything(value) && extra[key] == nil && extra[xhttpOtherNames[key]] == nil {
+			flat[key] = value
+		}
+	}
+	add("xPaddingBytes", fields["x_padding_bytes"])
+	for _, key := range xhttpFlatKeys {
+		add(key, fields[key])
+	}
+	maps.Copy(extra, flat)
+	if skipsDownloadCheck(extra["downloadSettings"]) {
+		delete(extra, "downloadSettings")
+	}
+	if len(extra) == 0 {
+		return ""
+	}
+	joined, _ := json.Marshal(extra)
+	return string(joined)
+}
+
+// saysAnything reports whether a value differs from the setting left out.
+func saysAnything(raw json.RawMessage) bool {
+	switch string(raw) {
+	case "", "null", "false", `""`, `"false"`:
+		return false
+	}
+	return len(raw) < 2 || raw[0] != '{' && raw[0] != '[' || len(bytes.TrimSpace(raw[1:len(raw)-1])) != 0
+}
+
+// skipsDownloadCheck reports whether a download asks for no certificate check.
+// No engine offers that, and the server answers a download on the upload's
+// connection too.
+func skipsDownloadCheck(raw json.RawMessage) bool {
+	var download struct {
+		TLSSettings struct{ AllowInsecure bool }
+	}
+	_ = json.Unmarshal(raw, &download)
+	return download.TLSSettings.AllowInsecure
 }
 
 // normalizeNetwork puts the network under its one name and lowercases the
@@ -203,7 +344,7 @@ func canonicalNetwork(network string) string {
 func port(s string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimSpace(s))
 	if err != nil || n <= 0 || n > 65535 {
-		return 0, fmt.Errorf("vmess: invalid port %q", s)
+		return 0, errors.New("vmess: invalid port")
 	}
 	return n, nil
 }

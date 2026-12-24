@@ -4,6 +4,7 @@ package xrayconfig
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/url"
@@ -215,6 +216,34 @@ func TestCheckLinkDoesNotUseTheStartupResolver(t *testing.T) {
 	t.Cleanup(func() { lookupIPv4 = old })
 	if _, err := CheckLink("vless://"+testVMessUUID+"@no-lookup.invalid:1?security=tls", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVMessSharedJSONXHTTPErrorKeepsValuesOut(t *testing.T) {
+	for _, tt := range []struct{ extra, secret string }{
+		{`{"sessionIDPlacement":"private-option-value"}`, "private-option-value"},
+		{`{"serverMaxHeaderBytes":9876543210123}`, "9876543210123"},
+	} {
+		_, err := CheckLink(vmessShared(t, map[string]any{"net": "xhttp", "extra": tt.extra}), "")
+		if err == nil || strings.Contains(err.Error(), tt.secret) {
+			t.Fatalf("expected a safe XHTTP build error, got %v", err)
+		}
+	}
+}
+
+func TestBuildErrorBesideXHTTPNamesItsCause(t *testing.T) {
+	t.Setenv("XRAY_LOCATION_ASSET", t.TempDir())
+	ob, _, err := outboundFromLink(testVLESSLink+"security=tls&type=xhttp&path=/x", OutboundTag, keepHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg xrayConf.Config
+	if err := json.Unmarshal([]byte(`{"routing":{"rules":[{"domain":["geosite:none"],"outboundTag":"direct"}]}}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.OutboundConfigs = []xrayConf.OutboundDetourConfig{*ob}
+	if _, err := BuildCoreConfig(&cfg, []string{OutboundTag}, ""); err == nil || !strings.Contains(err.Error(), "geosite") {
+		t.Fatalf("err = %v, want one naming the missing geosite file", err)
 	}
 }
 
