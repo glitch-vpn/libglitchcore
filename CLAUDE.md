@@ -375,24 +375,48 @@ Keep an empty general DNS list empty in session options so a change or
 rollback can distinguish it from an explicit choice of Cloudflare.
 `routeQueries` sends a server's own name to the general resolvers outside
 the tunnel in all three modes. When the list is empty, even if the caller
-set `directServers`, `DefaultServerResolvers` supplies the list. On Android
-and Windows mihomo asks Cloudflare and Google in parallel. Both can see
-the server's name. If an A query is still open one second later, the
-device's DNS joins it. Either public answer can still win. A negative
-or incorrect reply can win too. Linux keeps Cloudflare alone. Keep these
-server defaults separate from app, direct and bootstrap DNS.
+set `directServers`, `DefaultServerResolvers` supplies the list: on Android
+and Windows the core's own client, `easytier://servers`, and on Linux
+Cloudflare alone. Keep these server defaults separate from app, direct and
+bootstrap DNS.
+
+`serverNames.mihomoServer` asks Cloudflare over HTTPS, and Google beside it once
+Cloudflare failed or was silent for half a second, since a network can answer the
+plain questions itself. The device's DNS joins at once when they give no
+address, else after a second, or three while the link reads down. The plain
+questions go out only where HTTPS fails, or a quarter of a second before the
+device's. A server that does not prove who it is (`mihomoconfig.ServerNames`:
+SOCKS, VLESS in the clear, TLS that is not checked) and one that is not the
+session's are asked for in plain first and the device a second later: a router
+may answer for its own network there, and another address would get the
+credentials. Only A queries go to the device.
+
+Every session's config gets a client under a name of its own
+(`easytier://servers-3`, `bindServerResolver`). A lookup is admitted and ended with
+the session's other DNS work, since a Hysteria2 dial waiting on it holds a lock
+that a reset needs. The question itself goes on for whoever asks next. A name
+with no address is an empty reply, since mihomo repeats a question that failed.
+
+### How often a server's name is asked for
+
+`engineSession.names` keeps what each name led to for both engines, over dials,
+retries and resets. An address serves for a minute, or its TTL from an encrypted
+resolver. A name that gave none is asked for again after one second and then after
+twice as long each time, up to a quarter of an hour, or a minute while nobody
+answers at all. While the link reads down a name with an address is asked for at
+the same distances, since the address may be the wrong one. An older address
+serves where the new question fails. `forget` drops everything when the network
+beneath changes and when the session ends. A reset on the liveness schedule does
+not.
+
+### Lookups outside a session
 
 `easytier://device` in a debug log means the device resolver. Mihomo logs
-the client when the race starts, before the delay. The core registers it
-through `dns.RegisterEasyTierDnsClient`: once for lookups outside a
-session, and for each session the core's tunnel feeds under a name of its
-own (`easytier://device-3`), which `bindDNS` puts into the parsed config.
-A session's lookup is admitted and ended with its other DNS work, since a
-Hysteria2 dial waiting on it holds a lock that a reset needs. The client
-uses `lookupDevice`, drops known fake addresses, `0.0.0.0` and loopback, and
-gives real answers a 60-second TTL. An empty result must be an error so
-the public clients can still answer. Return on cancellation even if the
-device read is blocked. Mihomo waits for every client to return.
+the client when the race starts, before the delay. The client drops known fake
+addresses, `0.0.0.0` and loopback, and gives real answers a 60-second TTL. An
+empty result must be an error so the public clients can still answer. Return on
+cancellation even if the device read is blocked. Mihomo waits for every client
+to return.
 
 `MeasurePings` and `OpenLinkRelay` carry no DNS selection. A mihomo dial
 uses the running config's server resolver in the same process. Before a
@@ -402,24 +426,13 @@ once in `mihomoconfig` before any dial. On Windows and Linux it uses the
 device's resolvers and fails if none is available. The upstream singleton
 would then ask public servers of its own.
 
-Android uses the same public pair and delayed device lookup outside a
-session, regardless of the saved DNS choice. A chain can already dial its
+Android asks Cloudflare and Google in plain and the device a second later
+outside a session, regardless of the saved DNS choice. A chain can already dial its
 first hop during the build, so `UseSessionDNS` gives this resolver the
 session's general list before building. `mihomoRun.close` restores the
 previous resolver even on failure. Never put session choices into CMFA's
 process-wide `UpdateSystemDNS` list. An explicit `system://` on CMFA has
 no device servers to ask.
-
-### How often a server's name is asked for
-
-`engineSession.names` keeps what each name led to over dials,
-retries and resets. An address serves for a minute. A name that gave none is asked for again after one second and then after
-twice as long each time, up to a quarter of an hour, or a minute while nobody
-answers at all. While the link reads down a name with an address is asked for at
-the same distances, since the address may be the wrong one. An older address
-serves where the new question fails. `forget` drops everything when the network
-beneath changes and when the session ends. A reset on the liveness schedule does
-not.
 
 ### Server sockets (Windows)
 

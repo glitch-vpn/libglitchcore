@@ -665,7 +665,7 @@ func TestSessionChange_MihomoServerResolvers(t *testing.T) {
 	}
 	want := []string{"1.1.1.1"}
 	if runtime.GOOS == "android" || runtime.GOOS == "windows" {
-		want = append(want, "8.8.8.8", "easytier://device")
+		want = []string{"easytier://servers"}
 	}
 	for _, run := range []*mihomoRun{automatic, restored} {
 		if got := run.session.opts.dns.Servers; len(got) != 0 {
@@ -675,8 +675,8 @@ func TestSessionChange_MihomoServerResolvers(t *testing.T) {
 			t.Errorf("server resolvers = %v, want %v", got, want)
 		}
 		servers := run.config.DNS.ProxyServerNameserver
-		if len(want) == 3 && (len(servers) != 3 || servers[2].Net != "easytier" || run.deviceResolver == "" || servers[2].Addr != run.deviceResolver || servers[2].ProxyAdapter != nil) {
-			t.Errorf("expected the run's device resolver %q, got %v", run.deviceResolver, servers)
+		if want[0] != "1.1.1.1" && (len(servers) != 1 || run.serverResolver == "" || servers[0].Addr != run.serverResolver || servers[0].ProxyAdapter != nil) {
+			t.Errorf("expected the run's resolver %q, got %v", run.serverResolver, servers)
 		}
 	}
 }

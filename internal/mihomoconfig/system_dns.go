@@ -21,7 +21,8 @@ func systemNameservers(goos string) []dns.NameServer {
 	if goos != "android" {
 		return []dns.NameServer{{Net: "system"}}
 	}
-	servers, err := dns.ParseNameServer(DefaultServerResolvers(goos))
+	// Mihomo starts all clients together. The device client waits one second.
+	servers, err := dns.ParseNameServer([]string{dnsconfig.DefaultResolver, dnsconfig.SecondResolver, "easytier://" + DeviceResolverName})
 	if err != nil {
 		panic(err) // Only built-in addresses reach this parser.
 	}

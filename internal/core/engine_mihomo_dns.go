@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/resolver"
@@ -133,9 +132,8 @@ func (r *mihomoRun) bindDNS(config *mihomoConfig.Config) error {
 	for _, servers := range lists {
 		for i := range servers {
 			server := &servers[i]
-			if server.Net == "easytier" && server.Addr == mihomoconfig.DeviceResolverName {
-				server.Addr = r.deviceResolverName()
-				continue
+			if server.Net == "easytier" {
+				continue // the core's own (bindServerResolver)
 			}
 			name := server.ProxyName
 			if exits[name] == nil {

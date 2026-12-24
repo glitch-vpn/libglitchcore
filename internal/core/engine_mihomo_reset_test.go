@@ -161,6 +161,9 @@ func TestMihomoResetKeepsPoolMembersNamedByHostAlive(t *testing.T) {
 	if err := run.build(); err != nil {
 		t.Fatal(err)
 	}
+	if proves, _ := s.names.proves("a.test"); !proves {
+		t.Error("the session does not know its servers' names")
+	}
 	port := probedServer(t)
 	for i, member := range run.raw.Proxy {
 		run.raw.Proxy[i] = map[string]any{"name": member["name"], "type": "socks5", "server": member["server"], "port": port}
