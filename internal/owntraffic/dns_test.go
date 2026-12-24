@@ -160,7 +160,7 @@ func TestDoHBodyReadTimeoutReportsUnavailable(t *testing.T) {
 	defer fixture.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(fixture.Certificate())
-	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+	dial := func(context.Context, string, string) (net.Conn, error) {
 		client, remote := net.Pipe()
 		go func() {
 			defer remote.Close()
@@ -178,7 +178,8 @@ func TestDoHBodyReadTimeoutReportsUnavailable(t *testing.T) {
 			}
 			// net.Pipe has delivered the TLS record containing the headers and partial body.
 			_ = client.SetReadDeadline(time.Now())
-			<-ctx.Done()
+			// Closing the connection writes a TLS alert, which net.Pipe holds until it is read.
+			_, _ = io.Copy(io.Discard, remote)
 		}()
 		return client, nil
 	}
