@@ -151,7 +151,6 @@ func TestTierEntries_SpecificFirst(t *testing.T) {
 		"direct x.ru",
 		"proxy vk.ru",
 		"proxy x.ru",
-		"direct ru",
 		"proxy 10.1.2.3",
 		"direct 10.1.0.0/16",
 		"block 10.0.0.0/8",
@@ -159,12 +158,41 @@ func TestTierEntries_SpecificFirst(t *testing.T) {
 		"proxy ^a",
 		"block ads",
 		"direct ru",
+		"direct ru",
 		"proxy ru",
 		"direct Tool.exe",
 		"proxy App.exe",
 	}
 	if g, w := strings.Join(got, "\n"), strings.Join(want, "\n"); g != w {
 		t.Fatalf("Entries =\n%s\nwant\n%s", g, w)
+	}
+}
+
+// A suffix of one label is a country's whole zone and ranks as a category does,
+// so an ads category blocks the ad hosts of a country sent direct. A longer
+// suffix still names a site.
+func TestTierEntries_OneLabelSuffixRanksAsACategory(t *testing.T) {
+	order := func(tier Tier) string {
+		var got []string
+		for _, e := range tier.Entries() {
+			got = append(got, e.Target+" "+e.Value)
+		}
+		return strings.Join(got, ", ")
+	}
+	for _, c := range []struct {
+		name string
+		tier Tier
+		want string
+	}{
+		{"a blocked category", Tier{Block: []string{"geosite:ads"}, Direct: []string{"domain:by", "geoip:by"}}, "block ads, direct by, direct by"},
+		{"a blocked keyword", Tier{Block: []string{"keyword:ads"}, Direct: []string{".by."}}, "block ads, direct by"},
+		{"a direct category", Tier{Direct: []string{"geosite:google"}, Proxy: []string{"domain:by"}}, "direct google, proxy by"},
+		{"a suffix of two labels", Tier{Block: []string{"geosite:ads"}, Direct: []string{"domain:com.tr"}}, "direct com.tr, block ads"},
+		{"an exact name of one label", Tier{Block: []string{"geosite:ads"}, Direct: []string{"full:localhost"}}, "direct localhost, block ads"},
+	} {
+		if got := order(c.tier); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
 	}
 }
 

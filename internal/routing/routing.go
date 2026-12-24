@@ -340,8 +340,9 @@ func guardSteps(run []Entry, target, to string, otherPlane []Entry) []Step {
 // Entries is the tier's entries in evaluation order, first match wins, the
 // more specific entry first: full:, domain: (more labels first), an IP or CIDR
 // (the narrower first), keyword: and regexp:, then the categories geosite: and
-// geoip: as one rank. At equal rank block beats direct beats proxy, so between
-// two categories the outcome decides. A process: entry is not a site: its
+// geoip: and a domain: of one label, a country's whole zone, as one rank. At
+// equal rank block beats direct beats proxy, so between two categories the
+// outcome decides. A process: entry is not a site: its
 // block leads the tier and its direct or proxy closes it. Breadth splits only entries that can overlap (a
 // domain: by labels, a CIDR by prefix), so xray keeps few field rules. Entries
 // Classify refuses are left out.
@@ -397,7 +398,11 @@ func (e Entry) evaluationKey() [4]int {
 	case KindDomainFull:
 		return [4]int{1, 0, 0, outcome}
 	case KindDomainSuffix:
-		return [4]int{1, 1, -strings.Count(e.Value, "."), outcome}
+		dots := strings.Count(e.Value, ".")
+		if dots == 0 {
+			return [4]int{1, 4, 0, outcome}
+		}
+		return [4]int{1, 1, -dots, outcome}
 	case KindIPCIDR:
 		return [4]int{1, 2, hostBits(e.Value), outcome}
 	case KindDomainKeyword, KindDomainRegex:
