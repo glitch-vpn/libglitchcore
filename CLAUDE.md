@@ -130,8 +130,8 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 500–507 | Engine lifecycle | text; `[<engine>] <what>`. 504 ends with `: TUN still open` when the tunnel did not close within the stop's 5 s: an old reader can still take packets from the platform's TUN |
 | 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first) and the service has answered, so what was set on the service is to be set again |
 | 509 | ServiceGone | text `[service] Gone`; Windows client builds: the service process that took the client's last subscription or engine start is no longer the service's (not running, uninstalled, or another process id). Once for each process, within half a second of its end, and before 508 when another process took its place. A pipe that breaks, is busy or refuses access with the same process behind it says nothing. It tells nothing about a session: the caller asks `EngineIsRunning` |
-| 510 | SessionSwapEvent | `{"id","instance","revision","phase","engine","from"[,"reason","text"]}` — see *Changing the session* |
-| 511 | SessionSnapshotEvent | `{"instance","revision","engine"[,"open","last"]}` — the session and its latest change, after every 501: a start's, a replay's and an "already running"; also the end of a replay when no session runs |
+| 510 | SessionSwapEvent | `{"id","instance","revision","phase","engine","from"[,"reason","text","swapOf"]}` — see *Changing the session* |
+| 511 | SessionSnapshotEvent | `{"instance","revision","engine"[,"open","last","swapOf"]}` — the session and its latest change, after every 501: a start's, a replay's and an "already running"; also the end of a replay when no session runs |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
 | 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
 
@@ -252,12 +252,17 @@ a new session under a standing tunnel. The ID is 1 to 64 ASCII letters, digits,
 underscores or hyphens. The library and the Windows service both advertise
 `sessionSwapId`. A missing or malformed ID or unsupported service gives 3.
 
-`swapOf` names the one session the change is for, by its mark:
-`<instance>:<revision>` of the 511 that names an engine, or of the last 510
-`switched`, or `failed` with reason `start`. Every start, stop, change and rollback moves the
-revision. When another session runs, none does, the mark is empty or
-malformed, or any change is under way, the answer is 3, before the options are
-judged: no event is sent, and the running engine and the open change stay as
+`swapOf` names the one session the change is for, by its mark. The core gives
+the mark itself (`usableMark`): a 511, and a 510 that ends a change, carry
+`swapOf`, the string to send back, while a change of that session would be
+taken. The field is absent while a change is open, with no session, for a proxy
+session and in the tun2socks variant, and never in `open` or `last`. A client
+keeps the field of the last of these events and forgets it at every 500 to 504
+and at 508 and 509; it builds no mark of its own. Every start, stop, change and rollback
+moves the mark, and an event with the new one, or one of those, follows; that of
+a lost tunnel comes once the tunnel is closed. When another session runs, none
+does, the mark is empty or malformed, or any change is under way, the answer is
+3, before the options are judged: no event is sent, and the running engine and the open change stay as
 they are. Compared under `turn`, where the change begins, so nothing comes in
 between. Such a caller does not stop and start on a 3. The library and the
 service advertise `sessionSwapOf`; the library answers 3 itself for a service

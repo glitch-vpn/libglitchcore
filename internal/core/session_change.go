@@ -52,6 +52,7 @@ type sessionSwapEvent struct {
 	From     string `json:"from"`
 	Reason   string `json:"reason,omitempty"`
 	Text     string `json:"text,omitempty"`
+	SwapOf   string `json:"swapOf,omitempty"`
 }
 
 // sessionChange is one request to change the session, from then until it is
@@ -93,10 +94,21 @@ func (x *CoreController) swapSource() string {
 }
 
 // sessionMark names the running session among all that this controller has:
-// every start, stop, change and rollback moves it. A client builds it from a 510
-// or a 511. The caller holds turn.
+// every start, stop, change and rollback moves it. The caller holds turn.
 func (x *CoreController) sessionMark() string {
 	return fmt.Sprintf("%s:%d", x.swapSource(), x.swapRevision)
+}
+
+// usableMark is the mark a client is given with a 510 or a 511. It is empty
+// while no change can be taken: with no session, for a proxy, with a change
+// open. A change that names it can still get 3 for what it asks. The caller
+// holds turn.
+func (x *CoreController) usableMark() string {
+	s := x.current.Load()
+	if !sessionSwapSupported || !x.connected(s) || s.opts.proxyPort > 0 || x.change != nil {
+		return ""
+	}
+	return x.sessionMark()
 }
 
 // mayChange: the session a change names, if any, is the one that runs, with no
@@ -123,6 +135,7 @@ type sessionSnapshot struct {
 	Engine   string            `json:"engine"`
 	Open     *sessionSwapEvent `json:"open,omitempty"`
 	Last     *sessionSwapEvent `json:"last,omitempty"`
+	SwapOf   string            `json:"swapOf,omitempty"`
 }
 
 // emitOwedEnd is the snapshot a replay is still owed once no session runs. The
@@ -135,7 +148,7 @@ func (x *CoreController) emitOwedEnd() {
 
 func (x *CoreController) emitSessionSnapshot(engine string) {
 	x.snapshotPending = false
-	snapshot := sessionSnapshot{Instance: x.swapSource(), Revision: x.swapRevision, Engine: engine, Last: x.lastSwap}
+	snapshot := sessionSnapshot{Instance: x.swapSource(), Revision: x.swapRevision, Engine: engine, Last: x.lastSwap, SwapOf: x.usableMark()}
 	if x.change != nil {
 		snapshot.Open = &x.change.opening
 	}
@@ -150,7 +163,10 @@ func (x *CoreController) emitSessionSwap(event sessionSwapEvent) {
 		if event.Phase == swapSwitching {
 			x.change.opening = event
 		} else {
-			x.lastSwap = &event
+			// A replay repeats it when its mark may be of the past.
+			last := event
+			x.lastSwap = &last
+			event.SwapOf = x.usableMark()
 		}
 	}
 	payload, _ := json.Marshal(event)
