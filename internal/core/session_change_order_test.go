@@ -441,6 +441,81 @@ func TestSessionChange_ThatNeedsAnotherTunnelAsksForAReplace(t *testing.T) {
 	}
 }
 
+// Connected is followed by the session's snapshot. Its state comes again only
+// for a replay that is owed.
+func TestSessionSnapshot_FollowsConnected(t *testing.T) {
+	for _, owed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a replay owed %v", owed), func(t *testing.T) {
+			x := new(CoreController)
+			t.Cleanup(x.closeCurrent)
+			var codes []int32
+			setStatusSink(func(code int32, _ string) {
+				if code == EngineConnected || code == ServerEvent || code == SessionSnapshotEvent {
+					codes = append(codes, code)
+				}
+			})
+			t.Cleanup(func() { setStatusSink(nil) })
+			s := x.standIn("xray", 0)
+			s.serverSelJSON.Store("{}")
+			want := []int32{EngineConnected, SessionSnapshotEvent}
+			if owed {
+				x.replaySession()
+				want = []int32{EngineConnected, ServerEvent, SessionSnapshotEvent}
+			}
+			x.finishStart(s, nil)
+			if !slices.Equal(codes, want) {
+				t.Fatalf("events %v, want %v", codes, want)
+			}
+		})
+	}
+}
+
+// A start of the session already running gives its mark, and names the change
+// under way.
+func TestSessionSnapshot_FollowsAlreadyRunning(t *testing.T) {
+	for _, open := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a change under way %v", open), func(t *testing.T) {
+			x := new(CoreController)
+			t.Cleanup(x.closeCurrent)
+			t.Cleanup(x.stopStats)
+			s := x.standIn("xray", 0)
+			s.connectedAtUnixMs.Store(1)
+			s.serverSelJSON.Store("{}")
+			x.swapRevision = 4
+			if open {
+				x.change = &sessionChange{id: "open", engine: "mihomo", from: "xray"}
+				x.emitSessionSwap(x.change.event(swapSwitching, "", ""))
+			}
+			var codes []int32
+			var snapshot sessionSnapshot
+			setStatusSink(func(code int32, raw string) {
+				if code == StatsEvent {
+					return
+				}
+				codes = append(codes, code)
+				if code == SessionSnapshotEvent {
+					if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			t.Cleanup(func() { setStatusSink(nil) })
+			if got := x.replyAlreadyRunning(s, 0); got != glitchCoreResultSuccess {
+				t.Fatalf("start = %d", got)
+			}
+			setStatusSink(nil)
+			if want := []int32{EngineAlreadyRunning, EngineConnected, ServerEvent, SessionSnapshotEvent}; !slices.Equal(codes, want) {
+				t.Fatalf("events %v, want %v", codes, want)
+			}
+			if snapshot.Engine != "xray" || snapshot.Instance != x.swapSource() || snapshot.Revision != x.swapRevision ||
+				(snapshot.Open != nil) != open || open && *snapshot.Open != x.change.opening {
+				t.Fatalf("snapshot %+v", snapshot)
+			}
+			x.change = nil
+		})
+	}
+}
+
 // The numbers a client reads are one session's: its bytes, from nothing, and
 // its time.
 func TestSessionChange_NumbersAreOneSessions(t *testing.T) {

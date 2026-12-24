@@ -198,7 +198,7 @@ func (x *CoreController) retireFailedChange(change *sessionChange, current *engi
 		message = androidTerminalSwapStatus
 	}
 	x.emitStatus(EngineError, message)
-	x.emitPendingSessionSnapshot("")
+	x.emitOwedEnd()
 }
 
 func (x *CoreController) changeStands(change *sessionChange) bool {

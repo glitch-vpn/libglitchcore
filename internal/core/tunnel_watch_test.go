@@ -278,7 +278,7 @@ func TestTunnelWatch_AStartWhileTheTunnelClosesHearsNoLoss(t *testing.T) {
 	x.settled()
 	x.finishStart(x.standIn("mihomo", mark), nil)
 	done()
-	heard.require(t, "500 [mihomo] Connecting", "501 [mihomo] Connected")
+	heard.require(t, "500 [mihomo] Connecting", "501 [mihomo] Connected", "511 mihomo")
 }
 
 // A tunnel can be lost between its opening and the report of its start.

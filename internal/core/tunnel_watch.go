@@ -122,5 +122,5 @@ func (x *CoreController) endLostTunnel(t *tunnel) {
 		return // The stop or the start reports for itself.
 	}
 	x.emitStatus(EngineError, message)
-	x.emitPendingSessionSnapshot("")
+	x.emitOwedEnd()
 }

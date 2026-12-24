@@ -445,17 +445,7 @@ func TestReplay_AskedForTwiceReachesEverySubscriber(t *testing.T) {
 	hub := newServiceEventHub()
 	_, opened := hub.addSubscriber(func() {}, false)
 	_, there := hub.addSubscriber(func() {}, false)
-	setStatusSink(func(code int32, message string) {
-		if code == StatsEvent {
-			return
-		}
-		frame, err := json.Marshal(serviceStatusEvent{Type: "status", Code: code, Message: message})
-		if err != nil {
-			t.Error(err)
-		}
-		hub.Publish(string(frame))
-	})
-	t.Cleanup(func() { setStatusSink(nil) })
+	publishStatus(t, hub)
 	heard := func(want ...int32) []string {
 		t.Helper()
 		var frames [2][]string
@@ -508,6 +498,68 @@ func TestReplay_AskedForTwiceReachesEverySubscriber(t *testing.T) {
 		return x.stopping == 0
 	})
 	heard(EngineDisconnected, SessionSnapshotEvent)
+}
+
+// publishStatus hands the hub every status event but the stats.
+func publishStatus(t *testing.T, hub *serviceEventHub) {
+	t.Helper()
+	setStatusSink(func(code int32, message string) {
+		if code == StatsEvent {
+			return
+		}
+		frame, err := json.Marshal(serviceStatusEvent{Type: "status", Code: code, Message: message})
+		if err != nil {
+			t.Error(err)
+		}
+		hub.Publish(string(frame))
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+}
+
+// A client that asked for no replay hears of the session it started, by its
+// instance and revision, over the event pipe.
+func TestEventPipe_BringsTheSnapshotOfAStart(t *testing.T) {
+	x := new(CoreController)
+	t.Cleanup(x.closeCurrent)
+	servedUser := madeUpUserSID(t, "1001")
+	access := servedAccess(t, servedUser)
+	hub := newServiceEventHub()
+	client := startEventPipe(t, hub, access, newEventPipeConnections(), injectIdentities(t), pipeCaller{user: servedUser})
+	subscribeCounted(t, client, access, 1)
+	publishStatus(t, hub)
+
+	links := func(string) ([]string, error) { return nil, nil }
+	launch := func(s *engineSession, _ *tunCopy) error {
+		s.run = idleRun{}
+		x.current.Store(s)
+		return nil
+	}
+	if got := x.startSession("xray", EngineStartRequest{}, links, launch); got != glitchCoreResultSuccess {
+		t.Fatalf("start = %d", got)
+	}
+	var snapshot sessionSnapshot
+	for _, want := range []int32{EngineConnecting, EngineConnected, SessionSnapshotEvent} {
+		var frame serviceStatusEvent
+		for frame.Type != "status" {
+			if !client.lines.Scan() {
+				t.Fatalf("no event %d: %v", want, client.lines.Err())
+			}
+			if err := json.Unmarshal(client.lines.Bytes(), &frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if frame.Code != want {
+			t.Fatalf("the client heard %d, want %d", frame.Code, want)
+		}
+		if want == SessionSnapshotEvent {
+			if err := json.Unmarshal([]byte(frame.Message), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if snapshot.Engine != "xray" || snapshot.Instance == "" || snapshot.Revision == 0 {
+		t.Fatalf("snapshot %+v", snapshot)
+	}
 }
 
 func TestNotKeptIsAckedAfterTheWrite(t *testing.T) {
