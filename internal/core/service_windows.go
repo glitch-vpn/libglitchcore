@@ -317,6 +317,8 @@ type pipeResponse struct {
 	Data  interface{} `json:"data,omitempty"`
 	// keepsSession: the command does not change ownership of the session.
 	keepsSession bool
+	// pass takes the connection over from the command loop, and answers itself.
+	pass *fetchPass
 }
 
 type glitchService struct {
@@ -483,7 +485,7 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			case <-ctx.Done():
 				return
 			case <-refreshes:
-				s.access.refresh(ctx, s.onServedUserChange, s.hideTraffic)
+				s.access.refresh(ctx, s.onServedUserChange, s.onActiveUserUnreadable)
 			}
 		}
 	}()
@@ -505,7 +507,15 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 		<-refreshDone
 	}()
 
-	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange}
+	s.answerServiceManager(ctx, cancel, r, changes, requestRefresh)
+	return
+}
+
+// answerServiceManager reports the service as running and answers until it is
+// told to stop or ctx ends. The service manager waits for each answer, so until
+// the stop nothing here waits for a lock that a command can hold for long.
+func (s *glitchService) answerServiceManager(ctx context.Context, cancel context.CancelFunc, r <-chan svc.ChangeRequest, changes chan<- svc.Status, requestRefresh func()) {
+	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange | svc.AcceptPowerEvent}
 	// A logon before session changes were accepted sends no notice.
 	requestRefresh()
 
@@ -517,6 +527,8 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 			switch c.Cmd {
 			case svc.Stop, svc.Shutdown:
 				changes <- svc.Status{State: svc.StopPending}
+				// First, as beginShutdown waits for the commands in flight.
+				endFetchPass()
 				// Before cancel, so a pipe closing on the way down does not arm a grace
 				// that races the shutdown's own stop.
 				s.beginShutdown()
@@ -526,6 +538,8 @@ func (s *glitchService) Execute(args []string, r <-chan svc.ChangeRequest, chang
 				changes <- c.CurrentStatus
 			case svc.SessionChange:
 				requestRefresh()
+			case svc.PowerEvent:
+				onPowerEvent(c.EventType)
 			default:
 			}
 		}
@@ -541,9 +555,15 @@ func (s *glitchService) onServedUserChange() {
 	s.access.disarmAppPipeGrace()
 	s.stopSessionOfAnotherUser()
 	endReplaceHold("another user is served")
+	endFetchPass()
 	s.access.armAppPipeGraceIfStarterUnsubscribed()
 	s.commandConnections.closeNotAdmitted(s.access.admitsLocked)
 	s.eventConnections.closeNotAdmitted(s.access.admitsLocked)
+}
+
+func (s *glitchService) onActiveUserUnreadable() {
+	s.hideTraffic()
+	endFetchPass()
 }
 
 // beginShutdown disarms the app-pipe grace before the pipes close. The
@@ -943,6 +963,15 @@ func handleCommandConnection(ctx context.Context, conn net.Conn, access *pipeAcc
 			refuse(caller)
 			return
 		}
+		if resp.pass != nil {
+			// What the caller wrote behind the command came before the answer.
+			if reader.Buffered() > 0 {
+				resp.pass.release()
+				return
+			}
+			resp.pass.serve(connCtx, conn, func(resp pipeResponse) { emit(resp) })
+			return
+		}
 		if !emit(resp) || errors.Is(err, io.EOF) {
 			return
 		}
@@ -1116,6 +1145,8 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 	case "replay_traffic_block":
 		ctl.replayTrafficBlock()
 		return pipeResponse{OK: true}
+	case "fetch_pass":
+		return admitFetchPass(ctl, cmd.Payload)
 	case "sync_traffic_block":
 		// Repair asks for it, and is the way out of every block.
 		endReplaceHold("the traffic block was repaired")

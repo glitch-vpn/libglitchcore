@@ -72,6 +72,7 @@ var commitTrafficBlock = commitTrafficBlockWFP
 func commitTrafficBlockWFP(req trafficBlockRequest) error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
+	endFetchPass()
 	// The SID is in the token only after a restart, and a service that is
 	// not automatic gets its persistent filters disabled by BFE. Refuse a
 	// turn-on before opening the engine: a report of off must match filters
@@ -335,6 +336,9 @@ func commitTrafficBlockRefresh(next outsideTunnelSpec, unchanged, ready bool, no
 // not open the filtering engine.
 var performTrafficBlockSync = syncTrafficBlock
 
+// openEngineToSync is replaced by a test of the sync itself.
+var openEngineToSync = openStaticWFP
+
 // syncTrafficBlock reads a block a previous process left and reinstalls it
 // in that same transaction, so a repair cannot land between the read and
 // the install and still exit 0. A failure to open the engine sets nothing
@@ -344,12 +348,13 @@ var performTrafficBlockSync = syncTrafficBlock
 func syncTrafficBlock() error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
+	endFetchPass()
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		err := errors.New("the traffic block needs an elevated service")
 		publishTrafficBlockLocked(heldOn(), heldLocal(), err, false)
 		return err
 	}
-	engine, err := openStaticWFP()
+	engine, err := openEngineToSync()
 	if err != nil {
 		publishTrafficBlockLocked(heldOn(), heldLocal(), err, false)
 		return err

@@ -93,7 +93,7 @@ internal/
   vmesslink/               # vmess:// (base64 JSON and URI) -> one shape
   proxylink/               # socks:// and http(s):// proxy links -> one shape
   pinger/                  # MeasurePings (standalone per-engine probes) and the dial through one link
-  linkrelay/               # OpenLinkRelay/CloseLinkRelay: a loopback SOCKS5 listener over that dial, no session
+  linkrelay/               # OpenLinkRelay/CloseLinkRelay: a loopback SOCKS5 listener over that dial, no session; OpenSingleUse: one for a single connection
   linkcheck/               # CheckLinks: offline per-engine link checks
   linkverdict/             # refusal codes and safe verdict details
   xraydialer/              # xray system dialer, sockets each instance dials under a tag of its own (closed with it), sweep of its gRPC/XHTTP map entries
@@ -499,6 +499,42 @@ nothing is held, the old session runs on untouched, and the caller goes on.
   as with the switch on.
 - The client refuses it (4) without the service and over a proxy session of its
   own process, and ends the service's when a proxy session takes over.
+
+### One connection past the block (Windows)
+
+`OpenFetchPass({"host","port"})` answers `{"port","user","pass"}`: a SOCKS5
+listener in the client's process for one TCP connection to that host, which the
+service opens past its own block. No filter is touched and nothing is stored.
+The feature is `fetchPass`; off Windows and in service builds it answers
+`{"error":"unsupported"}`.
+
+- What it gives away is a direct TCP stream to any public host and port, to any
+  program the command pipe admits. That it carries one request, and one the
+  user allowed, is the client's word; the service cannot see it. The same
+  programs can turn the switch off, but event 601 tells of that, so the service
+  logs one line for a pass, without the host.
+- The pass is the connection of the pipe command `fetch_pass`: it leaves the
+  command loop for good, and either end closing closes the other at once
+  (`linkrelay.Carry`). A byte sent before the answer ends it.
+- One at a time for the service, and only while the switch is on and kept, no
+  start or change is in flight, no session's link is up or unknown, and the
+  active user can be read (`mayFetchPastBlockLocked`). Privileged callers are
+  held to the same.
+- `endFetchPass` ends it, a lookup or a dial under way included, at a start, a
+  change of session, any request of `SetTrafficBlock`, a repair, another served
+  user, an active user who cannot be read, a suspend and the service's stop. It
+  takes no lock, as the loop that answers the service manager calls it, so a pass
+  is registered before its admission is checked. Two minutes end it too.
+- Unless the server closed first, an end resets the connection to it: after a
+  plain close Windows goes on sending what is queued.
+- Every socket is bound to the physical default adapter of its family, the
+  lookups' too, and a family without one is skipped: an unbound socket opens
+  inside a dead tunnel. Addresses pass `owntraffic.AllowedAddress`, and the one
+  checked is the one dialed. The time shares are in `fetch_pass.go`.
+- The listener lives ten seconds and is taken by the first client with the
+  login. A refusal comes as a SOCKS5 reply code of `ownTrafficReply`: 0x80 no
+  network, 0x81 no service or no answer from it, 0x83 refused, 0x85 only
+  addresses that are not public, 0x87 ended, 0x88 the host was not reached.
 
 ### Hotspot sharing (Windows)
 

@@ -47,7 +47,7 @@ func (d DNS) literalAddress() (netip.AddrPort, bool) {
 
 func (d DNS) eligible(allowLocal bool) bool {
 	address, ok := d.literalAddress()
-	return ok && allowedAddress(address.Addr(), allowLocal)
+	return ok && AllowedAddress(address.Addr(), allowLocal)
 }
 
 // Resolver sends DNS through dial to the checked transport address, keeping the TLS identity.
@@ -87,7 +87,7 @@ func (d DNS) resolver(dial Dial, allowLocal bool, config *tls.Config) (Lookup, e
 	if !ok || dial == nil {
 		return nil, NoEligibleRoute
 	}
-	if !allowedAddress(address.Addr(), allowLocal) {
+	if !AllowedAddress(address.Addr(), allowLocal) {
 		return nil, AddressRejected
 	}
 	target := netip.AddrPortFrom(address.Addr().Unmap(), address.Port()).String()
