@@ -966,9 +966,13 @@ func startEngine(ctl *CoreController, raw json.RawMessage) pipeResponse {
 	if proxyWithoutCredentials(req) {
 		return pipeResponse{OK: false, Error: proxyWithoutCredentialsReply}
 	}
-	if refusal := stageGeoAssets(ctl, &req); refusal != "" {
+	refusal, taken := stageGeoAssets(ctl, &req)
+	if !taken {
+		return sessionChangeResponse(glitchCoreResultReplace)
+	}
+	if refusal != "" {
 		if sessionSwapAsked(req) {
-			return sessionChangeResponse(ctl.refuseChange(payload.EngineID, req.Opts[sessionSwapIDOption], refusal))
+			return sessionChangeResponse(ctl.refuseChange(payload.EngineID, req.Opts, refusal))
 		}
 		return pipeResponse{OK: false, Error: refusal}
 	}
@@ -1037,7 +1041,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 	action := strings.ToLower(strings.TrimSpace(cmd.Action))
 	switch action {
 	case "ping":
-		return pipeResponse{OK: true, Data: map[string]any{"message": "pong", "sessionSwap": sessionSwapSupported, "sessionSwapId": sessionSwapSupported}}
+		return pipeResponse{OK: true, Data: map[string]any{"message": "pong", "sessionSwap": sessionSwapSupported, "sessionSwapId": sessionSwapSupported, "sessionSwapOf": sessionSwapSupported}}
 	case "engine_start":
 		response := startEngine(ctl, cmd.Payload)
 		if !response.OK {

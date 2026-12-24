@@ -441,6 +441,206 @@ func TestSessionChange_ThatNeedsAnotherTunnelAsksForAReplace(t *testing.T) {
 	}
 }
 
+// markedSessions gathers the mark each 510 and 511 gives.
+func markedSessions(t *testing.T, next func(int32, string)) func() string {
+	t.Helper()
+	var mu sync.Mutex
+	var mark string
+	setStatusSink(func(code int32, raw string) {
+		if code == SessionSwapEvent || code == SessionSnapshotEvent {
+			var event struct {
+				Instance string `json:"instance"`
+				Revision uint64 `json:"revision"`
+			}
+			if err := json.Unmarshal([]byte(raw), &event); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			mark = fmt.Sprintf("%s:%d", event.Instance, event.Revision)
+			mu.Unlock()
+		}
+		next(code, raw)
+	})
+	t.Cleanup(func() { setStatusSink(nil) })
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return mark
+	}
+}
+
+// A change that names a session is made of that one only. Of any other nothing
+// is touched and nothing said, whatever else the request asks for.
+func TestSessionChange_OfANamedSession(t *testing.T) {
+	for _, other := range []string{"mihomo", "xray"} { // the race detector leaves out the first
+		t.Run("xray and "+other, func(t *testing.T) { changesTheNamedSession(t, other) })
+	}
+}
+
+func changesTheNamedSession(t *testing.T, other string) {
+	r := newChangeRig(t, "xray", other)
+	mark := markedSessions(t, r.events.take)
+	r.x.replaySession()
+	first := mark()
+	ask := func(engine, server, of string, options ...string) int32 {
+		request := r.request(server)
+		request.Opts[sessionSwapOfOption] = of
+		for i := 0; i < len(options); i += 2 {
+			request.Opts[options[i]] = options[i+1]
+		}
+		return r.x.engineStart(engine, request)
+	}
+	refuses := func(name, of string) {
+		t.Helper()
+		session, run := r.x.current.Load(), r.x.current.Load().run
+		r.events.forget()
+		for _, options := range [][]string{nil, {"routingTiers", "null"}} {
+			if got := ask(other, "B", of, options...); got != glitchCoreResultReplace {
+				t.Errorf("%s: the answer is %d, want %d", name, got, glitchCoreResultReplace)
+			}
+		}
+		r.requireEvents(t)
+		if r.x.current.Load() != session || session.run != run || r.x.change != nil {
+			t.Errorf("%s: the running session was touched", name)
+		}
+	}
+	instance, _, _ := strings.Cut(first, ":")
+	for name, of := range map[string]string{
+		"an empty mark": "", "no mark": "session", "no revision": instance + ":", "a longer mark": first + "0",
+		"another instance": "another" + first[len(instance):],
+	} {
+		refuses(name, of)
+	}
+	r.requireCarries(t, "A")
+
+	r.events.forget()
+	if got := ask(other, "B", first); got != glitchCoreResultSuccess {
+		t.Fatalf("the change of the running session = %d", got)
+	}
+	r.events.waitFor(t, swapSwitched, 1)
+	second := mark()
+	refuses("the session before the change", first)
+
+	r.events.forget()
+	if got := ask("xray", "A", second, "routingTiers", "null"); got != glitchCoreResultError {
+		t.Fatalf("a request with bad options = %d", got)
+	}
+	r.events.waitFor(t, swapFailed, 1)
+	refuses("the session before the refusal", second)
+
+	r.events.forget()
+	request := r.request("A")
+	request.Config = "nonsense://new"
+	request.Opts[sessionSwapOfOption] = mark()
+	third := mark()
+	if got := r.x.engineStart(other, request); got != glitchCoreResultSuccess {
+		t.Fatalf("a change that rolls back = %d", got)
+	}
+	r.events.waitFor(t, swapFailed, 1)
+	refuses("the session before the rollback", third)
+
+	r.events.forget()
+	if got := ask("xray", "A", mark()); got != glitchCoreResultSuccess {
+		t.Fatalf("the change of the session put back = %d", got)
+	}
+	r.events.waitFor(t, swapSwitched, 1)
+	r.requireCarries(t, "A")
+}
+
+// A change that names its session does not take the place of one under way,
+// by whichever mark it names it.
+func TestSessionChange_OfANamedSessionLeavesAnOpenChange(t *testing.T) {
+	for _, step := range []string{"asked", "stopped", "prepared"} {
+		t.Run(step, func(t *testing.T) {
+			r := newChangeRig(t, "xray")
+			mark := markedSessions(t, r.events.take)
+			r.x.replaySession()
+			before := mark()
+			r.events.forget()
+			atStep(t, step, func() {
+				for _, of := range []string{before, mark()} {
+					request := r.request("A")
+					request.Opts[sessionSwapOfOption] = of
+					if got := r.x.engineStart("xray", request); got != glitchCoreResultReplace {
+						t.Errorf("a change of %s = %d, want %d", of, got, glitchCoreResultReplace)
+					}
+				}
+			})
+			if got := r.x.engineStart("xray", r.request("B")); got != glitchCoreResultSuccess {
+				t.Fatalf("change = %d", got)
+			}
+			r.events.waitFor(t, swapSwitched, 1)
+			for _, event := range r.events.all() {
+				if strings.HasPrefix(event, swapFailed) {
+					t.Errorf("the open change was ended: %v", r.events.all())
+				}
+			}
+			r.requireCarries(t, "B")
+		})
+	}
+}
+
+// A mark is of one session: neither a stop nor the next start keeps it.
+func TestSessionChange_OfANamedSessionThatEnded(t *testing.T) {
+	x := new(CoreController)
+	t.Cleanup(x.closeCurrent)
+	disconnected := make(chan struct{}, 2)
+	mark := markedSessions(t, func(code int32, _ string) {
+		if code == EngineDisconnected {
+			disconnected <- struct{}{}
+		}
+	})
+	change := func(of string) int32 {
+		return x.refuseChange("xray", map[string]string{sessionSwapIDOption: "named", sessionSwapOfOption: of}, "invalid")
+	}
+	var earlier string
+	for range 2 {
+		x.finishStart(x.standIn("xray", x.sessionGen.Load()), nil)
+		running := mark()
+		if running == "" || running == earlier {
+			t.Fatalf("Connected gave the mark %q after %q", running, earlier)
+		}
+		if got := change(earlier); got != glitchCoreResultReplace {
+			t.Errorf("a change of the session before = %d", got)
+		}
+		x.stopSession("xray")
+		if got := change(running); got != glitchCoreResultReplace {
+			t.Errorf("a change of the stopped session = %d", got)
+		}
+		<-disconnected
+		earlier = running
+	}
+	if x.lastSwap != nil {
+		t.Errorf("a change was recorded: %+v", x.lastSwap)
+	}
+}
+
+// A lost tunnel ends the session a mark names, from before it is closed.
+func TestSessionChange_OfANamedSessionThatLostItsTunnel(t *testing.T) {
+	heard := recordReplay(t)
+	table := useRouteTable(t, readWhole)
+	x := watchedController(t)
+	x.turn.Lock()
+	named := map[string]string{sessionSwapIDOption: "named", sessionSwapOfOption: x.sessionMark()}
+	x.turn.Unlock()
+	refuses := func(when string) {
+		if got := x.refuseChange("mihomo", named, "invalid"); got != glitchCoreResultReplace {
+			t.Errorf("a change %s = %d", when, got)
+		}
+	}
+	x.current.Load().run = closingRun(func() { refuses("while the tunnel closes") })
+	table.then(readMissing)
+	heard.require(t, heardTunnelLost)
+	x.settled()
+	refuses("after the loss")
+	x.finishStart(x.standIn("mihomo", x.sessionGen.Load()), nil)
+	refuses("under the next session")
+	heard.require(t, heardTunnelLost, "501 [mihomo] Connected", "511 mihomo")
+	if x.lastSwap != nil {
+		t.Errorf("a change was recorded: %+v", x.lastSwap)
+	}
+}
+
 // Connected is followed by the session's snapshot. Its state comes again only
 // for a replay that is owed.
 func TestSessionSnapshot_FollowsConnected(t *testing.T) {
@@ -813,14 +1013,14 @@ func TestSessionChange_RequiresConnected(t *testing.T) {
 	x := &CoreController{}
 	s := x.standIn("xray", 0)
 	life := recordLifecycle(t)
-	if got := x.refuseChange("xray", "early", "invalid"); got != glitchCoreResultReplace {
+	if got := x.refuseChange("xray", map[string]string{sessionSwapIDOption: "early"}, "invalid"); got != glitchCoreResultReplace {
 		t.Fatalf("change before Connected returned %d", got)
 	}
 	x.replaySession()
 	x.replyAlreadyRunning(s, 0)
 	s.connectedAtUnixMs.Store(1)
 	for _, id := range []string{"", "two words", strings.Repeat("a", 65)} {
-		if got := x.refuseChange("xray", id, "invalid"); got != glitchCoreResultReplace {
+		if got := x.refuseChange("xray", map[string]string{sessionSwapIDOption: id}, "invalid"); got != glitchCoreResultReplace {
 			t.Fatalf("change with id %q returned %d", id, got)
 		}
 	}
@@ -1013,6 +1213,16 @@ func TestSessionChange_RestoreFailureWithHeldReader(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("rollback did not try closing the TUN")
 			}
+			r.x.turn.Lock()
+			named := map[string]string{sessionSwapIDOption: "named", sessionSwapOfOption: r.x.sessionMark()}
+			r.x.turn.Unlock()
+			refusesNamed := func() {
+				t.Helper()
+				if got := r.x.refuseChange("xray", named, "invalid"); got != glitchCoreResultReplace {
+					t.Fatalf("a change of the session that is ending = %d", got)
+				}
+			}
+			refusesNamed()
 			r.x.replaySession()
 			r.requireEvents(t, "switching xray>xray")
 			if len(snapshots) != 0 {
@@ -1063,6 +1273,9 @@ func TestSessionChange_RestoreFailureWithHeldReader(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("missing settled replay after teardown")
 			}
+			heard := r.events.all()
+			refusesNamed()
+			r.requireEvents(t, heard...)
 			r.requireNothingLeft(t)
 			if !stop {
 				select {

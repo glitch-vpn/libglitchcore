@@ -252,6 +252,18 @@ a new session under a standing tunnel. The ID is 1 to 64 ASCII letters, digits,
 underscores or hyphens. The library and the Windows service both advertise
 `sessionSwapId`. A missing or malformed ID or unsupported service gives 3.
 
+`swapOf` names the one session the change is for, by its mark:
+`<instance>:<revision>` of the 511 that names an engine, or of the last 510
+`switched`, or `failed` with reason `start`. Every start, stop, change and rollback moves the
+revision. When another session runs, none does, the mark is empty or
+malformed, or any change is under way, the answer is 3, before the options are
+judged: no event is sent, and the running engine and the open change stay as
+they are. Compared under `turn`, where the change begins, so nothing comes in
+between. Such a caller does not stop and start on a 3. The library and the
+service advertise `sessionSwapOf`; the library answers 3 itself for a service
+that does not, since it would ignore the option. Without `swapOf` a change is
+of whichever session runs, and takes over an open one.
+
 - Each 510 echoes the request ID as `id`. Its `revision` increases within one
   controller `instance`. A replay repeats the opening with its original revision.
   The owner's 511 names the running `engine` (empty for none), the `open` 510

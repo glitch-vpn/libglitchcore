@@ -16,6 +16,11 @@ import (
 const sessionSwapOption = "swap"
 const sessionSwapIDOption = "swapId"
 
+// sessionSwapOfOption names the session to change by its mark (sessionMark).
+// A change with it is made of that session alone and never takes the place of
+// another change.
+const sessionSwapOfOption = "swapOf"
+
 var validSwapID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 
 func sessionSwapAsked(request EngineStartRequest) bool {
@@ -59,6 +64,20 @@ type sessionChange struct {
 	geoAssetsDir     string
 	ownTraffic       *owntraffic.Policy
 	invalid          string
+	// of is the mark of the only session the change is for, nil for whichever
+	// runs.
+	of *string
+}
+
+func newSessionChange(engine string, opts map[string]string) *sessionChange {
+	return &sessionChange{id: opts[sessionSwapIDOption], engine: engine, of: sessionSwapOf(opts)}
+}
+
+func sessionSwapOf(opts map[string]string) *string {
+	if mark, named := opts[sessionSwapOfOption]; named {
+		return &mark
+	}
+	return nil
 }
 
 func (c *sessionChange) event(phase, reason, text string) sessionSwapEvent {
@@ -71,6 +90,19 @@ func (x *CoreController) swapSource() string {
 		x.swapInstance = rand.Text()
 	}
 	return x.swapInstance
+}
+
+// sessionMark names the running session among all that this controller has:
+// every start, stop, change and rollback moves it. A client builds it from a 510
+// or a 511. The caller holds turn.
+func (x *CoreController) sessionMark() string {
+	return fmt.Sprintf("%s:%d", x.swapSource(), x.swapRevision)
+}
+
+// mayChange: the session a change names, if any, is the one that runs, with no
+// other change under way. The caller holds turn.
+func (x *CoreController) mayChange(of *string) bool {
+	return of == nil || x.change == nil && *of == x.sessionMark()
 }
 
 func (x *CoreController) clearSessionChanges() {
@@ -134,8 +166,9 @@ type changingEngine interface {
 
 // changeSession answers a start with sessionSwapOption. glitchCoreResultReplace
 // means that nothing was touched and the tunnel cannot stand through this
-// change: the caller stops the session and starts the next. Any other answer
-// comes with its events.
+// change: the caller stops the session and starts the next. With
+// sessionSwapOfOption it also means that the session named is not the one that
+// runs, or that a change is under way. Any other answer comes with its events.
 func (x *CoreController) changeSession(id string, request EngineStartRequest) int32 {
 	engine, ok := engineRegistry[id].(changingEngine)
 	current := x.current.Load()
@@ -150,7 +183,8 @@ func (x *CoreController) changeSession(id string, request EngineStartRequest) in
 		reason = "invalid config"
 		next.links, err = engine.links(request.Config)
 	}
-	change := &sessionChange{id: request.Opts[sessionSwapIDOption], engine: id, geoAssetsDir: o.geoAssetsDir}
+	change := newSessionChange(id, request.Opts)
+	change.geoAssetsDir = o.geoAssetsDir
 	if err != nil {
 		change.invalid = fmt.Sprintf("[%s] %s: %s", engineDisplayName(id), reason, logfmt.Scrub(err.Error()))
 	} else if change.ownTraffic, err = ownTrafficFromRequest(request); err != nil {
@@ -159,8 +193,10 @@ func (x *CoreController) changeSession(id string, request EngineStartRequest) in
 	return x.beginChange(change, next, engine)
 }
 
-func (x *CoreController) refuseChange(engine, id, message string) int32 {
-	return x.beginChange(&sessionChange{id: id, engine: engine, invalid: message}, nil, nil)
+func (x *CoreController) refuseChange(engine string, opts map[string]string, message string) int32 {
+	change := newSessionChange(engine, opts)
+	change.invalid = message
+	return x.beginChange(change, nil, nil)
 }
 
 // keepsTunnel: both sessions want the tunnel that stands.
@@ -171,6 +207,9 @@ func keepsTunnel(current, next engineOpts) bool {
 func (x *CoreController) beginChange(change *sessionChange, next *engineSession, engine changingEngine) int32 {
 	x.turn.Lock()
 	defer x.turn.Unlock()
+	if !x.mayChange(change.of) {
+		return glitchCoreResultReplace
+	}
 	s := x.current.Load()
 	if !sessionSwapSupported || !validSwapID.MatchString(change.id) || !x.connected(s) || s.opts.proxyPort > 0 ||
 		x.change != nil && x.change.closing != nil ||

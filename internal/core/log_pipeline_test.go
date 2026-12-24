@@ -32,9 +32,7 @@ func replaceController(t *testing.T, next *CoreController) {
 // collectEvents keeps one code and drops it; a log line needs both codes and
 // which one it travelled as.
 //
-// captureLogs wires the standard log package the way Initialize does, points
-// the status sink at a recorder, and sets the verbosity atomic directly:
-// applyStatusVerbosity would take the service-IPC branch on Windows.
+// captureLogs points the status sink at a recorder of the relayed lines.
 func captureLogs(t *testing.T, verbosity int32) func() []capturedLog {
 	t.Helper()
 	replaceController(t, &CoreController{})
@@ -54,7 +52,20 @@ func captureLogs(t *testing.T, verbosity int32) func() []capturedLog {
 		mu.Unlock()
 	})
 	t.Cleanup(func() { setStatusSink(nil) })
+	relayLogs(t, verbosity)
 
+	return func() []capturedLog {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]capturedLog(nil), got...)
+	}
+}
+
+// relayLogs wires the standard log package the way Initialize does, and sets
+// the verbosity atomic directly: applyStatusVerbosity would take the
+// service-IPC branch on Windows.
+func relayLogs(t *testing.T, verbosity int32) {
+	t.Helper()
 	prevV := atomic.LoadInt32(&statusVerbosity)
 	atomic.StoreInt32(&statusVerbosity, verbosity)
 	t.Cleanup(func() { atomic.StoreInt32(&statusVerbosity, prevV) })
@@ -66,12 +77,6 @@ func captureLogs(t *testing.T, verbosity int32) func() []capturedLog {
 		log.SetOutput(prevOut)
 		log.SetFlags(prevFlags)
 	})
-
-	return func() []capturedLog {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]capturedLog(nil), got...)
-	}
 }
 
 func assertLogs(t *testing.T, got, want []capturedLog) {
