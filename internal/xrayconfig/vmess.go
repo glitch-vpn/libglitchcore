@@ -39,11 +39,7 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	if !slices.Contains(vmessCiphers, cipher) {
 		return nil, "", linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
 	}
-	q := l.Params
-	if strings.ToLower(strings.TrimSpace(q.Get("security"))) == "reality" {
-		return nil, "", linkverdict.New(linkverdict.Unsupported, "cannot use REALITY with VMess")
-	}
-	stream, streamGap, err := buildStreamSettings(l.Host, q)
+	stream, streamGap, err := buildStreamSettings(l.Host, l.Params, true)
 	if err != nil {
 		return nil, "", fmt.Errorf("vmess: %w", err)
 	}
@@ -67,17 +63,6 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		Tag:           tag,
 		Settings:      &settingsRaw,
 		StreamSetting: stream,
-	}
-	if tls := stream.TLSSettings; tls != nil {
-		// xray takes ech as a config list or as where to query one; the
-		// switch form names neither.
-		switch ech := strings.TrimSpace(q.Get("ech")); strings.ToLower(ech) {
-		case "", "0", "false":
-		case "1", "true":
-			return nil, "", linkverdict.New(linkverdict.Invalid, "missing config list or DNS server for VMess ECH")
-		default:
-			tls.ECHConfigList = ech
-		}
 	}
 	if gap != nil {
 		return nil, "", gap

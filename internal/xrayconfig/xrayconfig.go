@@ -5,14 +5,20 @@ package xrayconfig
 
 import (
 	"context"
+	"crypto/mldsa"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/infra/conf/cfgcommon/duration"
@@ -312,7 +318,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	}
 
 	q := sharelink.ParseQuery(u.RawQuery)
-	stream, gap, err := buildStreamSettings(host, q)
+	stream, gap, err := buildStreamSettings(host, q, false)
 	if err != nil {
 		return nil, "", fmt.Errorf("vless: %w", err)
 	}
@@ -332,7 +338,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	}
 	flow := strings.TrimSpace(q.Get("flow"))
 	if (flow == "xtls-rprx-vision" || flow == "xtls-rprx-vision-udp443") && encryption == vlessencryption.None &&
-		(*stream.Network != "tcp" || stream.Security == "") {
+		(*stream.Network != "tcp" || stream.Security == "" || stream.TCPSettings != nil) {
 		return nil, "", linkverdict.New(linkverdict.Unsupported, "without VLESS encryption, VLESS Vision requires TLS or REALITY directly over TCP")
 	}
 	vlessSettings := &xrayConf.VLessOutboundConfig{
@@ -354,6 +360,56 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	return ob, host, nil
 }
 
+func httpHeader(host string, q url.Values) (*xrayConf.TCPConfig, error) {
+	// Xray picks one path and one Host independently. The whole request
+	// must fit its 8 KiB buffer or the writer panics.
+	list := func(value, fallback string) (xrayConf.StringList, int) {
+		var items xrayConf.StringList
+		longest := 0
+		for item := range strings.SplitSeq(value, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				items = append(items, item)
+				longest = max(longest, len(item))
+			}
+		}
+		if len(items) == 0 {
+			return xrayConf.StringList{fallback}, len(fallback)
+		}
+		return items, longest
+	}
+	paths, pathLen := list(q.Get("path"), "/")
+	hosts, hostLen := list(q.Get("host"), host)
+	for _, text := range slices.Concat(paths, hosts) {
+		breaksLine := func(r rune) bool { return r <= ' ' || r == 0x7f }
+		if !utf8.ValidString(text) || strings.ContainsFunc(text, breaksLine) {
+			return nil, linkverdict.New(linkverdict.Invalid, "invalid TCP HTTP header")
+		}
+	}
+	if pathLen+hostLen+len("GET  HTTP/1.1\r\nHost: \r\n\r\n") > 8192 {
+		return nil, linkverdict.New(linkverdict.Invalid, "invalid TCP HTTP header")
+	}
+	header, _ := json.Marshal(map[string]any{
+		"type": "http",
+		"request": xrayConf.AuthenticatorRequest{
+			Path: paths, Headers: map[string]*xrayConf.StringList{"Host": &hosts},
+		},
+	})
+	return &xrayConf.TCPConfig{HeaderConfig: header}, nil
+}
+
+// choosesCipherSuites tells whether a list names a suite that TLS lets a client
+// choose. Xray drops the names it does not know, and TLS 1.3 fixes its own.
+func choosesCipherSuites(list string) bool {
+	for name := range strings.SplitSeq(list, ":") {
+		for _, suite := range slices.Concat(tls.CipherSuites(), tls.InsecureCipherSuites()) {
+			if suite.Name == strings.TrimSpace(name) && suite.SupportedVersions[0] != tls.VersionTLS13 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // buildStreamSettings maps the transport (type=) and security (security=) query
 // params VLESS, Trojan and VMess links share into an xray StreamConfig. A value
 // it does not map fails the link: run as plain TCP or without TLS, it would
@@ -363,11 +419,18 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 // build goes on: the caller runs every safety check on the link first and
 // returns the gap only after them, so a link refused for its safety never
 // reads as one another engine could carry.
-func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConfig, gap, err error) {
+func buildStreamSettings(host string, q url.Values, allowECHLookup bool) (stream *xrayConf.StreamConfig, gap, err error) {
 	stream = &xrayConf.StreamConfig{}
 	switch network := strings.ToLower(strings.TrimSpace(q.Get("type"))); network {
 	case "tcp", "raw", "":
-		if header := strings.ToLower(q.Get("headerType")); header != "" && header != "none" {
+		switch strings.ToLower(q.Get("headerType")) {
+		case "", "none":
+		case "http":
+			stream.TCPSettings, err = httpHeader(host, q)
+			if err != nil {
+				return nil, nil, err
+			}
+		default:
 			gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "the TCP header type is not supported")}
 		}
 		proto := xrayConf.TransportProtocol("tcp")
@@ -376,6 +439,13 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		proto := xrayConf.TransportProtocol("websocket")
 		stream.Network = &proto
 		ws := &xrayConf.WebSocketConfig{Path: q.Get("path")}
+		if period := q.Get("heartbeatPeriod"); period != "" {
+			seconds, err := strconv.ParseUint(period, 10, 32)
+			if err != nil {
+				return nil, nil, linkverdict.New(linkverdict.Invalid, "invalid WebSocket heartbeat period")
+			}
+			ws.HeartbeatPeriod = uint32(seconds)
+		}
 		if h := q.Get("host"); h != "" {
 			ws.Host = h
 		} else {
@@ -386,7 +456,11 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 	case "grpc":
 		proto := xrayConf.TransportProtocol("grpc")
 		stream.Network = &proto
-		stream.GRPCSettings = &xrayConf.GRPCConfig{ServiceName: q.Get("serviceName")}
+		stream.GRPCSettings = &xrayConf.GRPCConfig{
+			ServiceName: q.Get("serviceName"),
+			Authority:   q.Get("authority"),
+			MultiMode:   strings.EqualFold(q.Get("mode"), "multi"),
+		}
 	case "httpupgrade":
 		proto := xrayConf.TransportProtocol("httpupgrade")
 		stream.Network = &proto
@@ -423,29 +497,25 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 	case "", "none":
 	case "tls":
 		stream.Security = "tls"
-		tls := &xrayConf.TLSConfig{}
-		sni := q.Get("sni")
-		if sni != "" {
-			tls.ServerName = sni
-		}
+		tls := &xrayConf.TLSConfig{ServerName: q.Get("sni"), Fingerprint: q.Get("fp"), CipherSuites: q.Get("cs")}
+		stream.TLSSettings = tls
 		if tls.ServerName == "" {
-			if stream.WSSettings != nil && stream.WSSettings.Host != "" {
-				tls.ServerName = stream.WSSettings.Host
-			} else if h := q.Get("host"); h != "" {
-				tls.ServerName = h
-			} else {
+			tls.ServerName = q.Get("host")
+			if stream.TCPSettings != nil {
+				tls.ServerName, _, _ = strings.Cut(tls.ServerName, ",")
+				tls.ServerName = strings.TrimSpace(tls.ServerName)
+			}
+			if tls.ServerName == "" {
 				tls.ServerName = host
 			}
 		}
 		if alpn := q.Get("alpn"); alpn != "" {
 			lst := xrayConf.StringList(strings.Split(alpn, ","))
-			stream.TLSSettings = tls
 			tls.ALPN = &lst
-		} else {
-			stream.TLSSettings = tls
 		}
-		if fp := q.Get("fp"); fp != "" {
-			tls.Fingerprint = fp
+		// An empty fingerprint selects Chrome, which ignores cipherSuites.
+		if tls.Fingerprint == "" && choosesCipherSuites(tls.CipherSuites) {
+			tls.Fingerprint = "unsafe"
 		}
 		// xray refuses allowInsecure outright since 2026-06-01.
 		if sharelink.SkipsVerification(q) {
@@ -457,24 +527,41 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		}
 		tls.PinnedPeerCertSha256 = pin
 		tls.VerifyPeerCertByName = strings.TrimSpace(q.Get("vcn"))
-		if tls.ServerName == "" {
-			if h := q.Get("host"); h != "" {
-				tls.ServerName = h
+		switch ech := strings.TrimSpace(q.Get("ech")); strings.ToLower(ech) {
+		case "", "0", "false":
+		case "1", "true":
+			return nil, nil, linkverdict.New(linkverdict.Invalid, "missing ECH config list")
+		default:
+			if echQueries(ech) {
+				if !allowECHLookup {
+					return nil, nil, linkverdict.New(linkverdict.Unsupported, "ECH requires an inline config list")
+				}
+			} else if _, err := base64.StdEncoding.DecodeString(ech); err != nil {
+				return nil, nil, linkverdict.New(linkverdict.Invalid, "invalid base64 ECH config list")
 			}
+			tls.ECHConfigList = ech
 		}
 	case "reality":
 		stream.Security = "reality"
-		r := &xrayConf.REALITYConfig{}
-		if sni := q.Get("sni"); sni != "" {
-			r.ServerName = sni
-		}
-		if pbk := q.Get("pbk"); pbk != "" {
-			r.PublicKey = pbk
-		}
+		r := &xrayConf.REALITYConfig{ServerName: q.Get("sni"), PublicKey: q.Get("pbk")}
+		// Xray quotes malformed keys and short IDs in its errors.
 		if strings.TrimSpace(r.PublicKey) == "" {
 			return nil, nil, linkverdict.New(linkverdict.Invalid, "missing public key for REALITY")
 		}
+		if key, err := base64.RawURLEncoding.DecodeString(r.PublicKey); err != nil || len(key) != 32 {
+			return nil, nil, linkverdict.New(linkverdict.Invalid, "invalid public key for REALITY")
+		}
+		if pqv := q.Get("pqv"); pqv != "" {
+			key, err := base64.RawURLEncoding.DecodeString(pqv)
+			if err != nil || len(key) != mldsa.MLDSA65PublicKeySize {
+				return nil, nil, linkverdict.New(linkverdict.Invalid, "invalid REALITY verification key")
+			}
+			r.Mldsa65Verify = pqv
+		}
 		if sid := q.Get("sid"); sid != "" {
+			if _, err := hex.DecodeString(sid); err != nil || len(sid) > 16 {
+				return nil, nil, linkverdict.New(linkverdict.Invalid, "invalid REALITY short ID")
+			}
 			r.ShortId = sid
 		}
 		if spx := q.Get("spx"); spx != "" {
@@ -565,7 +652,7 @@ func outboundFromTrojan(u *url.URL, tag string, resolve dialResolver) (*xrayConf
 		s = "tls"
 	}
 	q.Set("security", s)
-	stream, gap, err := buildStreamSettings(host, q)
+	stream, gap, err := buildStreamSettings(host, q, false)
 	if err != nil {
 		return nil, "", fmt.Errorf("trojan: %w", err)
 	}

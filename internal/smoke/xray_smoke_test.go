@@ -208,18 +208,31 @@ func managedSelfSignedCert(t *testing.T, names ...string) (certPEM, keyPEM, pin 
 
 func startXrayManagedInbound(t *testing.T, protocol, settings, stream string) int {
 	t.Helper()
-	port := freePort(t)
-	cfg := fmt.Sprintf(`{
+	return startXrayManagedInbounds(t, map[string]string{protocol: settings}, stream)[protocol]
+}
+
+// startXrayManagedInbounds runs one server with an inbound for each protocol,
+// all under the same stream, and returns their ports.
+func startXrayManagedInbounds(t *testing.T, settings map[string]string, stream string) (ports map[string]int) {
+	t.Helper()
+	ports = map[string]int{}
+	var inbounds []string
+	for protocol, settings := range settings {
+		ports[protocol] = freePort(t)
+		inbounds = append(inbounds, fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s,"streamSettings":%s}`,
+			ports[protocol], protocol, settings, stream))
+	}
+	cfg := `{
 		"log":{"logLevel":"none"},
-		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s,"streamSettings":%s}],
+		"inbounds":[` + strings.Join(inbounds, ",") + `],
 		"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow"}]}}]
-	}`, port, protocol, settings, stream)
+	}`
 	inst, err := xrayCore.StartInstance("json", []byte(cfg))
 	if err != nil {
-		t.Fatalf("%s server: %v", protocol, err)
+		t.Fatalf("server: %v", err)
 	}
 	t.Cleanup(func() { _ = inst.Close() })
-	return port
+	return ports
 }
 
 func TestSmoke_XrayManagedServerSockets(t *testing.T) {

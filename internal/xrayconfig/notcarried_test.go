@@ -17,11 +17,11 @@ func vmessJSONLink(fields string) string {
 func TestBuildConfig_CapabilityGapNeverMasksASafetyRefusal(t *testing.T) {
 	const id = "49c8fb89-9418-4ff4-8505-7a2772fc4b71"
 	safety := []string{
-		"trojan://secret@127.0.0.1:443?security=tls&allowInsecure=1&headerType=http",
+		"trojan://secret@127.0.0.1:443?security=tls&allowInsecure=1&headerType=unknown",
 		"trojan://secret@127.0.0.1:443?security=tls&allowInsecure=1&type=h2",
-		fmt.Sprintf("vless://%s@127.0.0.1:443?type=tcp&headerType=http&security=tls&allowInsecure=1", id),
+		fmt.Sprintf("vless://%s@127.0.0.1:443?type=tcp&headerType=unknown&security=tls&allowInsecure=1", id),
 		fmt.Sprintf("vless://%s@127.0.0.1:443?type=h2&security=tls&allowInsecure=1", id),
-		fmt.Sprintf("vless://%s@8.8.8.8:443?type=tcp&headerType=http&security=none", id),
+		fmt.Sprintf("vless://%s@8.8.8.8:443?type=tcp&headerType=unknown&security=none", id),
 		fmt.Sprintf("vless://%s@8.8.8.8:443?type=h2&security=none", id),
 		fmt.Sprintf("vless://%s@127.0.0.1:443?type=h2&security=bogus", id),
 		vmessJSONLink(`"aid":"2","net":"tcp","tls":"tls","insecure":"1"`),
@@ -39,8 +39,8 @@ func TestBuildConfig_CapabilityGapNeverMasksASafetyRefusal(t *testing.T) {
 	capability := []string{
 		vmessJSONLink(`"aid":"2","net":"tcp","tls":"tls"`),
 		fmt.Sprintf("vless://%s@127.0.0.1:443?type=h2&security=tls", id),
-		fmt.Sprintf("vless://%s@127.0.0.1:443?type=tcp&headerType=http&security=tls", id),
-		"trojan://secret@127.0.0.1:443?security=tls&headerType=http",
+		fmt.Sprintf("vless://%s@127.0.0.1:443?type=tcp&headerType=unknown&security=tls", id),
+		"trojan://secret@127.0.0.1:443?security=tls&headerType=unknown",
 	}
 	for _, link := range capability {
 		_, err := BuildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
