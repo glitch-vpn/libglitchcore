@@ -401,10 +401,15 @@ func copyWithoutFollowing(src, dst string) error {
 }
 
 // geoFoldersInUse includes an ended session until its engine closes and
-// every worker until it returns, even if another change took its place.
-func (x *CoreController) geoFoldersInUse() (running string, all []string) {
+// every worker until it returns, even if another change took its place. Read
+// with it, under the one lock, is whether a change of the session named may be
+// made (mayChange).
+func (x *CoreController) geoFoldersInUse(of *string) (running string, all []string, mayChange bool) {
 	x.turn.Lock()
 	defer x.turn.Unlock()
+	if !x.mayChange(of) {
+		return "", nil, false
+	}
 	// A fresh start publishes current before removing itself from starts.
 	x.starts.mu.Lock()
 	for start := range x.starts.inFlight {
@@ -417,20 +422,29 @@ func (x *CoreController) geoFoldersInUse() (running string, all []string) {
 			running = current.opts.geoAssetsDir
 		}
 	}
-	return running, all
+	return running, all, true
 }
 
 // stageGeoAssets rewrites a start request to run in the service's own folder,
 // and answers the reply a refused request gets. The cause goes nowhere: a log
 // line reaches the caller's event pipe as the reply does, and either would
 // tell the caller what lies behind a path of theirs the service could not
-// take.
-func stageGeoAssets(ctl *CoreController, req *EngineStartRequest) (refusal string) {
-	callerGeoDir := geoAssetsDirOpt(req.Opts["geoAssetsDir"])
-	running, inUse := ctl.geoFoldersInUse()
+// take. A change of a session that no longer runs stages nothing and is not
+// taken. The session can still end before the change begins, where it is
+// compared again.
+func stageGeoAssets(ctl *CoreController, req *EngineStartRequest) (refusal string, taken bool) {
+	var of *string
+	if sessionSwapAsked(*req) {
+		of = sessionSwapOf(req.Opts)
+	}
+	running, inUse, mayChange := ctl.geoFoldersInUse(of)
+	if !mayChange {
+		return "", false
+	}
 	if !sessionSwapAsked(*req) {
 		running = ""
 	}
+	callerGeoDir := geoAssetsDirOpt(req.Opts["geoAssetsDir"])
 	session, err := serviceDataHome.stageSession(callerGeoDir, running, inUse)
 	if err != nil {
 		refusal = geoAssetsRefusedReply
@@ -438,13 +452,13 @@ func stageGeoAssets(ctl *CoreController, req *EngineStartRequest) (refusal strin
 			refusal = serviceHomeUnavailableReply
 		}
 		logfmt.Errorf("[service] refused a start: %s", refusal)
-		return refusal
+		return refusal, true
 	}
 	if req.Opts == nil {
 		req.Opts = map[string]string{}
 	}
 	req.Opts["geoAssetsDir"] = session
-	return ""
+	return "", true
 }
 
 // proxyWithoutCredentials is true of a start that would bind a loopback

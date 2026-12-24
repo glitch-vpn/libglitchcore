@@ -486,7 +486,7 @@ func coreCapabilities() string {
 		features = append(features, "ownTrafficV1")
 	}
 	if sessionSwapSupported {
-		features = append(features, "sessionSwap", "sessionSwapId")
+		features = append(features, "sessionSwap", "sessionSwapId", "sessionSwapOf")
 		if runtime.GOOS == "android" {
 			features = append(features, "androidSessionGuard")
 		}

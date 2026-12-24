@@ -303,7 +303,7 @@ func TestServiceHome_UnpreparedRefusesEveryStart(t *testing.T) {
 	serviceDataHome = serviceHome{}
 	t.Cleanup(func() { serviceDataHome = previous })
 	req := EngineStartRequest{Opts: map[string]string{}}
-	if got := stageGeoAssets(&CoreController{}, &req); got != serviceHomeUnavailableReply {
+	if got, _ := stageGeoAssets(&CoreController{}, &req); got != serviceHomeUnavailableReply {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -313,7 +313,7 @@ func TestServiceHome_StageRewritesTheRequestToTheSession(t *testing.T) {
 	caller := t.TempDir()
 	writePlaceholderGeoFiles(t, caller)
 	req := EngineStartRequest{Opts: map[string]string{"geoAssetsDir": caller}}
-	if got := stageGeoAssets(&CoreController{}, &req); got != "" {
+	if got, _ := stageGeoAssets(&CoreController{}, &req); got != "" {
 		t.Fatalf("refused: %s", got)
 	}
 	if rel, err := filepath.Rel(home.root, req.Opts["geoAssetsDir"]); err != nil || !filepath.IsLocal(rel) {
@@ -502,7 +502,7 @@ func TestServiceHome_KeepsFoldersUntilTheWorkersAndCurrentSessionReturn(t *testi
 	stage := func(ctl *CoreController) string {
 		t.Helper()
 		request := EngineStartRequest{Opts: map[string]string{"geoAssetsDir": caller}}
-		if refusal := stageGeoAssets(ctl, &request); refusal != "" {
+		if refusal, _ := stageGeoAssets(ctl, &request); refusal != "" {
 			t.Fatalf("staging was refused: %s", refusal)
 		}
 		return request.Opts["geoAssetsDir"]

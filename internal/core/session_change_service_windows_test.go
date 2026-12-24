@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -14,7 +17,7 @@ import (
 // A change before a user switch keeps the original starter, including when
 // LocalSystem requested the change or the other engine takes over.
 func TestServiceDispatchesASessionChange(t *testing.T) {
-	testServiceHome(t)
+	home := testServiceHome(t)
 	r := newChangeRig(t, "xray", "mihomo")
 	replaceController(t, r.x)
 	starter := pipeCaller{user: madeUpUserSID(t, "1001")}
@@ -45,7 +48,7 @@ func TestServiceDispatchesASessionChange(t *testing.T) {
 		}
 		return data["result"]
 	}
-	if pong, _ := dispatchCommand(pipeCommand{Action: "ping"}).Data.(map[string]any); pong["sessionSwapId"] != true {
+	if pong, _ := dispatchCommand(pipeCommand{Action: "ping"}).Data.(map[string]any); pong["sessionSwapId"] != true || pong["sessionSwapOf"] != true {
 		t.Errorf("the service says %v of itself", pong)
 	}
 
@@ -53,6 +56,36 @@ func TestServiceDispatchesASessionChange(t *testing.T) {
 	if result := ask("xray", map[string]string{"disableIPv6": "1"}); result != glitchCoreResultReplace {
 		t.Errorf("a change of the tunnel = %d", result)
 	}
+	t.Run("of another session", func(t *testing.T) {
+		relayLogs(t, 0)
+		staged := func() []string {
+			folders, err := filepath.Glob(filepath.Join(home.root, serviceSessionsFolder, "*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return folders
+		}
+		lists := t.TempDir()
+		if err := os.WriteFile(filepath.Join(lists, geoAssetFileNames[0]), []byte("made up"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := staged()
+		for _, opts := range []map[string]string{{"geoAssetsDir": lists}, {"geoAssetsDir": t.TempDir()}} {
+			opts[sessionSwapOfOption] = "another:1"
+			if result := ask("xray", opts); result != glitchCoreResultReplace {
+				t.Errorf("%v = %d", opts, result)
+			}
+			if after := staged(); !slices.Equal(after, before) {
+				t.Errorf("%v staged geo files: %q, before %q", opts, after, before)
+			}
+		}
+		r.requireEvents(t)
+	})
+	if result := ask("xray", map[string]string{"geoAssetsDir": t.TempDir()}); result != glitchCoreResultError {
+		t.Errorf("a change with no geo file = %d", result)
+	}
+	r.events.waitFor(t, swapFailed, 1)
+	r.events.forget()
 	if result := ask("xray", map[string]string{"routingTiers": "null"}); result != glitchCoreResultError {
 		t.Errorf("a change with bad options = %d", result)
 	}

@@ -284,7 +284,7 @@ type sessionEvents struct {
 func (e *sessionEvents) take(code int32, message string) {
 	var event string
 	switch {
-	case code >= EngineConnecting && code <= EngineStopRejectedNotRunning, code == StatsError:
+	case code >= EngineConnecting && code <= EngineStopRejectedNotRunning, code == StatsError, code == LogEvent, code == LogError:
 		event = strconv.Itoa(int(code))
 	case code == ServerEvent:
 		var selection struct {
