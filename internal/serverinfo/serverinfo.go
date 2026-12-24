@@ -12,6 +12,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
+	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
@@ -97,16 +98,18 @@ func FromLink(link string, idx int) Server {
 		return s
 	}
 
+	if hysterialink.IsLink(link) {
+		l, _ := hysterialink.Parse(link)
+		s.Protocol, s.Host, s.Port = "hysteria2", l.Host, l.Port
+		s.Name = sharelink.Remark(link)
+		return s
+	}
+
 	u, err := sharelink.ParseURL(link, "link")
 	if err != nil {
 		return s
 	}
-	switch scheme := strings.ToLower(u.Scheme); scheme {
-	case "hy2", "hysteria2":
-		s.Protocol = "hysteria2"
-	default:
-		s.Protocol = scheme
-	}
+	s.Protocol = strings.ToLower(u.Scheme)
 	s.Name = sharelink.Remark(link)
 
 	s.Host = u.Hostname()
@@ -231,7 +234,7 @@ func parseDocumentPort(value string, base int) int {
 // The engines' builders read these links without a port as 443.
 func defaultsTo443(protocol string) bool {
 	switch protocol {
-	case "tuic", "anytls", "trojan", "hysteria2":
+	case "tuic", "anytls", "trojan":
 		return true
 	}
 	return false

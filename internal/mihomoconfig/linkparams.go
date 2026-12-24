@@ -1,7 +1,9 @@
 package mihomoconfig
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"net/url"
 	"strconv"
 	"strings"
@@ -61,7 +63,7 @@ func applyCertChecks(p map[string]any, q url.Values) error {
 		if strings.Contains(pin, ",") {
 			return linkverdict.New(linkverdict.Unsupported, "more than one pinned certificate is not supported")
 		}
-		p["fingerprint"] = pin
+		p["fingerprint"] = hexPin(pin)
 	}
 	if name := strings.TrimSpace(q.Get("vcn")); name != "" {
 		if strings.Contains(name, ",") {
@@ -79,18 +81,31 @@ func applyCertChecks(p map[string]any, q url.Values) error {
 	return nil
 }
 
+// hexPin writes a certificate's SHA-256 the way the engine reads it, from the
+// base64 of older panels or the separators of Hysteria's own client.
+func hexPin(pin string) string {
+	if sum, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(pin, " ", "+")); err == nil && len(sum) == sha256.Size {
+		return hex.EncodeToString(sum)
+	}
+	return strings.NewReplacer(":", "", "-", "").Replace(pin)
+}
+
 // echOptions takes ech as a switch (Hiddify) or as a base64 ECHConfigList
 // (v2rayN, xray). xray's other form, a domain and a DNS server to query,
 // has no mihomo equivalent.
 func echOptions(v string) (map[string]any, error) {
-	v = strings.TrimSpace(v)
+	// A query left unescaped turns the plus sign of a list into a space.
+	v = strings.ReplaceAll(strings.TrimSpace(v), " ", "+")
 	switch strings.ToLower(v) {
-	case "", "0", "false":
+	case "", "0", "false", "none":
 		return nil, nil
 	case "1", "true":
 		return map[string]any{"enable": true}, nil
 	}
-	if _, err := base64.StdEncoding.DecodeString(v); err != nil {
+	if strings.Contains(v, "://") {
+		return nil, linkverdict.New(linkverdict.Unsupported, "mihomo cannot ask the link's DNS server for an ECH key")
+	}
+	if !sharelink.IsECHConfigList(v) {
 		return nil, linkverdict.New(linkverdict.Invalid, "expected a base64 ECHConfigList for ECH")
 	}
 	return map[string]any{"enable": true, "config": v}, nil

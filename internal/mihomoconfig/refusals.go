@@ -2,6 +2,7 @@ package mihomoconfig
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/url"
 	"slices"
@@ -11,70 +12,42 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 )
 
-type finalMask struct {
-	Type     string
-	Settings json.RawMessage
-}
-
 func refuseMasks(p map[string]any, q url.Values) error {
-	// Fragmentation and noise are client-side. A pinned connection works
-	// without them, whether requested in fm or by the legacy keys.
 	raw := strings.TrimSpace(q.Get("fm"))
 	if raw == "" {
 		return nil
 	}
 	var masks struct {
-		TCP, UDP, QUICParams json.RawMessage
+		TCP, UDP []json.RawMessage
 	}
-	if json.Unmarshal([]byte(raw), &masks) != nil {
+	var mismatch *json.UnmarshalTypeError
+	if err := json.Unmarshal([]byte(raw), &masks); err != nil && !errors.As(err, &mismatch) {
 		return linkverdict.New(linkverdict.Unsupported, "cannot apply a final mask on mihomo")
 	}
 	udp := slices.Contains(udpProxyTypes, p["type"]) || p["network"] == "xhttp" && isXHTTPH3(p["alpn"])
-	active, optional := masks.TCP, "fragment"
-	if udp {
-		active, optional = masks.UDP, "noise"
-		if p["type"] != "wireguard" && masks.QUICParams != nil {
-			var params map[string]json.RawMessage
-			if json.Unmarshal(masks.QUICParams, &params) != nil || len(params) != 0 {
-				return linkverdict.New(linkverdict.Unsupported, "cannot apply final mask QUIC parameters on mihomo")
-			}
+	if !udp {
+		// Shadowsocks sends datagrams to the server independently of TCP.
+		if err := refuseMaskStack(masks.TCP, false); err != nil || p["type"] != "ss" {
+			return err
 		}
 	}
-	var stack []finalMask
-	if active != nil && json.Unmarshal(active, &stack) != nil {
-		return linkverdict.New(linkverdict.Unsupported, "cannot apply a final mask on mihomo")
-	}
-	repeated := false
-	for _, mask := range stack {
-		if strings.EqualFold(mask.Type, optional) {
-			continue
-		}
-		if !repeated && mask.repeatsSalamander(p) {
-			repeated = true
-			continue
-		}
-		return linkverdict.New(linkverdict.Unsupported, "cannot apply a final mask on mihomo")
-	}
-	return nil
+	return refuseMaskStack(masks.UDP, true)
 }
 
-func (m finalMask) repeatsSalamander(p map[string]any) bool {
-	if p["type"] != "hysteria2" || p["obfs"] != "salamander" || !strings.EqualFold(m.Type, "salamander") {
-		return false
+// refuseMaskStack lets pass what a server does without: a fragment, a noise and
+// a hop between its ports are the client's own, a filter is a listener's.
+func refuseMaskStack(stack []json.RawMessage, udp bool) error {
+	optional := []string{"fragment", "filter"}
+	if udp {
+		optional = []string{"noise", "udphop", "filter"}
 	}
-	var settings struct {
-		Password   string
-		PacketSize any
+	for _, raw := range stack {
+		var mask struct{ Type string }
+		if json.Unmarshal(raw, &mask) != nil || !slices.Contains(optional, strings.ToLower(mask.Type)) {
+			return linkverdict.New(linkverdict.Unsupported, "cannot apply a final mask on mihomo")
+		}
 	}
-	if json.Unmarshal(m.Settings, &settings) != nil || settings.Password == "" || settings.Password != p["obfs-password"] {
-		return false
-	}
-	// A positive packet size selects Gecko even when the link calls it salamander.
-	switch settings.PacketSize {
-	case nil, float64(0), "0", "0-0":
-		return true
-	}
-	return false
+	return nil
 }
 
 func refuseStreamSettings(p map[string]any, q url.Values) error {

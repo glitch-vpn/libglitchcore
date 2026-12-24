@@ -1,6 +1,7 @@
 package mihomoconfig
 
 import (
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -51,10 +52,10 @@ func TestTuicProxy(t *testing.T) {
 		},
 		{
 			name: "sni_off_and_certificate_checks",
-			link: "tuic://" + testUUID + ":pw@tuic.example.com:443?disable_sni=1&pcs=" + testCertPin + "&vcn=cert.example.com&ech=AEX%2BDQBBAAAgACA%3D",
+			link: "tuic://" + testUUID + ":pw@tuic.example.com:443?disable_sni=1&pcs=" + testCertPin + "&vcn=cert.example.com&ech=" + url.QueryEscape(testECHList),
 			want: map[string]any{
 				"disable-sni": true, "fingerprint": testCertPin, "name-cert-verify": "cert.example.com",
-				"ech-opts": map[string]any{"enable": true, "config": "AEX+DQBBAAAgACA="},
+				"ech-opts": map[string]any{"enable": true, "config": testECHList},
 			},
 		},
 		{

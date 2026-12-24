@@ -57,6 +57,13 @@ func TestFromDocumentLink(t *testing.T) {
 	}
 }
 
+func TestFromLink_Hysteria2Hopping(t *testing.T) {
+	s := FromLink("HY2://p@[::1]:8443,9000-9010?mport=1000#A+B", 2)
+	if s != (Server{Index: 2, Name: "A B", Host: "::1", Port: 8443, Protocol: "hysteria2"}) {
+		t.Error("missing Hysteria2 identity with hopping ports")
+	}
+}
+
 func TestFromLink_VLESS(t *testing.T) {
 	s := FromLink("vless://uuid@de1.example.com:443?type=ws&security=tls#Frankfurt%20%231", 3)
 	if s.Index != 3 || s.Protocol != "vless" {

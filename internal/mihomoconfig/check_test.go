@@ -127,7 +127,7 @@ func TestCheckLinkLaterHopMatchesChainBuild(t *testing.T) {
 		{"SOCKS", "socks5://192.0.2.13:1080", true},
 		{"Shadowsocks", namedPoolLink, true},
 		{"VLESS", vless, true},
-		{"VLESS static ECH", vless + "&ech=AAEC", true},
+		{"VLESS static ECH", vless + "&ech=" + url.QueryEscape(testECHList), true},
 		{"VLESS ECH lookup", vless + "&ech=true", false},
 		{"VMess", "vmess://" + testUUID + "@192.0.2.13:443?type=tcp&security=tls", true},
 		{"Trojan", testTrojanLink, true},
