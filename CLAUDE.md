@@ -431,6 +431,10 @@ it. A new row also bounds in `withinLimits` what its numbers and lists cost, on
 fail then) those no open instance uses. The core chooses the socket on
 both XHTTP legs. What a stream does not run, or its server never sees, is left
 out instead of refused: `leaveOutUnused`, and `resolveXHTTPExtra` for a download.
+mKCP (`xrayconfig/mkcp.go`) wears the masks that `seed` and `headerType` stand
+for, a fixed one when a link names neither, unless `fm` or a panel's packet sizes
+say that all are named. The client's pace is bounded, never refused. mKCP does not
+hear that its socket has closed, so `endWithSockets` ends it on a reset or a stop.
 A Shadowsocks server takes datagrams beside its stream, so its link keeps the UDP
 masks whatever the transport (`maskOwnDatagrams`).
 An ECH config list to be asked of a DNS server is asked by the core

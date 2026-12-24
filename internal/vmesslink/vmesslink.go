@@ -159,7 +159,15 @@ func parseJSON(payload string) (Link, error) {
 		set("mode", mode)
 	case "kcp":
 		set("seed", field("path"))
-		set("headerType", field("type"))
+		set("host", field("host"))
+		set("mtu", optional("mtu"))
+		set("tti", optional("tti"))
+		// Whoever writes the packet sizes names every mask in fm, and writes
+		// "none" beside a server that wears none.
+		header := field("type")
+		if sized := p.Has("mtu") || p.Has("tti"); !sized || header != "none" {
+			set("headerType", header)
+		}
 	case "xhttp":
 		set("host", field("host"))
 		set("path", field("path"))

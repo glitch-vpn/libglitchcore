@@ -80,7 +80,6 @@ func TestVMess_Refuses(t *testing.T) {
 		"cipher_zero":     {"scy": "zero"},
 		"h2":              {"net": "h2"},
 		"quic":            {"net": "quic"},
-		"kcp":             {"net": "kcp"},
 		"tcp_header":      {"net": "tcp", "type": "unknown"},
 		"missing_key":     {"tls": "reality"},
 		"no_uuid":         {"id": ""},

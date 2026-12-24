@@ -18,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/kcp"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
 	"google.golang.org/protobuf/proto"
 )
@@ -34,6 +35,7 @@ type instanceSocketDial struct {
 	session       bool
 	via           string
 	widestAnswer  int
+	mkcp          bool
 	echServer     string // the DNS server to ask, for the dial of an ECH lookup
 	keepsClient   bool   // Xray builds one client for all of the stream's flows
 	hysteria      *hysteriaKey
@@ -148,6 +150,7 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 		}
 		dial.interfaceName, dial.hasOptions = opts.GetInterface(), opts != nil
 		transport := stream.GetEffectiveProtocol()
+		dial.mkcp = transport == kcp.ProtocolName
 		dial.keepsClient = transport == "splithttp" || transport == hysteriaTransport
 		if transport == hysteriaTransport {
 			dial.hysteria = &hysteriaKey{sockets: s, dialing: make(chan struct{}, 1)}
@@ -260,9 +263,9 @@ func (d *managedSystemDialer) dialInstance(ctx context.Context, src xrayNet.Addr
 func (d *managedSystemDialer) dialMarked(ctx context.Context, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig, marked instanceSocketDial) (net.Conn, error) {
 	if marked.via != "" {
 		conn, err := marked.sockets.dialSessionHop(ctx, dst, marked.via)
-		if err == nil && marked.widestAnswer > 0 && dst.Network == xrayNet.Network_UDP {
+		if err == nil && (marked.widestAnswer > 0 || marked.mkcp) && dst.Network == xrayNet.Network_UDP {
 			return &xrayNet.PacketConnWrapper{
-				PacketConn: boundedAnswers{&internet.FakePacketConn{Conn: conn}, marked.widestAnswer},
+				PacketConn: marked.packets(&internet.FakePacketConn{Conn: conn}),
 				Dest:       &net.UDPAddr{IP: net.IPv4zero},
 			}, nil
 		}
@@ -303,12 +306,21 @@ func (d *managedSystemDialer) dialMarked(ctx context.Context, src xrayNet.Addres
 		if udp, ok := c.PacketConn.(*net.UDPConn); ok {
 			rememberSocket(s, udp, (*net.UDPConn).Close)
 		}
-		if marked.widestAnswer > 0 {
-			c.PacketConn = boundedAnswers{c.PacketConn, marked.widestAnswer}
-		}
+		c.PacketConn = marked.packets(c.PacketConn)
 	}
 	s.mu.Unlock()
 	return conn, nil
+}
+
+// packets is a socket as what reads and writes it can bear.
+func (dial instanceSocketDial) packets(conn net.PacketConn) net.PacketConn {
+	if dial.widestAnswer > 0 {
+		conn = boundedAnswers{conn, dial.widestAnswer}
+	}
+	if dial.mkcp {
+		conn = lossyWrites{conn}
+	}
+	return conn
 }
 
 // boundedAnswers drops a datagram longer than its masks may be handed.
