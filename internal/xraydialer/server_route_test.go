@@ -131,13 +131,7 @@ func requireBoundServerSockets(t *testing.T, host string) {
 			network := xrayConf.TransportProtocol("kcp")
 			ob.StreamSetting = &xrayConf.StreamConfig{Network: &network, KCPSettings: &xrayConf.KCPConfig{}}
 		}, want: []openedSocket{server("udp")}},
-		{what: "Hysteria", link: vless("security=tls"), change: func(ob *xrayConf.OutboundDetourConfig) {
-			network := xrayConf.TransportProtocol("hysteria")
-			settings := json.RawMessage(`{"version":2,"address":"` + host + `","port":443}`)
-			ob.Protocol, ob.Settings = "hysteria", &settings
-			ob.StreamSetting = &xrayConf.StreamConfig{Network: &network, Security: "tls", TLSSettings: &xrayConf.TLSConfig{ServerName: "a.test"},
-				HysteriaSettings: &xrayConf.HysteriaConfig{Version: 2, Auth: "pw"}}
-		}, want: []openedSocket{server("udp")}},
+		{what: "Hysteria", link: "hy2://pw@" + host + ":443?sni=a.test", want: []openedSocket{server("udp")}},
 		{what: "a chain", link: "ss://chacha20-ietf-poly1305:pw@203.0.113.99:443", profile: chain, want: []openedSocket{server("tcp")}},
 	} {
 		t.Run(test.what, func(t *testing.T) {

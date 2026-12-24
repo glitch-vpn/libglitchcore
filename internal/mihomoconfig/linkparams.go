@@ -1,9 +1,6 @@
 package mihomoconfig
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"net/url"
 	"strconv"
 	"strings"
@@ -63,7 +60,7 @@ func applyCertChecks(p map[string]any, q url.Values) error {
 		if strings.Contains(pin, ",") {
 			return linkverdict.New(linkverdict.Unsupported, "more than one pinned certificate is not supported")
 		}
-		p["fingerprint"] = hexPin(pin)
+		p["fingerprint"] = sharelink.HexPins(pin)
 	}
 	if name := strings.TrimSpace(q.Get("vcn")); name != "" {
 		if strings.Contains(name, ",") {
@@ -79,15 +76,6 @@ func applyCertChecks(p map[string]any, q url.Values) error {
 		p["ech-opts"] = ech
 	}
 	return nil
-}
-
-// hexPin writes a certificate's SHA-256 the way the engine reads it, from the
-// base64 of older panels or the separators of Hysteria's own client.
-func hexPin(pin string) string {
-	if sum, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(pin, " ", "+")); err == nil && len(sum) == sha256.Size {
-		return hex.EncodeToString(sum)
-	}
-	return strings.NewReplacer(":", "", "-", "").Replace(pin)
 }
 
 // echOptions takes ech as a switch (Hiddify) or as a base64 ECHConfigList

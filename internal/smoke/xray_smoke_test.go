@@ -257,6 +257,15 @@ func TestSmoke_XrayManagedServerSockets(t *testing.T) {
 		assertManagedXrayExitWithSNI(t, base+pin+"&sni=cert.test", port, "cert.test", nil)
 		assertManagedXrayExitWithSNI(t, base+strings.Repeat("0", len(pin)), port, "entry.test", owntraffic.Identity)
 	})
+	t.Run("hysteria2", func(t *testing.T) {
+		link := strings.Replace(startHysteria2Server(t, ""), "127.0.0.1", "entry.test", 1)
+		u, err := url.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, _ := strconv.Atoi(u.Port())
+		assertManagedXrayExitWithSNI(t, link, port, "", nil)
+	})
 	t.Run("vmess WebSocket TLS authority", func(t *testing.T) {
 		cert, key, pin := managedSelfSignedCert(t, "edge.test")
 		stream := fmt.Sprintf(`{"network":"ws","wsSettings":{"path":"/vm","host":"edge.test"},"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)

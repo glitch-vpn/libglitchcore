@@ -36,6 +36,7 @@ func TestLookupMatchesRegistrations(t *testing.T) {
 	check("vmess://eyJhZGQiOiJob3N0In0", vless)
 	check("ss://YWVzOnB3QGhvc3Q6ODM4OA", vless)
 	check("trojan://pass@host:443", vless)
+	check("hysteria2://pass@host:443", vless)
 	check("socks://YWxpY2U6czNjcmV0@host:1080", vless)
 	check("socks5://alice:s3cret@host:1080", vless)
 	check("socks5h://host:1080", vless)
@@ -52,7 +53,6 @@ func TestLookupMatchesRegistrations(t *testing.T) {
 	if hasMihomo {
 		mihomoOnly = "mihomo"
 	}
-	check("hysteria2://pass@host:443", mihomoOnly)
 	check("tuic://uuid:pass@host:443", mihomoOnly)
 	check("anytls://pass@host:443", mihomoOnly)
 	check("awg://YWJj#tokyo", mihomoOnly)

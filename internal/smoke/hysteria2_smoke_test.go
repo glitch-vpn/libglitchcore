@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -92,12 +91,7 @@ func TestSmoke_Mihomo_Hysteria2(t *testing.T) {
 
 // A server that never answers holds neither a dial past its deadline nor a stop.
 func TestSmoke_Mihomo_Hysteria2SilentServer(t *testing.T) {
-	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer silent.Close()
-	port := silent.LocalAddr().(*net.UDPAddr).Port
+	port := udpSink(t)
 	for _, query := range []string{"", "mport=" + strconv.Itoa(port-1) + "-" + strconv.Itoa(port), "obfs=gecko&obfs-password=fixture"} {
 		d, err := pinger.NewDialer("mihomo", fmt.Sprintf("hy2://fixture@127.0.0.1:%d?insecure=1&%s", port, query))
 		if err != nil {

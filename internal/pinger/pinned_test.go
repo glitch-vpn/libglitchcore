@@ -36,7 +36,7 @@ func TestMeasurePinnedEngineRefusesALinkItDoesNotCarry(t *testing.T) {
 		t.Skip("needs xray and the mihomo fallback")
 	}
 	cases := []struct{ engine, link string }{
-		{"xray", "hysteria2://auth@127.0.0.1:1#h"},
+		{"xray", "tuic://uuid:auth@127.0.0.1:1#h"},
 		{"xray", "awg://abc"},
 		{"mihomo", "http://127.0.0.1:1"},
 		{"mihomo", "https://127.0.0.1:1?sni=x"},

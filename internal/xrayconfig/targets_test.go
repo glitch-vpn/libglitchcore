@@ -269,7 +269,7 @@ func TestNamedTargets_Refusals(t *testing.T) {
 		}),
 		"a server xray cannot build": mutate(func(p *routing.Profile) {
 			p.Tiers[0].Routes[0].To = "s2"
-			p.Targets.Servers[1].Link = "hysteria2://pw@192.0.2.21:443#h"
+			p.Targets.Servers[1].Link = "tuic://pw@192.0.2.21:443#h"
 		}),
 		"an undefined route target": mutate(func(p *routing.Profile) {
 			p.Tiers[0].Routes[0].To = "nope"
@@ -505,7 +505,7 @@ func TestNamedTargets_LaterHopEchLookupIsRefused(t *testing.T) {
 	resolveAs(t, map[string]string{"one.example": "192.0.2.11"})
 	const vmessECH = "vmess://" + testVMessUUID + "@192.0.2.61:443?type=tcp&security=tls&sni=h.example&ech="
 	lookup := vmessECH + "udp%3A%2F%2F192.0.2.62#v"
-	list := vmessECH + "AEX%2BDQBBAAAgACA%3D#v"
+	list := vmessECH + url.QueryEscape(testECHList) + "#v"
 	if _, err := BuildConfig([]string{poolLink}, BalancerOptions{}, chainProfile(linkOne, lookup), "none"); err == nil {
 		t.Error("a later hop that queries for its ECH config must be refused")
 	}

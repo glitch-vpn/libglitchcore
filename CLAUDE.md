@@ -6,7 +6,7 @@ Rules for agents working in this repository. These override default behaviour.
 
 libglitchcore is a Go library built as a C shared library (`-buildmode=c-shared`)
 that runs VPN engines behind one FFI surface: **xray** (VLESS / VMess /
-Trojan / Shadowsocks / SOCKS5 / HTTP) and **mihomo**
+Trojan / Shadowsocks / Hysteria2 / SOCKS5 / HTTP) and **mihomo**
 (Hysteria2, TUIC, AnyTLS, WireGuard and AmneziaWG). It is
 consumed by the Flutter plugin
 `glitch-vpn/glitch_vpn_core_plugin`, which downloads release binaries pinned by

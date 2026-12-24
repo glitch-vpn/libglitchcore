@@ -25,8 +25,8 @@ import (
 )
 
 // Links as panels and clients write them, each from the source it names, reach a
-// server of the kind they are for. The hopping range is the server's one port,
-// and a link that hops has another, closed one for its own.
+// server of the kind they are for. The range names one live port. A port listed
+// alongside the range is also a candidate for the first datagram.
 func TestSmoke_LinksAsWritten(t *testing.T) {
 	data, err := os.ReadFile("../linkcheck/testdata/written.json")
 	if err != nil {
@@ -35,7 +35,7 @@ func TestSmoke_LinksAsWritten(t *testing.T) {
 	var rows []struct {
 		From, Server, Link string
 		FM                 json.RawMessage
-		Mihomo             *bool
+		Mihomo, Xray       *bool
 		Hops               bool
 	}
 	if err := json.Unmarshal(data, &rows); err != nil {
@@ -84,7 +84,9 @@ func TestSmoke_LinksAsWritten(t *testing.T) {
 				link += "&fm=" + url.QueryEscape(string(row.FM))
 			}
 			own := port
-			if row.Hops {
+			if strings.Contains(link, ":443,20000-50000") {
+				own = startXrayManagedInbound(t, "hysteria", hysteriaUsers, hysteria+"}")
+			} else if row.Hops {
 				own = freePort(t)
 			}
 			link = strings.NewReplacer("@server.example", "@127.0.0.1", "443", strconv.Itoa(own),
@@ -94,20 +96,30 @@ func TestSmoke_LinksAsWritten(t *testing.T) {
 			}
 			link = pins.Replace(link)
 
-			d, err := pinger.NewDialer("mihomo", link)
-			if want := row.Mihomo == nil || *row.Mihomo; !want {
-				if err == nil {
-					d.Release()
-					t.Error("mihomo is said to carry it")
+			for engine, carried := range map[string]*bool{"mihomo": row.Mihomo, "xray": row.Xray} {
+				link := link
+				if engine == "xray" && (carried == nil || *carried) && !strings.Contains(link, "pinSHA256=") && row.Server != "ss" {
+					// It trusts no root of the test's. A pin would answer for a link that
+					// asks to skip the check.
+					link += "&pcs=" + pin
 				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer d.Release()
-			if err := echoThrough(t, d, echo.Listener.Addr().String(), "as written"); err != nil {
-				t.Error(err)
+				d, err := pinger.NewDialer(engine, link)
+				if carried != nil && !*carried {
+					if err == nil {
+						d.Release()
+						t.Errorf("%s is said to carry it", engine)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("%s: %v", engine, err)
+					continue
+				}
+				err = echoThrough(t, d, echo.Listener.Addr().String(), "as written")
+				if noKey := strings.Contains(link, "dns-query"); noKey != (err != nil) {
+					t.Errorf("%s: %v", engine, err)
+				}
+				d.Release()
 			}
 		})
 	}

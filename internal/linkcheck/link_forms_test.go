@@ -4,12 +4,41 @@ package linkcheck
 
 import (
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/serverinfo"
+	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
+
+func TestBothBalancersKeepHysteria2(t *testing.T) {
+	links := []string{"trojan://pw@127.0.0.1:443#one", "hysteria2://pw@127.0.0.1:8443#two"}
+	for _, r := range Check(Request{Links: links}).Results {
+		if !r.Xray.Carried || !r.Mihomo.Carried {
+			t.Fatal("no common engine for the pool")
+		}
+	}
+	x, err := xrayconfig.BuildConfig(links, xrayconfig.BalancerOptions{}, routing.Profile{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(x.PoolLinks, links) || len(x.Config.RouterConfig.Balancers) != 1 ||
+		len(x.OutboundTags) != 2 || x.Config.OutboundConfigs[1].Protocol != "hysteria" {
+		t.Error("incomplete xray pool")
+	}
+	m, err := mihomoconfig.BuildRawConfig(links, mihomoconfig.Inbound{MixedPort: 1080}, mihomoconfig.Options{}, routing.Profile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Proxy) != 2 || m.Proxy[1]["type"] != "hysteria2" || len(m.ProxyGroup) != 1 ||
+		!slices.Equal(m.ProxyGroup[0]["proxies"].([]string), mihomoconfig.ProxyNames(links)) {
+		t.Error("incomplete mihomo group")
+	}
+}
 
 func TestStoredDocumentsUnsupported(t *testing.T) {
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`[{"server":"127.0.0.1","port":443,"password":"secret"}]`))
@@ -131,7 +160,7 @@ func TestALonePercentInANameCostsNoServer(t *testing.T) {
 		{"ss://aes-256-gcm:pw@192.0.2.1:8388", true, true},
 		{"socks5://alice:pw@192.0.2.1:1080", true, true},
 		{"http://alice:pw@192.0.2.1:8080", true, false},
-		{"hysteria2://pw@192.0.2.1", false, true},
+		{"hysteria2://pw@192.0.2.1", true, true},
 		{"tuic://" + uuid + ":pw@192.0.2.1", false, true},
 		{"anytls://pw@192.0.2.1", false, true},
 		{"wireguard://" + strings.ReplaceAll(key, "/", "%2F") + "@192.0.2.1:51820?address=10.0.0.2&publickey=" + strings.ReplaceAll(key, "/", "%2F"), false, true},
