@@ -8,6 +8,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/xhttplink"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
+	"golang.org/x/net/http/httpguts"
 )
 
 // resolveXHTTPExtra folds a link's extra into the settings as Xray does, and
@@ -23,6 +24,10 @@ func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig
 	if cfg.ScMaxEachPostBytes.From < 1 {
 		cfg.ScMaxEachPostBytes = xrayConf.Int32Range{}
 	}
+	// The client's own pace: what it holds of a post, and how long it sleeps
+	// before the next one whatever happened to its connection.
+	cfg.ScMaxEachPostBytes = atMost(cfg.ScMaxEachPostBytes, maxXHTTPPost)
+	cfg.ScMinPostsIntervalMs = atMost(cfg.ScMinPostsIntervalMs, maxMaskDelayMs)
 	download := cfg.DownloadSettings
 	if download == nil {
 		return cfg, nil
@@ -52,6 +57,11 @@ func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig
 	return cfg, nil
 }
 
+func atMost(r xrayConf.Int32Range, most int32) xrayConf.Int32Range {
+	r.Left, r.Right, r.From, r.To = min(r.Left, most), min(r.Right, most), min(r.From, most), min(r.To, most)
+	return r
+}
+
 func foldXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig, error) {
 	if cfg.Extra == nil {
 		return cfg, nil
@@ -71,6 +81,34 @@ func leaveOutLookups(socket *xrayConf.SocketConfig) {
 	if socket != nil {
 		socket.DomainStrategy, socket.AddressPortStrategy = "", ""
 	}
+}
+
+// leaveOutSocketChoices takes out of an extra's download the options that say
+// which socket to dial with: the core chooses it, and no server sees which.
+func leaveOutSocketChoices(extra json.RawMessage) json.RawMessage {
+	for _, path := range [][]string{{"downloadSettings", "sockopt"}, {"downloadSettings", "tlsSettings", "echSockopt"}} {
+		extra = withoutFields(extra, path, "interface", "mark", "tproxy", "customSockopt")
+	}
+	return extra
+}
+
+// withoutFields drops names from the object at path.
+func withoutFields(raw json.RawMessage, path []string, names ...string) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw
+	}
+	for key, value := range fields {
+		if len(path) == 0 {
+			if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(key, name) }) {
+				delete(fields, key)
+			}
+		} else if strings.EqualFold(key, path[0]) {
+			fields[key] = withoutFields(value, path[1:], names...)
+		}
+	}
+	raw, _ = json.Marshal(fields)
+	return raw
 }
 
 // xhttpDownloadStreamOf is the stream an XHTTP download opens for itself, nil
@@ -95,6 +133,9 @@ func xhttpDownloadStreamOf(stream *xrayConf.StreamConfig) (*xrayConf.StreamConfi
 // Every request holds its padding in memory. Go's servers take no longer header.
 const maxXHTTPPadding = 1 << 20
 
+// A stalled upload holds a post for each connection.
+const maxXHTTPPost = 4 << 20
+
 func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 	cfg, err := resolveXHTTPExtra(cfg)
 	if err != nil {
@@ -103,6 +144,10 @@ func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 	// Xray enumerates this range with big integers during Build.
 	if l := cfg.SessionIDLength; cfg.SessionIDTable != "" && (l.From < 1 || l.To > 1024 || l.To < l.From) {
 		return linkverdict.New(linkverdict.Invalid, "xhttp session ID length must be between 1 and 1024")
+	}
+	// Xray panics on a request it cannot write.
+	if _, err := httpguts.PunycodeHostPort(cfg.Host); err != nil {
+		return linkverdict.New(linkverdict.Invalid, "invalid xhttp host")
 	}
 	if cfg.XPaddingBytes.To > maxXHTTPPadding {
 		return linkverdict.New(linkverdict.Invalid, "xhttp padding is too long")

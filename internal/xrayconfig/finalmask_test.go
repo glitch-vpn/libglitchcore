@@ -62,69 +62,75 @@ func TestFinalMaskGate(t *testing.T) {
 	tables := []string{"xpxvvpvv", "xpxvvvpv", "xpxvvvvp", "xxppvvvv", "xxpvpvvv", "xxpvvpvv", "xxpvvvpv", "xxpvvvvp", "xxvppvvv"}
 	many := strings.TrimSuffix(strings.Repeat(`{"type":"fragment","settings":{"length":5}},`, 17), ",")
 	for name, tt := range map[string]struct{ mask, code string }{
-		"fragment":                     {`{"tcp":[{"type":"Fragment","settings":{"packets":"tlshello","length":"10-20","delay":"10-20"}}]}`, ""},
-		"every UDP mask":               {`{"udp":[{"type":"filter","settings":{"blockedSourceIPs":["10.0.0.0/8"]}},{"type":"salamander","settings":{"password":"long"}},{"type":"mkcp-legacy","settings":{"header":"wechat"}},{"type":"header-custom","settings":{"client":[{"rand":8}]}},{"type":"sudoku","settings":{"password":"p"}},{"type":"noise","settings":{"noise":[{"rand":"10-20","delay":"10-16"},{"type":"exp","packet":"<b 0x01><r 8>"}]}}]}`, ""},
-		"gecko":                        {`{"udp":[{"type":"salamander","settings":{"password":"long","packetSize":"512-1200"}}]}`, ""},
-		"expression":                   {custom(`{"packet":[1,2],"capture":"a"},{"transform":{"op":"concat","args":[{"reuse":"a"},{"transform":{"op":"be16","args":[{"u64":7}]}}]}}`), ""},
-		"header around a proxy header": {`{"tcp":[{"type":"proxy-protocol"},{"type":"header-custom","settings":{"clients":[[{"packet":[71,76]}]],"servers":[[{"packet":[111,107]}]]}}]}`, ""},
-		"unknown QUIC setting":         {`{"quicParams":{"udpHop":{"ports":"443"}}}`, ""},
-		"unknown mask field":           {`{"tcp":[{"type":"sudoku","setting":{"password":"` + secret + `"}}]}`, linkverdict.Invalid},
-		"unknown list":                 {`{"tcps":[{"type":"sudoku","settings":{"password":"` + secret + `"}}]}`, linkverdict.Invalid},
-		"unknown field inside":         {custom(`{"packet":[1],"delays":5}`), linkverdict.Invalid},
-		"not an object":                {`[]`, linkverdict.Invalid},
-		"unknown mask":                 {`{"udp":[{"type":"turn"}]}`, linkverdict.Unsupported},
-		"realm":                        {`{"udp":[{"type":"realm","settings":{"url":"realm://` + secret + `@r.example/id"}}]}`, linkverdict.Unsupported},
-		"raw ICMP":                     {`{"udp":[{"type":"xicmp"}]}`, linkverdict.Unsupported},
-		"DNS":                          {`{"udp":[{"type":"XDNS"}]}`, linkverdict.Unsupported},
-		"minecraft":                    {`{"tcp":[{"type":"xmc"}]}`, linkverdict.Unsupported},
-		"standalone header":            {`{"udp":[{"type":"header-custom","settings":{"mode":"standalone","client":[{"rand":8}]}}]}`, linkverdict.Unsupported},
-		"unknown setting":              {`{"tcp":[{"type":"sudoku","settings":{"password":"` + secret + `","new":1}}]}`, linkverdict.Invalid},
-		"misread setting":              {`{"tcp":[{"type":"sudoku","settings":{"password":98765432}}]}`, linkverdict.Invalid},
-		"script":                       {`{"udp":[{"type":"noise","settings":{"ſcript":"` + secret + `.lua"}}]}`, linkverdict.Unsafe},
-		"UDP hop":                      {`{"udp":[{"type":"udphop","settings":{"mode":"perconnremote","remotePorts":"env:GLITCH_TEST_PORT","REMOTEPORTS":"443"}}]}`, linkverdict.Unsupported},
-		"QUIC debug":                   {`{"quicParams":{"DEBUG":true}}`, ""},
-		"filter by a file":             {`{"tcp":[{"type":"Filter","settings":{"blockedSourceIPs":["ext:none.bin:cn"]}}]}`, ""},
-		"UDP filter by a file":         {`{"udp":[{"type":"filter","settings":{"blockedSourceIPs":["geoip:cn"]}}]}`, ""},
-		"longest fragment":             {`{"tcp":[{"type":"fragment","settings":{"lengths":[5,1073741824]}}]}`, ""},
-		"overflowing fragment":         {`{"tcp":[{"type":"fragment","settings":{"lengths":[5,"100-2147483647"]}}]}`, linkverdict.Invalid},
-		"empty fragments":              {`{"tcp":[{"type":"fragment","settings":{"lengths":[0,0,0,5],"delay":3000}}]}`, linkverdict.Invalid},
-		"delays of many masks":         {`{"tcp":[{"type":"fragment","settings":{"length":5,"delay":6000}},{"type":"fragment","settings":{"length":5,"delay":6000}}]}`, linkverdict.Invalid},
-		"custom sudoku tables":         {`{"tcp":[{"type":"sudoku","settings":{"password":"p","custom_tables":["` + strings.Join(tables[:8], `","`) + `"," XP XVVPVV"]}}]}`, ""},
-		"too many sudoku tables":       {`{"tcp":[{"type":"sudoku","settings":{"customTables":["` + strings.Join(tables, `","`) + `"]}}]}`, linkverdict.Invalid},
-		"tables of two masks":          {`{"tcp":[{"type":"sudoku","settings":{"customTables":["` + strings.Join(tables[:5], `","`) + `"]}},{"type":"sudoku","settings":{"customTables":["` + strings.Join(tables[:5], `","`) + `"]}}]}`, linkverdict.Invalid},
-		"ASCII sudoku":                 {`{"tcp":[{"type":"sudoku","settings":{"ascii":"ASCII","customTable":"ignored"}}]}`, ""},
-		"malformed sudoku table":       {`{"tcp":[{"type":"sudoku","settings":{"customTable":"xxxpvvvv"}}]}`, linkverdict.Invalid},
-		"unknown sudoku mode":          {`{"udp":[{"type":"sudoku","settings":{"ascii":"utf8"}}]}`, linkverdict.Invalid},
-		"sudoku thrice":                {`{"tcp":[` + sudoku + `,` + sudoku + `,` + sudoku + `]}`, linkverdict.Invalid},
-		"gecko thrice":                 {`{"udp":[` + gecko + `,` + gecko + `,` + gecko + `]}`, linkverdict.Invalid},
-		"two noises":                   {`{"udp":[` + fmt.Sprintf(noise, 0) + `,` + fmt.Sprintf(noise, 0) + `]}`, ""},
-		"repeated noise":               {`{"udp":[` + fmt.Sprintf(noise, 30) + `]}`, ""},
-		"noise repeating another":      {`{"udp":[` + fmt.Sprintf(noise, 0) + `,` + fmt.Sprintf(noise, 30) + `]}`, linkverdict.Invalid},
-		"wide noise under a header":    {`{"udp":[` + wide + `,` + header + `]}`, linkverdict.Invalid},
-		"wide noise under gecko":       {`{"udp":[` + wide + `,` + gecko + `]}`, linkverdict.Invalid},
-		"wide noise outside":           {`{"udp":[` + header + `,` + wide + `]}`, ""},
-		"gecko inside a header":        {`{"udp":[` + header + `,` + gecko + `]}`, linkverdict.Invalid},
-		"sudoku inside a header":       {`{"udp":[` + header + `,` + sudoku + `]}`, linkverdict.Invalid},
-		"gecko around a header":        {`{"udp":[` + gecko + `,` + header + `]}`, ""},
-		"seed inside a header":         {`{"udp":[` + seed + `,` + wechat + `]}`, ""},
-		"header inside a seed":         {`{"udp":[` + wechat + `,` + seed + `]}`, linkverdict.Invalid},
-		"endless text":                 {`{"tcp":[{"type":"fragment","settings":{"lengths":[5` + strings.Repeat(",5", 40000) + `]}}]}`, linkverdict.Invalid},
-		"short salamander":             {`{"udp":[{"type":"salamander","settings":{"password":"abc"}}]}`, linkverdict.Invalid},
-		"header around sudoku":         {`{"udp":[{"type":"sudoku","settings":{"password":"p"}},{"type":"header-custom","settings":{"client":[{"rand":8}]}}]}`, linkverdict.Invalid},
-		"UDP header past packet":       {`{"udp":[{"type":"header-custom","settings":{"client":[{"rand":1500}]}},{"type":"header-custom","settings":{"client":[{"rand":1500}]}}]}`, linkverdict.Invalid},
-		"sudoku tables":                {`{"tcp":[{"type":"sudoku","settings":{"custom_tables":["a` + strings.Repeat(`","a`, 16) + `"]}}]}`, linkverdict.Invalid},
-		"too many":                     {`{"tcp":[` + many + `]}`, linkverdict.Unsupported},
-		"negative fragment":            {`{"tcp":[{"type":"fragment","settings":{"lengths":["-5-3",5]}}]}`, linkverdict.Invalid},
-		"endless fragment":             {`{"tcp":[{"type":"fragment","settings":{"length":5,"delay":600000}}]}`, linkverdict.Invalid},
-		"endless header":               {custom(`{"rand":1,"delay":6000},{"rand":1,"delay":6000}`), linkverdict.Invalid},
-		"endless noise":                {`{"udp":[{"type":"noise","settings":{"noise":[{"rand":1,"delay":6000},{"rand":1,"delay":6000}]}}]}`, linkverdict.Invalid},
-		"huge random":                  {custom(`{"rand":70000}`), linkverdict.Invalid},
-		"huge noise":                   {`{"udp":[{"type":"noise","settings":{"noise":[{"type":"exp","packet":"<r 65535><r 65535>"}]}}]}`, linkverdict.Invalid},
-		"negative noise":               {`{"udp":[{"type":"noise","settings":{"noise":[{"rand":"-5-3"}]}}]}`, linkverdict.Invalid},
-		"doubling header":              {custom(`{"rand":40000,"capture":"a"},{"transform":{"op":"concat","args":[{"reuse":"a"},{"reuse":"a"}]}}`), linkverdict.Invalid},
-		"wrapping slice":               {custom(`{"transform":{"op":"slice","args":[{"bytes":[1,2]},{"u64":18446744073709551615},{"u64":2}]}}`), linkverdict.Invalid},
-		"computed pad":                 {custom(`{"transform":{"op":"pad","args":[{"bytes":[1]},{"transform":{"op":"shl","args":[{"u64":1},{"u64":40}]}},{"bytes":[0]}]}}`), linkverdict.Invalid},
-		"unknown variable":             {custom(`{"reuse":"a"}`), linkverdict.Invalid},
+		"fragment":                      {`{"tcp":[{"type":"Fragment","settings":{"packets":"tlshello","length":"10-20","delay":"10-20"}}]}`, ""},
+		"every UDP mask":                {`{"udp":[{"type":"filter","settings":{"blockedSourceIPs":["10.0.0.0/8"]}},{"type":"salamander","settings":{"password":"long"}},{"type":"mkcp-legacy","settings":{"header":"wechat"}},{"type":"header-custom","settings":{"client":[{"rand":8}]}},{"type":"sudoku","settings":{"password":"p"}},{"type":"noise","settings":{"noise":[{"rand":"10-20","delay":"10-16"},{"type":"exp","packet":"<b 0x01><r 8>"}]}}]}`, ""},
+		"gecko":                         {`{"udp":[{"type":"salamander","settings":{"password":"long","packetSize":"512-1200"}}]}`, ""},
+		"expression":                    {custom(`{"packet":[1,2],"capture":"a"},{"transform":{"op":"concat","args":[{"reuse":"a"},{"transform":{"op":"be16","args":[{"u64":7}]}}]}}`), ""},
+		"header around a proxy header":  {`{"tcp":[{"type":"proxy-protocol"},{"type":"header-custom","settings":{"clients":[[{"packet":[71,76]}]],"servers":[[{"packet":[111,107]}]]}}]}`, ""},
+		"unknown QUIC setting":          {`{"quicParams":{"udpHop":{"ports":"443"}}}`, ""},
+		"unknown mask field":            {`{"tcp":[{"type":"sudoku","setting":{"password":"` + secret + `"}}]}`, linkverdict.Invalid},
+		"unknown list":                  {`{"tcps":[{"type":"sudoku","settings":{"password":"` + secret + `"}}]}`, linkverdict.Invalid},
+		"unknown field inside":          {custom(`{"packet":[1],"delays":5}`), linkverdict.Invalid},
+		"not an object":                 {`[]`, linkverdict.Invalid},
+		"unknown mask":                  {`{"udp":[{"type":"turn"}]}`, linkverdict.Unsupported},
+		"realm":                         {`{"udp":[{"type":"realm","settings":{"url":"realm://` + secret + `@r.example/id"}}]}`, linkverdict.Unsupported},
+		"raw ICMP":                      {`{"udp":[{"type":"xicmp"}]}`, linkverdict.Unsupported},
+		"DNS":                           {`{"udp":[{"type":"XDNS"}]}`, linkverdict.Unsupported},
+		"minecraft":                     {`{"tcp":[{"type":"xmc"}]}`, linkverdict.Unsupported},
+		"standalone header":             {`{"udp":[{"type":"header-custom","settings":{"mode":"standalone","client":[{"rand":8}]}}]}`, linkverdict.Unsupported},
+		"unknown setting":               {`{"tcp":[{"type":"sudoku","settings":{"password":"` + secret + `","new":1}}]}`, linkverdict.Invalid},
+		"misread setting":               {`{"tcp":[{"type":"sudoku","settings":{"password":98765432}}]}`, linkverdict.Invalid},
+		"script":                        {`{"udp":[{"type":"noise","settings":{"ſcript":"` + secret + `.lua"}}]}`, ""},
+		"UDP hop":                       {`{"udp":[{"type":"udphop","settings":{"mode":"perconnremote","remotePorts":"env:GLITCH_TEST_PORT","REMOTEPORTS":"443"}}]}`, ""},
+		"QUIC debug":                    {`{"quicParams":{"DEBUG":true}}`, ""},
+		"filter by a file":              {`{"tcp":[{"type":"Filter","settings":{"blockedSourceIPs":["ext:none.bin:cn"]}}]}`, ""},
+		"UDP filter by a file":          {`{"udp":[{"type":"filter","settings":{"blockedSourceIPs":["geoip:cn"]}}]}`, ""},
+		"longest fragment":              {`{"tcp":[{"type":"fragment","settings":{"lengths":[5,1073741824]}}]}`, ""},
+		"overflowing fragment":          {`{"tcp":[{"type":"fragment","settings":{"lengths":[5,"100-2147483647"]}}]}`, ""},
+		"empty fragments":               {`{"tcp":[{"type":"fragment","settings":{"lengths":[0,0,0,5],"delay":3000}}]}`, ""},
+		"delays of many masks":          {`{"tcp":[{"type":"fragment","settings":{"length":5,"delay":6000}},{"type":"fragment","settings":{"length":5,"delay":6000}}]}`, ""},
+		"custom sudoku tables":          {`{"tcp":[{"type":"sudoku","settings":{"password":"p","custom_tables":["` + strings.Join(tables[:8], `","`) + `"," XP XVVPVV"]}}]}`, ""},
+		"too many sudoku tables":        {`{"tcp":[{"type":"sudoku","settings":{"customTables":["` + strings.Join(tables, `","`) + `"]}}]}`, linkverdict.Invalid},
+		"tables of two masks":           {`{"tcp":[{"type":"sudoku","settings":{"customTables":["` + strings.Join(tables[:5], `","`) + `"]}},{"type":"sudoku","settings":{"customTables":["` + strings.Join(tables[:5], `","`) + `"]}}]}`, linkverdict.Invalid},
+		"ASCII sudoku":                  {`{"tcp":[{"type":"sudoku","settings":{"ascii":"ASCII","customTable":"ignored"}}]}`, ""},
+		"malformed sudoku table":        {`{"tcp":[{"type":"sudoku","settings":{"customTable":"xxxpvvvv"}}]}`, linkverdict.Invalid},
+		"unknown sudoku mode":           {`{"udp":[{"type":"sudoku","settings":{"ascii":"utf8"}}]}`, linkverdict.Invalid},
+		"sudoku thrice":                 {`{"tcp":[` + sudoku + `,` + sudoku + `,` + sudoku + `]}`, linkverdict.Invalid},
+		"gecko thrice":                  {`{"udp":[` + gecko + `,` + gecko + `,` + gecko + `]}`, linkverdict.Invalid},
+		"two noises":                    {`{"udp":[` + fmt.Sprintf(noise, 0) + `,` + fmt.Sprintf(noise, 0) + `]}`, ""},
+		"repeated noise":                {`{"udp":[` + fmt.Sprintf(noise, 30) + `]}`, ""},
+		"noise repeating another":       {`{"udp":[` + fmt.Sprintf(noise, 0) + `,` + fmt.Sprintf(noise, 30) + `]}`, ""},
+		"wide noise under a header":     {`{"udp":[` + wide + `,` + header + `]}`, ""},
+		"wide noise under gecko":        {`{"udp":[` + wide + `,` + gecko + `]}`, ""},
+		"wide noise outside":            {`{"udp":[` + header + `,` + wide + `]}`, ""},
+		"gecko inside a header":         {`{"udp":[` + header + `,` + gecko + `]}`, linkverdict.Invalid},
+		"sudoku inside a header":        {`{"udp":[` + header + `,` + sudoku + `]}`, linkverdict.Invalid},
+		"gecko around a header":         {`{"udp":[` + gecko + `,` + header + `]}`, ""},
+		"seed inside a header":          {`{"udp":[` + seed + `,` + wechat + `]}`, ""},
+		"header inside a seed":          {`{"udp":[` + wechat + `,` + seed + `]}`, linkverdict.Invalid},
+		"endless text":                  {`{"tcp":[{"type":"fragment","settings":{"lengths":[5` + strings.Repeat(",5", 40000) + `]}}]}`, linkverdict.Invalid},
+		"short salamander":              {`{"udp":[{"type":"salamander","settings":{"password":"abc"}}]}`, linkverdict.Invalid},
+		"header around sudoku":          {`{"udp":[{"type":"sudoku","settings":{"password":"p"}},{"type":"header-custom","settings":{"client":[{"rand":8}]}}]}`, linkverdict.Invalid},
+		"UDP header past packet":        {`{"udp":[{"type":"header-custom","settings":{"client":[{"rand":1500}]}},{"type":"header-custom","settings":{"client":[{"rand":1500}]}}]}`, linkverdict.Invalid},
+		"sudoku tables":                 {`{"tcp":[{"type":"sudoku","settings":{"custom_tables":["a` + strings.Repeat(`","a`, 16) + `"]}}]}`, linkverdict.Invalid},
+		"too many":                      {`{"tcp":[` + many + `]}`, ""},
+		"negative fragment":             {`{"tcp":[{"type":"fragment","settings":{"lengths":["-5-3",5]}}]}`, ""},
+		"endless fragment":              {`{"tcp":[{"type":"fragment","settings":{"length":5,"delay":600000}}]}`, ""},
+		"endless header":                {custom(`{"rand":1,"delay":6000},{"rand":1,"delay":6000}`), linkverdict.Invalid},
+		"endless noise":                 {`{"udp":[{"type":"noise","settings":{"noise":[{"rand":1,"delay":6000},{"rand":1,"delay":6000}]}}]}`, ""},
+		"huge random":                   {custom(`{"rand":70000}`), linkverdict.Invalid},
+		"huge noise":                    {`{"udp":[{"type":"noise","settings":{"noise":[{"type":"exp","packet":"<r 65535><r 65535>"}]}}]}`, ""},
+		"negative noise":                {`{"udp":[{"type":"noise","settings":{"noise":[{"rand":"-5-3"}]}}]}`, ""},
+		"doubling header":               {custom(`{"rand":40000,"capture":"a"},{"transform":{"op":"concat","args":[{"reuse":"a"},{"reuse":"a"}]}}`), linkverdict.Invalid},
+		"wrapping slice":                {custom(`{"transform":{"op":"slice","args":[{"bytes":[1,2]},{"u64":18446744073709551615},{"u64":2}]}}`), linkverdict.Invalid},
+		"computed pad":                  {custom(`{"transform":{"op":"pad","args":[{"bytes":[1]},{"transform":{"op":"shl","args":[{"u64":1},{"u64":40}]}},{"bytes":[0]}]}}`), linkverdict.Invalid},
+		"random past an int":            {custom(`{"rand":1},{"rand":2147483647}`), linkverdict.Invalid},
+		"UDP random past an int":        {`{"udp":[{"type":"header-custom","settings":{"client":[{"rand":1},{"rand":2147483647},{"rand":2147483647},{"rand":50}]}}]}`, linkverdict.Invalid},
+		"noise past an int":             {`{"udp":[{"type":"noise","settings":{"noise":[{"rand":2147483647},{"rand":2147483647},{"rand":3}]}},` + header + `]}`, ""},
+		"two custom headers":            {`{"tcp":[{"type":"header-custom","settings":{"servers":[[{"packet":[1]}]]}},{"type":"header-custom","settings":{"clients":[[{"packet":[1]}]]}}]}`, linkverdict.Unsupported},
+		"unread fragment on a header":   {`{"tcp":[{"type":"fragment","settings":{"new":1}},{"type":"header-custom","settings":{"clients":[[{"packet":[1]}]]}}]}`, ""},
+		"unread fragment by a stranger": {`{"tcp":[{"type":"fragment","settings":{"new":1}},{"type":"xmc"}]}`, linkverdict.Unsupported},
+		"unknown variable":              {custom(`{"reuse":"a"}`), linkverdict.Invalid},
 	} {
 		for leg, link := range maskedLinks(tt.mask) {
 			t.Run(name+"/"+leg, func(t *testing.T) {
@@ -173,6 +179,46 @@ func TestMasksOfTheOtherNetworkAreLeftOut(t *testing.T) {
 		}
 		if mask := dialled(t, link).FinalMask; len(mask.Tcp)+len(mask.Udp) != 0 || mask.QuicParams != nil {
 			t.Errorf("%s: %+v", name, mask)
+		}
+	}
+}
+
+// A server never sees how its client cuts a stream or what noise it sends, so
+// neither costs it the link.
+func TestOnlyWhatTheServerNeedsIsKept(t *testing.T) {
+	const (
+		sudoku = `{"type":"sudoku","settings":{"password":"p"}}`
+		custom = `{"type":"header-custom","settings":{"client":[{"rand":8}]}}`
+		noise  = `{"type":"noise","settings":{"noise":[{"rand":20000}]}}`
+	)
+	for name, tt := range map[string]struct {
+		mask     string
+		tcp, udp []string
+	}{
+		"good fragment":     {`{"tcp":[{"type":"fragment","settings":{"length":5}},` + sudoku + `]}`, []string{"fragment", "sudoku"}, nil},
+		"endless fragment":  {`{"tcp":[{"type":"Fragment","settings":{"length":5,"delay":600000}},` + sudoku + `]}`, []string{"sudoku"}, nil},
+		"script":            {`{"udp":[{"type":"noise","settings":{"script":"x.lua"}},` + custom + `]}`, nil, []string{"header-custom"}},
+		"noise in a header": {`{"udp":[` + noise + `,` + custom + `]}`, nil, []string{"header-custom"}},
+		"hop":               {`{"udp":[{"type":"UDPHop","settings":{"remotePorts":"443"}},` + custom + `],"quicParams":{"congestion":"Brutal","keepAlivePeriod":10}}`, nil, []string{"header-custom"}},
+	} {
+		for leg, link := range maskedLinks(tt.mask) {
+			if got := maskVerdict(t, link); !got.Carried {
+				t.Errorf("%s/%s: %+v", name, leg, got)
+				continue
+			}
+			mask := dialled(t, link).FinalMask
+			kinds := func(masks []xrayConf.Mask) (kinds []string) {
+				for _, m := range masks {
+					kinds = append(kinds, m.Type)
+				}
+				return kinds
+			}
+			if tcp, udp := kinds(mask.Tcp), kinds(mask.Udp); !slices.Equal(tcp, tt.tcp) || !slices.Equal(udp, tt.udp) {
+				t.Errorf("%s/%s runs %v and %v, want %v and %v", name, leg, tcp, udp, tt.tcp, tt.udp)
+			}
+			if params := mask.QuicParams; params != nil && (params.Congestion != "" || params.KeepAlivePeriod != 10) {
+				t.Errorf("%s/%s: %+v", name, leg, params)
+			}
 		}
 	}
 }
@@ -300,10 +346,21 @@ func TestCarriedMasksReadAShortPacket(t *testing.T) {
 }
 
 func TestXHTTPDownloadCannotChooseItsSocket(t *testing.T) {
-	for _, option := range []string{
-		`"interface":"eth9"`, `"Interface":"glitch-server-socket:1"`, `"dialerProxy":"direct"`, `"mark":7`, `"TPROXY":"tproxy"`,
-		`"customSockopt":[{"type":"int","opt":"1","value":"1"}]`,
-	} {
+	const chosen = `{"interface":"eth9","Interface":"glitch-server-socket:1","mark":7,"TPROXY":"tproxy","customſockopt":[{"type":"int","opt":"1","value":"1"}],"tcpKeepAliveInterval":25}`
+	link := maskedDownload(`"SockOpt":` + chosen + `,"tlsSettings":{"serverName":"kept","echSockopt":` + chosen + `}`)
+	if got := maskVerdict(t, link); !got.Carried || !got.LaterHop {
+		t.Fatalf("verdict = %+v", got)
+	}
+	download := dialled(t, link)
+	if download.Address.String() != "down.example" || download.TLSSettings.ServerName != "kept" {
+		t.Errorf("download = %+v", download)
+	}
+	for _, socket := range []*xrayConf.SocketConfig{download.SocketSettings, download.TLSSettings.ECHSocketSettings} {
+		if socket.Interface != "" || socket.Mark != 0 || socket.TProxy != "" || len(socket.CustomSockopt) != 0 || socket.TCPKeepAliveInterval != 25 {
+			t.Errorf("socket = %+v", socket)
+		}
+	}
+	for _, option := range []string{`"dialerProxy":"direct"`, `"DialerProxy":"direct"`} {
 		for name, link := range map[string]string{
 			"download":   maskedDownload(`"sockopt":{` + option + `}`),
 			"folded":     maskedDownload(`"SockOpt":{` + option + `}`),
@@ -364,6 +421,13 @@ func TestXHTTPSizesThatStopTheProcess(t *testing.T) {
 			t.Errorf("%s: %+v", extra, got)
 		}
 	}
+	timed := dialled(t, xhttpLink(`{"scMinPostsIntervalMs":"2147483000-2147483647","scMaxEachPostBytes":"1000000-2147483647"}`)).XHTTPSettings
+	if wait := timed.ScMinPostsIntervalMs; wait.From != 10_000 || wait.To != 10_000 {
+		t.Errorf("posts wait for %s", wait)
+	}
+	if post := timed.ScMaxEachPostBytes; post.From != 1_000_000 || post.To != 4<<20 {
+		t.Errorf("posts hold %s", post)
+	}
 	for value, from := range map[string]int32{`"0-100"`: 0, `"-5--1"`: 0, `-1`: 0, `"1000-2000"`: 1000} {
 		link := xhttpLink(`{"SCMAXEACHPOSTBYTES":` + value + `}`)
 		if got := maskVerdict(t, link); !got.Carried {
@@ -371,6 +435,23 @@ func TestXHTTPSizesThatStopTheProcess(t *testing.T) {
 		} else if got := dialled(t, link).XHTTPSettings.ScMaxEachPostBytes; got.From != from || got.To < from {
 			t.Errorf("posts of %s run as %s", value, got)
 		}
+	}
+}
+
+func TestXHTTPHostThatCannotBeWritten(t *testing.T) {
+	const host = "%EF%BF%BD.example"
+	for name, link := range map[string]string{
+		"host":           testVLESSLink + "type=xhttp&security=tls&host=" + host,
+		"server's name":  "vless://" + testVMessUUID + "@" + host + ":443?type=xhttp&security=tls",
+		"download":       maskedDownload(`"xhttpSettings":{"host":"\ufffd.example"}`),
+		"VMess and HTTP": "vmess://" + testVMessUUID + "@127.0.0.1:443?type=xhttp&host=" + host,
+	} {
+		if got := maskVerdict(t, link); got.Code != linkverdict.Invalid {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if got := maskVerdict(t, testVLESSLink+"type=xhttp&security=tls&host=b%C3%BCcher.example:8443"); !got.Carried {
+		t.Errorf("a name in letters: %+v", got)
 	}
 }
 
@@ -395,9 +476,6 @@ func TestQUICParamsReachOnlyQUIC(t *testing.T) {
 	brutal := "&fm=" + url.QueryEscape(`{"quicParams":{"congestion":"brutal"}}`)
 	windows := "&fm=" + url.QueryEscape(`{"quicParams":{"maxIdleTimeout":20}}`)
 	h3 := testVLESSLink + "type=xhttp&security=tls&alpn=h3"
-	if got := maskVerdict(t, h3+brutal); got.Code != linkverdict.Unsupported {
-		t.Errorf("brutal over XHTTP: %+v", got)
-	}
 	for link, want := range map[string]int64{h3 + windows: 20, testVLESSLink + "type=tcp&security=tls" + windows: 0, testVLESSLink + "type=xhttp&security=tls&alpn=h2" + brutal: 0} {
 		ob, _, err := outboundFromLink(link, OutboundTag, keepHost)
 		if err != nil {
@@ -410,10 +488,6 @@ func TestQUICParamsReachOnlyQUIC(t *testing.T) {
 		if got != want {
 			t.Errorf("idle timeout = %d, want %d", got, want)
 		}
-	}
-	const download = `"tlsSettings":{"alpn":["h3"]},"finalmask":{"quicParams":{"congestion":"Brutal"}}`
-	if got := maskVerdict(t, maskedDownload(download)); got.Code != linkverdict.Unsupported {
-		t.Errorf("brutal over an XHTTP download: %+v", got)
 	}
 }
 

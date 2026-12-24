@@ -36,7 +36,7 @@ const (
 	maxMaskDelayMs = 10_000
 	// Xray adds a length to an offset in an int, which can be 32 bits.
 	maxFragmentLength = 1 << 30
-	// Xray keeps each for as long as the process runs, over a megabyte.
+	// Each takes over a megabyte for as long as its server is dialed.
 	maxSudokuTables = 8
 	// Each sudoku or gecko sends several times what it is given.
 	maxMultiplyingMasks = 2
@@ -175,7 +175,9 @@ func noiseSettings(value string) json.RawMessage {
 
 // leaveOutUnused takes out what the stream does not run or its server never
 // sees: the masks and QUIC settings of the other network, a filter, which only a
-// listener needs and which reads geo files, and process-wide debug output.
+// listener needs and which reads geo files, a hop between the server's ports,
+// the client's own congestion control where XHTTP lacks it, and process-wide
+// debug output. A fragment or a noise goes when the masks are refused with it.
 func leaveOutUnused(mask *xrayConf.FinalMask, quic bool) {
 	if mask == nil {
 		return
@@ -185,11 +187,16 @@ func leaveOutUnused(mask *xrayConf.FinalMask, quic bool) {
 	} else {
 		mask.Udp, mask.QuicParams = nil, nil
 	}
-	filter := func(m xrayConf.Mask) bool { return strings.ToLower(m.Type) == "filter" }
-	mask.Tcp, mask.Udp = slices.DeleteFunc(mask.Tcp, filter), slices.DeleteFunc(mask.Udp, filter)
+	mask.Tcp, mask.Udp = withoutMasks(mask.Tcp, "filter"), withoutMasks(mask.Udp, "filter", "udphop")
 	if params := mask.QuicParams; params != nil {
 		// An XHTTP server opens no streams.
 		params.Debug, params.MaxIncomingStreams = false, 0
+		switch strings.ToLower(params.Congestion) {
+		case "reno", "bbr", "force-brutal":
+		default:
+			// XHTTP panics on brutal: Hysteria alone agrees on its rates.
+			params.Congestion = ""
+		}
 		for _, window := range []*uint64{
 			&params.InitStreamReceiveWindow, &params.MaxStreamReceiveWindow,
 			&params.InitConnectionReceiveWindow, &params.MaxConnectionReceiveWindow,
@@ -197,6 +204,13 @@ func leaveOutUnused(mask *xrayConf.FinalMask, quic bool) {
 			*window = min(*window, maxQUICWindow)
 		}
 	}
+	if checkFinalMask(mask) != nil {
+		mask.Tcp, mask.Udp = withoutMasks(mask.Tcp, "fragment"), withoutMasks(mask.Udp, "noise")
+	}
+}
+
+func withoutMasks(masks []xrayConf.Mask, kinds ...string) []xrayConf.Mask {
+	return slices.DeleteFunc(slices.Clone(masks), func(m xrayConf.Mask) bool { return slices.Contains(kinds, strings.ToLower(m.Type)) })
 }
 
 // checkFinalMask refuses a mask that opens sockets of its own or runs a file,
@@ -206,15 +220,12 @@ func checkFinalMask(mask *xrayConf.FinalMask) error {
 	if mask == nil {
 		return nil
 	}
-	// XHTTP panics on it: Hysteria alone agrees on brutal's rates.
-	if params := mask.QuicParams; params != nil && strings.EqualFold(params.Congestion, "brutal") {
-		return linkverdict.New(linkverdict.Unsupported, "xhttp cannot use brutal congestion control")
-	}
 	if len(mask.Tcp)+len(mask.Udp) > maxMasks {
 		return linkverdict.New(linkverdict.Unsupported, "too many transport masks")
 	}
 	var all []proto.Message
 	var tcp []finalmask.TCPMask
+	headers := 0
 	for _, m := range mask.Tcp {
 		built, err := buildMask(m, tcpMasks)
 		if err != nil {
@@ -225,6 +236,12 @@ func checkFinalMask(mask *xrayConf.FinalMask) error {
 		// It writes as it wraps, and a header around it then waits for an answer.
 		case *proxyprotocol.Config, *sudoku.Config:
 		default:
+			// One custom header can wait for ever on another's reader.
+			if _, header := built.(*custom.TCPConfig); header {
+				if headers++; headers > 1 {
+					return errMaskUnsupported
+				}
+			}
 			tcp = append(tcp, built.(finalmask.TCPMask))
 		}
 	}
@@ -425,12 +442,13 @@ func withinLimits(masks ...proto.Message) bool {
 		tables <= maxSudokuTables && multiplying <= maxMultiplyingMasks && (noises < 2 || !repeats)
 }
 
+// noiseSize stops just past maxMaskBytes: an int can be 32 bits.
 func noiseSize(item *noise.Item) int {
-	size := int(item.RandMax) + len(item.Packet)
+	size := item.RandMax + int64(len(item.Packet))
 	for _, segment := range item.Segments {
-		size += int(segment.MaxSize) + len(segment.Bytes)
+		size += int64(segment.MaxSize) + int64(len(segment.Bytes))
 	}
-	return size
+	return int(min(size, maxMaskBytes+1))
 }
 
 // sudokuTables counts the tables Xray builds for a mask when it dials, false
@@ -497,9 +515,10 @@ func headerSize[T headerItem](items []T, saved map[string]int) (total int, ok bo
 				return 0, false
 			}
 		}
-		if total += size; total > maxMaskBytes {
+		if size > maxMaskBytes-total {
 			return 0, false
 		}
+		total += size
 		if item.GetSave() != "" {
 			saved[item.GetSave()] = size
 		}

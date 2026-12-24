@@ -403,13 +403,16 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 			return nil, nil, linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp extra settings", err)
 		}
 		xhttp.Extra = extra
-		if err := checkXHTTPBuild(xhttp); err != nil {
-			return nil, nil, err
-		}
 		if h := q.Get("host"); h != "" {
 			xhttp.Host = h
 		} else {
 			xhttp.Host = host
+		}
+		if checkXHTTPBuild(xhttp) != nil {
+			xhttp.Extra = leaveOutSocketChoices(extra)
+			if err := checkXHTTPBuild(xhttp); err != nil {
+				return nil, nil, err
+			}
 		}
 		stream.XHTTPSettings = xhttp
 	default:

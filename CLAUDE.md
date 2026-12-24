@@ -422,9 +422,13 @@ own has to be brought there (`server_route_test.go` lists those that do pass).
 A link names a transport mask only from the tables in `xrayconfig/finalmask.go`:
 one there dials with its stream's own socket options, and nothing of it is left
 after a reset or a stop (`TestSmoke_XrayMaskedSession`, which a new row joins).
-`udphop` and the standalone UDP header fail that and are refused. A new row also
-bounds in `withinLimits` what its numbers and lists cost, on 32 bits too, and a
-verdict builds nothing that stays in the process. The core chooses the socket on
+The standalone UDP header fails that and is refused, as is a second TCP custom
+header. `udphop` fails it too and is left out, since its server answers without
+it. A new row also bounds in `withinLimits` what its numbers and lists cost, on
+32 bits too, and a verdict builds nothing that stays in the process.
+`xraydialer.Close` drops from Xray's own cache of sudoku tables
+(`sudoku.tableSetCache`, by name, which an Xray update can rename: the tests
+fail then) those no open instance uses. The core chooses the socket on
 both XHTTP legs. What a stream does not run, or its server never sees, is left
 out instead of refused: `leaveOutUnused`, and `resolveXHTTPExtra` for a download.
 An address on a network of the machine's own is reached by that network's

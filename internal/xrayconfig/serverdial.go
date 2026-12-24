@@ -171,8 +171,7 @@ func MarkManagedServerDial(ob *xrayConf.OutboundDetourConfig, marker, downloadMa
 	}
 	stream.SocketSettings.Interface = marker
 	stream.SocketSettings.DialerProxy = ""
-	stream.SocketSettings.DomainStrategy = ""
-	stream.SocketSettings.AddressPortStrategy = ""
+	leaveOutLookups(stream.SocketSettings)
 	stream.SocketSettings.Penetrate = false
 	return nil
 }

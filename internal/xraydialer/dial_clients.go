@@ -68,7 +68,8 @@ const (
 // the clients it left in xray's maps. The sockets close first, outside any of
 // xray's locks, so a dial a transport's retry loop makes afterwards is refused
 // and a handshake a silent peer holds ends. A client another instance dialed
-// is not touched: each is keyed by its own instance's stream settings.
+// is not touched: each is keyed by its own instance's stream settings. The
+// sudoku tables no open instance uses go too.
 func Close(inst *xrayCore.Instance) error {
 	if inst == nil {
 		return nil
@@ -78,6 +79,7 @@ func Close(inst *xrayCore.Instance) error {
 	}
 	streams := streamSettings(inst)
 	err := inst.Close()
+	dropUnusedSudokuTables()
 	sweep.watch(streams)
 	return err
 }
