@@ -18,4 +18,11 @@ func skipWhereMihomoRaces(t *testing.T) {
 	t.Skip("mihomo's ApplyConfig writes package globals its own goroutines read unsynchronised")
 }
 
+// xray's observatory writes the status its balancer reads without a lock, all
+// of it inside xray. The skip is for the test run only.
+func skipWhereObservatoryRaces(t *testing.T) {
+	t.Helper()
+	t.Skip("xray's balancer reads its observatory's status unsynchronised")
+}
+
 const sessionChangeRounds = 4

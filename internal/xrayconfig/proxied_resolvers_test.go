@@ -23,10 +23,10 @@ func TestApplyDNS_ProxiedNamesAskResolversBehindTheProxy(t *testing.T) {
 	)
 	proxyAll := RoutingProfile{Tiers: []routing.Tier{{Proxy: []string{"domain:vk.ru"}, Direct: []string{"domain:ru"}}}}
 	resolving := proxyAll
-	resolving.DomainStrategy = routing.StrategyIPIfNonMatch
+	resolving.DomainStrategy = routing.StrategyIPOnDemand
 	directAll := RoutingProfile{Mode: ModeDirectAll, Tiers: []routing.Tier{{Proxy: []string{"domain:youtube.com"}}}}
 	resolvingDirectAll := directAll
-	resolvingDirectAll.DomainStrategy = routing.StrategyIPIfNonMatch
+	resolvingDirectAll.DomainStrategy = routing.StrategyIPOnDemand
 	filter := []string{"full:outside.test"}
 
 	for _, c := range []struct {

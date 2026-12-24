@@ -291,6 +291,23 @@ func TestProfile_HasAddressBlockOnlyForAnAddressBlock(t *testing.T) {
 	}
 }
 
+// Only public IPv4 addresses are read for a name, so entries that hold none are
+// no reason to look one up.
+func TestProfile_NamesMeetOnlyRulesThatHoldAPublicIPv4(t *testing.T) {
+	for entry, want := range map[string]bool{
+		"domain:ru": false, "process:app.exe": false,
+		"geoip:private": false, "geoip:!private": true, "geoip:ru": true,
+		"10.0.0.0/8": false, "172.16.0.0/12": false, "192.168.1.5": false, "127.0.0.0/8": false,
+		"169.254.0.0/16": false, "100.64.0.0/10": false, "224.0.0.0/4": false, "fd00::/8": false, "2620:fe::/48": false,
+		"0.0.0.0/0": true, "0.0.0.0/1": true, "192.0.0.0/8": true, "172.0.0.0/8": true, "9.9.9.9": true, "193.0.0.0/8": true,
+	} {
+		prof := Profile{DomainStrategy: "ipifnonmatch", Tiers: []Tier{{Direct: []string{"192.168.0.0/16"}}, {Block: []string{entry}}}}
+		if got := prof.NamesMeetAddressRules(); got != want {
+			t.Errorf("%s: %v, want %v", entry, got, want)
+		}
+	}
+}
+
 func TestNormalizeDomainStrategy(t *testing.T) {
 	cases := []struct {
 		in   string

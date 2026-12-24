@@ -2,6 +2,7 @@ package owntraffic
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -708,6 +709,17 @@ var nat64IPv6 = netip.MustParsePrefix("64:ff9b::/96")
 // addresses too.
 func AllowedAddress(ip netip.Addr, local bool) bool {
 	return allowedForScope(ip, local, false)
+}
+
+// HoldsPublicIPv4: some address of prefix is public. The ranges that are not
+// have no public one between their ends, and none reaches a prefix of 3 bits.
+func HoldsPublicIPv4(prefix netip.Prefix) bool {
+	if !prefix.Addr().Is4() {
+		return false
+	}
+	first := prefix.Masked().Addr()
+	last := binary.BigEndian.AppendUint32(nil, binary.BigEndian.Uint32(first.AsSlice())|uint32(1<<(32-prefix.Bits())-1))
+	return prefix.Bits() <= 3 || AllowedAddress(first, false) || AllowedAddress(netip.AddrFrom4([4]byte(last)), false)
 }
 
 func allowedForScope(ip netip.Addr, local, server bool) bool {

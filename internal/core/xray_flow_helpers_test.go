@@ -102,6 +102,22 @@ func requireNoThirdPartyReply(t *testing.T, e xrayEntry) {
 	}
 }
 
+func sendQuery(t *testing.T, app xrayEntry, name string, qtype uint16) {
+	t.Helper()
+	resolver := &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}
+	pc, err := app.DialUDP(addrPortOf(resolver))
+	if err != nil {
+		t.Fatalf("DialUDP: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	q := new(D.Msg)
+	q.SetQuestion(name+".", qtype)
+	query, _ := q.Pack()
+	if _, err := pc.WriteTo(query, resolver); err != nil {
+		t.Fatal(err)
+	}
+}
+
 const vlessTestLink = "vless://11111111-1111-1111-1111-111111111111@192.0.2.1:443?type=tcp&security=tls#t"
 
 // tcpEcho echoes until the client half-closes, then writes "eof" and closes,

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
@@ -35,8 +37,8 @@ type Config struct {
 	// xray scopes them to those names with fake-ip off, and with it on places
 	// them first behind fakedns, where the module's own lookups land - the
 	// ones freedom makes when it dials a direct name (direct-all: every
-	// unlisted one); under a resolving domain strategy in proxy-all it leaves
-	// them out, as the router's lookups serve proxied names. In direct-all
+	// unlisted one); under IPOnDemand in proxy-all it leaves them out, as the
+	// router's lookups serve proxied names. In direct-all
 	// they become the default and the general list is scoped to the proxy
 	// rules.
 	DirectServers []string `json:"directServers,omitempty"`
@@ -128,6 +130,37 @@ func Scheme(server string) string {
 		return strings.ToLower(server[:i])
 	}
 	return ""
+}
+
+// Host is the address or name a resolver is dialed at: the host of a URL, or a
+// plain entry without its port.
+func Host(server string) string {
+	if Scheme(server) != "" {
+		u, err := url.Parse(strings.TrimSpace(server))
+		if err != nil {
+			return ""
+		}
+		return u.Hostname()
+	}
+	if host, _, err := net.SplitHostPort(server); err == nil {
+		return host
+	}
+	return server
+}
+
+// OnLocalNetwork: only the device's own network reaches the resolver, by an
+// address of the local networks or by a name of one label, "localhost" among
+// them.
+func OnLocalNetwork(server string) bool {
+	host := Host(server)
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return !strings.Contains(host, ".")
+	}
+	return slices.ContainsFunc(routing.LocalNetworkCIDRs, func(cidr string) bool {
+		_, network, err := net.ParseCIDR(cidr)
+		return err == nil && network.Contains(ip)
+	})
 }
 
 // Validate refuses a fake-ip filter entry the engine that reads it would fail

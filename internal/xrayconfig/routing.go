@@ -20,6 +20,11 @@ const (
 	// the tiers, so no profile can keep it from the exit.
 	ExitEchoTag = "exitecho"
 
+	// UnresolvedNameTag is the inbound a name whose addresses are not known is
+	// routed as once its own inbound's rules left it untaken: its one rule is the
+	// mode's catch-all.
+	UnresolvedNameTag = "unresolved-name"
+
 	ModeProxyAll  = routing.ModeProxyAll
 	ModeDirectAll = routing.ModeDirectAll
 )
@@ -38,6 +43,7 @@ type fieldRule struct {
 	Port        string   `json:"port,omitempty"`
 	Network     string   `json:"network,omitempty"`
 	Process     []string `json:"process,omitempty"`
+	RuleTag     string   `json:"ruleTag,omitempty"`
 }
 
 func (r fieldRule) raw() json.RawMessage {
@@ -49,9 +55,11 @@ func (r fieldRule) raw() json.RawMessage {
 type target struct {
 	tag        string
 	isBalancer bool
+	rule       string // names the rule itself, "" for none
 }
 
 func (t target) apply(r *fieldRule) {
+	r.RuleTag = t.rule
 	if t.isBalancer {
 		r.BalancerTag = t.tag
 	} else {
@@ -181,16 +189,15 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 		ensureOutbound(cfg, blockTag, xrayConf.OutboundDetourConfig{Protocol: "freedom", Tag: blockTag, Settings: settings})
 	}
 
-	// IPIfNonMatch resolves a name only when no rule matched it, so the app's
-	// catch-all, and its rule keeping names off the local networks, must not
-	// match a name before it resolves. They wait only where an IP rule could
-	// still take the name, since the lookup is a DNS query of its own, sent in
-	// the clear under fake-ip. A name that does not resolve matches no rule and
-	// takes the first outbound, a proxy. A per-app VPN flow's catch-all
-	// matches a name on the first pass, so under IPIfNonMatch its names are
-	// never looked up and its blocks by address take a flow addressed by IP.
+	// Under IPIfNonMatch a name no rule matched is looked up and routed again
+	// with its addresses, so the app's catch-all, and its rule keeping names off
+	// the local networks, must not match a name before that. They wait only where
+	// a rule by address could still take the name. A name with no addresses is
+	// routed once more under UnresolvedNameTag. A per-app VPN flow's catch-all
+	// matches a name on the first pass, so its names are never looked up and its
+	// blocks by address take a flow addressed by IP.
 	var appResolveIP []string
-	if strategy, _ := routing.NormalizeDomainStrategy(p.DomainStrategy); strategy == routing.StrategyIPIfNonMatch && tiersHoldIPs(p.Tiers) {
+	if p.NamesMeetAddressRules() {
 		appResolveIP = anyIP
 	}
 
@@ -257,8 +264,14 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 		forceDirect.apply(&forceRule)
 		rules = append(rules, forceRule.raw())
 	}
+	directRules := 0
 	for i, tier := range p.Tiers {
-		entries := tier.Entries()
+		entries, steps := tier.Entries(), tier.Steps()
+		if p.NamesMeetAddressRules() {
+			// One rule for each breadth, and a name of its own: a site is dialed at
+			// the address the narrowest took.
+			steps = routing.DirectByBreadth(steps)
+		}
 		// In direct-all the catch-all sends a name direct anyway, so the IP
 		// entries keep the plain direct outbound there.
 		directByIP := direct
@@ -266,7 +279,7 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 			directByIP = target{tag: tierDirectTag(i)}
 			ensureOutbound(cfg, directByIP.tag, tierDirectOutbound(p, directByIP.tag, directFirewallRules(entries)))
 		}
-		rules = append(rules, stepRules(tier.Steps(), nil, func(step routing.Step) target {
+		rules = append(rules, stepRules(steps, nil, func(step routing.Step) target {
 			switch {
 			case step.Target == routing.TargetBlock:
 				return block
@@ -275,7 +288,8 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 			case step.Target == routing.TargetProxy:
 				return proxy
 			case step.Entries[0].ByAddress():
-				return directByIP
+				directRules++
+				return target{tag: directByIP.tag, rule: fmt.Sprintf("%s-by-address-%d", directTag, directRules)}
 			}
 			return direct
 		})...)
@@ -299,6 +313,11 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 	catchAll := fieldRule{InboundTag: appInbound, IP: appResolveIP}
 	modeOutcome.apply(&catchAll)
 	rules = append(rules, catchAll.raw())
+	if appResolveIP != nil {
+		unresolved := fieldRule{InboundTag: []string{UnresolvedNameTag}}
+		modeOutcome.apply(&unresolved)
+		rules = append(rules, unresolved.raw())
+	}
 
 	if cfg.RouterConfig == nil {
 		cfg.RouterConfig = &xrayConf.RouterConfig{}
@@ -306,6 +325,10 @@ func applyRouting(p RoutingProfile, cfg *xrayConf.Config, proxyTag string, targe
 	cfg.RouterConfig.RuleList = rules
 	if p.DomainStrategy != "" {
 		ds := p.DomainStrategy
+		if normalized, _ := routing.NormalizeDomainStrategy(ds); normalized == routing.StrategyIPIfNonMatch {
+			// The lookups are the core's (NameLookups).
+			ds = routing.StrategyAsIs
+		}
 		cfg.RouterConfig.DomainStrategy = &ds
 	}
 }
@@ -318,15 +341,6 @@ func localNetworksOnceResolved(resolveIP []string) []string {
 		return nil
 	}
 	return routing.LocalNetworkCIDRs
-}
-
-func tiersHoldIPs(tiers []routing.Tier) bool {
-	for _, tier := range tiers {
-		if slices.ContainsFunc(tier.Entries(), routing.Entry.ByAddress) {
-			return true
-		}
-	}
-	return false
 }
 
 func hasProcessTarget(p RoutingProfile, want string) bool {

@@ -30,9 +30,10 @@ import (
 
 // xrayUserTraffic counts the payload of the user's own flows at xray's
 // dispatcher, where a flow enters the instance and where the core's probes and
-// the exit echo, which enter as ExitEchoTag, are told apart by who started
-// them. Both directions count only for a flow the main exit carries: tx is what
-// such a flow sent, rx what the exit sent back to it. A flow routed direct, or
+// the exit echo, which enter as ExitEchoTag, and its lookups for the rules by
+// address, which enter as NameLookupTag, are told apart by who started them.
+// Both directions count only for a flow the main exit carries: tx is what such
+// a flow sent, rx what the exit sent back to it. A flow routed direct, or
 // to a block rule, or to another named server, or to xray's own DNS, is neither
 // proof that the exit carries nor a send the exit is asked to answer. The
 // outbound counters xray keeps are one layer further out: they take in the
@@ -144,17 +145,24 @@ func init() {
 		if !ok {
 			return nil, errors.New("xray's dispatcher is not the default one")
 		}
+		nameModule, err := ownNameLookups(ctx)
+		if err != nil {
+			return nil, err
+		}
 		// The dispatcher takes its features from the instance once all are there.
 		// This asks for the same ones, so it runs right after that does, and gives
 		// the dispatcher an outbound manager whose handlers of the main exit tell a
-		// flow when its route reaches them.
-		err = xrayCore.RequireFeatures(ctx, func(handlers outbound.Manager, router routing.Router, policies policy.Manager, statistics stats.Manager, _ dns.Client) error {
+		// flow when its route reaches them, and a router whose rules by address
+		// meet the names no rule by name took.
+		counting := &xrayCountingDispatcher{Dispatcher: defaultDispatcher, traffic: counted}
+		err = xrayCore.RequireFeatures(ctx, func(handlers outbound.Manager, router routing.Router, policies policy.Manager, statistics stats.Manager, sessionDNS dns.Client) error {
+			router, counting.names, counting.nameQueries = meetNames(ctx, router, nameModule, sessionDNS)
 			return defaultDispatcher.Init(&dispatcher.Config{}, &xrayExitManager{Manager: handlers, exit: counted.exit, traffic: counted}, router, policies, statistics)
 		})
 		if err != nil {
 			return nil, err
 		}
-		return &xrayCountingDispatcher{Dispatcher: defaultDispatcher, traffic: counted}, nil
+		return counting, nil
 	}))
 }
 
@@ -228,21 +236,37 @@ func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
 type xrayCountingDispatcher struct {
 	routing.Dispatcher
 	traffic *xrayUserTraffic
+	// names are the session's lookups for the rules by address, nil where it
+	// makes none. Their queries enter under nameQueries.
+	names       *nameAddresses
+	nameQueries string
 }
 
 // flow is the counter of the flow entering with ctx and the context to dispatch
 // it in, or nil for a flow that is the core's own.
 func (d *xrayCountingDispatcher) flow(ctx context.Context) (context.Context, *xrayUserFlow) {
-	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Tag == xrayconfig.ExitEchoTag {
+	if tag := inboundTag(ctx); tag == xrayconfig.ExitEchoTag || tag == xrayconfig.NameLookupTag {
 		return ctx, nil
 	}
 	flow := &xrayUserFlow{traffic: d.traffic}
+	ctx = xrayconfig.WithNameAddresses(ctx, d.names.of)
 	return context.WithValue(ctx, xrayUserFlowKey{}, flow), flow
 }
 
+func inboundTag(ctx context.Context) string {
+	if inbound := session.InboundFromContext(ctx); inbound != nil {
+		return inbound.Tag
+	}
+	return ""
+}
+
 func (d *xrayCountingDispatcher) Dispatch(ctx context.Context, destination xrayNet.Destination) (*transport.Link, error) {
+	tag := inboundTag(ctx)
 	ctx, flow := d.flow(ctx)
 	link, err := d.Dispatcher.Dispatch(ctx, destination)
+	if err == nil && d.names != nil && tag == d.nameQueries {
+		link = d.resolverLink(link, tag == xrayconfig.NameLookupTag && destination.Network == xrayNet.Network_TCP)
+	}
 	if err != nil || flow == nil {
 		return link, err
 	}
@@ -250,6 +274,25 @@ func (d *xrayCountingDispatcher) Dispatch(ctx context.Context, destination xrayN
 		Reader: &countingReader{Reader: link.Reader, count: flow.received},
 		Writer: &countingWriter{Writer: link.Writer, count: flow.sent},
 	}, nil
+}
+
+// resolverLink notes whatever a resolver sends back. xray leaves a connection
+// that brings no answer open for minutes; with closeSilent it ends with the
+// lookup's time.
+func (d *xrayCountingDispatcher) resolverLink(link *transport.Link, closeSilent bool) *transport.Link {
+	var unanswered *time.Timer
+	if closeSilent {
+		unanswered = time.AfterFunc(nameLookupLimit, func() {
+			common.Interrupt(link.Writer)
+			common.Interrupt(link.Reader)
+		})
+	}
+	return &transport.Link{Writer: link.Writer, Reader: &countingReader{Reader: link.Reader, count: func(int) {
+		if unanswered != nil {
+			unanswered.Stop()
+		}
+		d.names.resolverSpoke()
+	}}}
 }
 
 func (d *xrayCountingDispatcher) DispatchLink(ctx context.Context, destination xrayNet.Destination, link *transport.Link) error {

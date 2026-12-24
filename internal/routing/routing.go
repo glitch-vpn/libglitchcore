@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
 
 const (
@@ -111,12 +114,11 @@ type Tier struct {
 type Profile struct {
 	Mode  string
 	Tiers []Tier
-	// DomainStrategy feeds xray's router: AsIs ("", the default) never
-	// resolves a name for routing, IPIfNonMatch resolves one no domain rule
-	// matched, IPOnDemand one at its first IP rule. In proxy-all mode a
-	// resolved name goes direct on a geoip or CIDR entry only to an address
-	// the entry holds.
-	// mihomo has no equivalent knob and ignores it.
+	// DomainStrategy is when a name meets the entries by address: under AsIs
+	// ("", the default) never, under IPIfNonMatch once no entry by name took it,
+	// under IPOnDemand, which only xray carries, at the first entry by address.
+	// In proxy-all mode a name such an entry sends direct is dialed only at an
+	// address the entry holds.
 	DomainStrategy string
 	LocalNetworks  bool
 	// DirectIPv4First has xray dial a direct name at its IPv4 address where it
@@ -169,6 +171,21 @@ func (p Profile) HasAddressBlock() bool {
 		}
 	}
 	return false
+}
+
+// HasAddressRules: a tier holds an IP or geoip entry.
+func (p Profile) HasAddressRules() bool {
+	return slices.ContainsFunc(p.Tiers, func(t Tier) bool { return slices.ContainsFunc(t.Entries(), Entry.ByAddress) })
+}
+
+// NamesMeetAddressRules: a name no rule by name takes is looked up once, and
+// the rules by address read the answer. Only a public IPv4 address counts as
+// one, so a tier that holds none of those (geoip:private, the home ranges, IPv6
+// alone) gives no reason to ask.
+func (p Profile) NamesMeetAddressRules() bool {
+	strategy, _ := NormalizeDomainStrategy(p.DomainStrategy)
+	return strategy == StrategyIPIfNonMatch &&
+		slices.ContainsFunc(p.Tiers, func(t Tier) bool { return slices.ContainsFunc(t.Entries(), Entry.holdsPublicIPv4) })
 }
 
 // Validate refuses what the engines would cut, re-target or drop: a comma that
@@ -278,6 +295,17 @@ func (e Entry) ByAddress() bool {
 	return e.Kind == KindIPCIDR || e.Kind == KindGeoIP
 }
 
+func (e Entry) holdsPublicIPv4() bool {
+	switch e.Kind {
+	case KindGeoIP:
+		return e.Value != "private"
+	case KindIPCIDR:
+		prefix, err := netip.ParsePrefix(NormalizeCIDR(e.Value))
+		return err == nil && owntraffic.HoldsPublicIPv4(prefix)
+	}
+	return false
+}
+
 type plane int
 
 const (
@@ -334,6 +362,25 @@ func (t Tier) Steps() []Step {
 		i = j
 	}
 	return steps
+}
+
+// DirectByBreadth are the steps with each run of addresses sent direct cut
+// where the breadth of its entries changes, the narrower first as they stand.
+func DirectByBreadth(steps []Step) []Step {
+	var out []Step
+	for _, step := range steps {
+		cuts := step.Target == TargetDirect && len(step.Also) == 0 && step.Entries[0].ByAddress()
+		for entries := step.Entries; len(entries) > 0; {
+			key, end := entries[0].evaluationKey(), 1
+			for end < len(entries) && (!cuts || entries[end].evaluationKey() == key) {
+				end++
+			}
+			cut := step
+			cut.Entries, entries = entries[:end:end], entries[end:]
+			out = append(out, cut)
+		}
+	}
+	return out
 }
 
 func guardSteps(run []Entry, target, to string, otherPlane []Entry) []Step {

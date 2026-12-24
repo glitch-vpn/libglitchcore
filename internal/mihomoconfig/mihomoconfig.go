@@ -811,7 +811,7 @@ func policyKey(e routing.Entry) (string, bool) {
 func bootstrapResolvers(general, direct []string) []string {
 	var out []string
 	for _, server := range append(append([]string{}, general...), direct...) {
-		if net.ParseIP(resolverHost(server)) != nil {
+		if net.ParseIP(dnsconfig.Host(server)) != nil {
 			out = append(out, server)
 		}
 	}
@@ -819,22 +819,6 @@ func bootstrapResolvers(general, direct []string) []string {
 		out = []string{dnsconfig.DefaultResolver}
 	}
 	return out
-}
-
-// resolverHost is the address a resolver is dialed at: the host of a URL,
-// or a plain entry without its port.
-func resolverHost(server string) string {
-	if dnsconfig.Scheme(server) != "" {
-		u, err := url.Parse(server)
-		if err != nil {
-			return ""
-		}
-		return u.Hostname()
-	}
-	if host, _, err := net.SplitHostPort(server); err == nil {
-		return host
-	}
-	return server
 }
 
 // policyGeoRules names the geosite lists a nameserver policy reads, as the

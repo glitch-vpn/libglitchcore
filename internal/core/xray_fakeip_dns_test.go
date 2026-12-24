@@ -50,22 +50,6 @@ func xrayFakeIPSession(t *testing.T, prof routing.Profile, filter []string) (app
 // generalResolver is the general resolver's address: off the local networks.
 const generalResolver = "9.9.9.9"
 
-func sendQuery(t *testing.T, app xrayEntry, name string, qtype uint16) {
-	t.Helper()
-	resolver := &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}
-	pc, err := app.DialUDP(addrPortOf(resolver))
-	if err != nil {
-		t.Fatalf("DialUDP: %v", err)
-	}
-	t.Cleanup(func() { _ = pc.Close() })
-	q := new(D.Msg)
-	q.SetQuestion(name+".", qtype)
-	query, _ := q.Pack()
-	if _, err := pc.WriteTo(query, resolver); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // dialFakeIP asks fakedns for the name and dials the fake address: what xray
 // looks up to carry the flow is the lookup under test.
 func dialFakeIP(t *testing.T, app xrayEntry, name string, port int) {
@@ -83,8 +67,8 @@ func dialFakeIP(t *testing.T, app xrayEntry, name string, port int) {
 
 // With fake-ip on, a name the filter keeps off the pool is resolved through
 // the proxy; a direct tier's name is resolved by the direct resolver, direct,
-// when freedom dials it; and under a resolving strategy the router's lookup
-// of an unlisted name goes through the proxy, never from the device.
+// when freedom dials it; and under IPOnDemand the router's own lookup of an
+// unlisted name goes through the proxy, never from the device.
 func TestXray_FakeIPLookupsTravelWithTheirFlows(t *testing.T) {
 	direct := routing.Profile{Mode: routing.ModeProxyAll, Tiers: []routing.Tier{{Direct: []string{"domain:ru"}}}}
 
@@ -102,7 +86,7 @@ func TestXray_FakeIPLookupsTravelWithTheirFlows(t *testing.T) {
 		requireQueryTravels(t, proxied, fromDevice, "direct:127.0.0.2")
 	})
 	t.Run("the router's lookup of an unlisted name", func(t *testing.T) {
-		resolving := routing.Profile{Mode: routing.ModeProxyAll, DomainStrategy: "IPIfNonMatch", Tiers: []routing.Tier{{Direct: []string{"domain:ru"}, Block: []string{"192.0.2.0/24"}}}}
+		resolving := routing.Profile{Mode: routing.ModeProxyAll, DomainStrategy: "IPOnDemand", Tiers: []routing.Tier{{Direct: []string{"domain:ru"}, Block: []string{"192.0.2.0/24"}}}}
 		app, proxied, fromDevice, _ := xrayFakeIPSession(t, resolving, nil)
 		dialFakeIP(t, app, "lookup.test", 443)
 		requireQueryTravels(t, proxied, fromDevice, "proxy:"+generalResolver)

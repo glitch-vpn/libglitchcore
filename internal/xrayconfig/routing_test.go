@@ -282,16 +282,19 @@ func TestApply_TwoTierOrdering(t *testing.T) {
 }
 
 func TestApply_DomainStrategy(t *testing.T) {
-	cfg, _ := applyTo(t, RoutingProfile{DomainStrategy: "IPIfNonMatch"}, "proxy", false)
-	if cfg.RouterConfig.DomainStrategy == nil || *cfg.RouterConfig.DomainStrategy != "IPIfNonMatch" {
-		t.Fatalf("DomainStrategy = %v, want IPIfNonMatch", cfg.RouterConfig.DomainStrategy)
-	}
-	if _, err := cfg.Build(); err != nil {
-		t.Fatalf("xray rejected domainStrategy config: %v", err)
+	// Under IPIfNonMatch the session looks the names up, never the router.
+	for strategy, want := range map[string]string{"AsIs": "AsIs", "ipifnonmatch": "AsIs", "IPOnDemand": "IPOnDemand"} {
+		cfg, _ := applyTo(t, RoutingProfile{DomainStrategy: strategy}, "proxy", false)
+		if cfg.RouterConfig.DomainStrategy == nil || *cfg.RouterConfig.DomainStrategy != want {
+			t.Fatalf("%s: DomainStrategy = %v, want %s", strategy, cfg.RouterConfig.DomainStrategy, want)
+		}
+		if _, err := cfg.Build(); err != nil {
+			t.Fatalf("xray rejected domainStrategy config: %v", err)
+		}
 	}
 
 	// Unset keeps the router config byte-identical (nil -> engine default AsIs).
-	cfg, _ = applyTo(t, RoutingProfile{}, "proxy", false)
+	cfg, _ := applyTo(t, RoutingProfile{}, "proxy", false)
 	if cfg.RouterConfig.DomainStrategy != nil {
 		t.Fatalf("empty profile must leave DomainStrategy nil, got %q", *cfg.RouterConfig.DomainStrategy)
 	}
@@ -385,7 +388,7 @@ func TestApply_IPIfNonMatchResolvesOnlyForIPRules(t *testing.T) {
 	}{
 		{"domain entries only", routing.Tier{Direct: []string{"domain:ru"}, Proxy: []string{"process:app.exe"}}, "IPIfNonMatch", false},
 		{"a direct geoip entry", routing.Tier{Direct: []string{"geoip:ru"}, Proxy: []string{"process:app.exe"}}, "ipifnonmatch", true},
-		{"a block CIDR entry", routing.Tier{Block: []string{"192.0.2.0/24"}, Proxy: []string{"process:app.exe"}}, "IPIfNonMatch", true},
+		{"a block CIDR entry", routing.Tier{Block: []string{"9.9.9.0/24"}, Proxy: []string{"process:app.exe"}}, "IPIfNonMatch", true},
 		{"IPOnDemand", routing.Tier{Block: []string{"192.0.2.0/24"}, Proxy: []string{"process:app.exe"}}, "IPOnDemand", false},
 	}
 	for _, c := range cases {

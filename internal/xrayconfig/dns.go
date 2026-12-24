@@ -25,6 +25,9 @@ const (
 	// The direct resolvers' queries carry a tag of their own: nothing but the
 	// server a query goes to tells a direct resolver's from the others'.
 	dnsDirectTag = "dns-direct"
+	// NameLookupTag is the inbound of the queries for the addresses the rules
+	// read (NameLookups).
+	NameLookupTag = "dns-routing"
 
 	// v4 pool: upper /16 of xray's default 198.18.0.0/15, clear of the Windows
 	// TUN's own 198.18.0.1. The v6 pool is mandatory even on a v4-only TUN -
@@ -41,12 +44,20 @@ const (
 // ApplyDNS reads the routing profile only to place DirectServers (normal mode
 // scopes them by domain rules; fake-ip orders them by what the module looks
 // up); it never emits routing rules from it.
-func ApplyDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfile) {
+//
+// The lookups it returns are the caller's to make; nil when names are routed
+// without them.
+func ApplyDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfile) *NameLookups {
 	if dns.FakeIP() {
 		applyFakeDNS(cfg, dns, prof)
-		return
+	} else {
+		applyPlainDNS(cfg, dns, prof)
 	}
-	applyPlainDNS(cfg, dns, prof)
+	lookups := nameLookups(dns, prof)
+	if lookups != nil && lookups.Module != nil {
+		cfg.RouterConfig.RuleList = append(throughProxy(cfg, NameLookupTag), cfg.RouterConfig.RuleList...)
+	}
+	return lookups
 }
 
 // DisableIPv6 -> UseIPv4: only A records are resolved/answered, so the app
@@ -134,24 +145,87 @@ func routeModuleQueries(cfg *xrayConf.Config) {
 		}
 		rules = append(rules, fieldRule{InboundTag: []string{dnsInternalTag}, IP: routing.LocalNetworkCIDRs, OutboundTag: directTag}.raw())
 	}
-	through := fieldRule{InboundTag: []string{dnsInternalTag}}
+	rules = append(rules, throughProxy(cfg, dnsInternalTag)...)
+	cfg.RouterConfig.RuleList = append(rules, cfg.RouterConfig.RuleList...)
+}
+
+// throughProxy is the rule that sends what enters under the tag through the
+// proxy: the balancer, or the first server.
+func throughProxy(cfg *xrayConf.Config, inboundTag string) []json.RawMessage {
+	through := fieldRule{InboundTag: []string{inboundTag}}
 	switch {
 	case slices.ContainsFunc(cfg.RouterConfig.Balancers, func(b *xrayConf.BalancingRule) bool { return b.Tag == balancerTag }):
 		through.BalancerTag = balancerTag
 	case len(cfg.OutboundConfigs) > 0:
 		through.OutboundTag = cfg.OutboundConfigs[0].Tag
+	default:
+		return nil
 	}
-	if through.BalancerTag != "" || through.OutboundTag != "" {
-		rules = append(rules, through.raw())
-	}
-	cfg.RouterConfig.RuleList = append(rules, cfg.RouterConfig.RuleList...)
+	return []json.RawMessage{through.raw()}
 }
 
-// routerResolves: the router's lookups ask the same resolvers freedom asks to
-// dial a direct name.
+// NameLookups says how a session finds the addresses of a name no rule by name
+// took, for its rules by address (routing.StrategyIPIfNonMatch). The router
+// itself never looks a name up for them: it would ask the resolvers a direct
+// dial asks, some of them past the proxy.
+type NameLookups struct {
+	// DirectAll: the name goes direct unless a rule takes it, so the session's
+	// own DNS module is asked, as the dial will ask it.
+	DirectAll bool
+	// Module is the DNS module asked otherwise. All its queries go through the
+	// proxy, to a resolver on the local networks too, which is why it holds
+	// none. Nil when no resolver of the session can be asked that way: then no
+	// name is looked up, and none goes to a resolver the caller did not name.
+	Module *xrayConf.DNSConfig
+}
+
+// Tag is the inbound the lookups' queries enter under.
+func (l *NameLookups) Tag() string {
+	if l.DirectAll {
+		return dnsDirectTag
+	}
+	return NameLookupTag
+}
+
+func nameLookups(dns dnsconfig.Config, prof RoutingProfile) *NameLookups {
+	if !prof.NamesMeetAddressRules() {
+		return nil
+	}
+	if prof.ResolvedMode() == ModeDirectAll {
+		return &NameLookups{DirectAll: true}
+	}
+	lookups := &NameLookups{}
+	if servers := plainNameServers(resolversBehindTheProxy(dns)); len(servers) > 0 {
+		lookups.Module = &xrayConf.DNSConfig{
+			Servers:       servers,
+			Hosts:         hostsWrapper(dns.NormalizedHosts()),
+			QueryStrategy: "UseIPv4",
+			Tag:           NameLookupTag,
+			// One after another, a silent resolver ahead of a good one would use
+			// up the time a flow waits.
+			EnableParallelQuery: true,
+		}
+	} else {
+		logfmt.Warnf("[Xray][DNS] no configured server is reached through the proxy: rules by address do not meet names")
+	}
+	return lookups
+}
+
+// resolversBehindTheProxy are the general resolvers a proxy can reach for the
+// session: xray dials a "+local" one itself, and one on the local networks is
+// out of the proxy's reach.
+func resolversBehindTheProxy(dns dnsconfig.Config) []string {
+	return slices.DeleteFunc(dns.NormalizedServers(dnsconfig.DefaultResolver), func(server string) bool {
+		xrayServer, ok := toXrayServer(server)
+		return !ok || strings.HasSuffix(dnsconfig.Scheme(xrayServer), "+local") || dnsconfig.OnLocalNetwork(server)
+	})
+}
+
+// routerResolves: the router looks names up itself, and asks the same
+// resolvers freedom asks to dial a direct name.
 func routerResolves(prof RoutingProfile) bool {
 	strategy, _ := routing.NormalizeDomainStrategy(prof.DomainStrategy)
-	return strategy == routing.StrategyIPIfNonMatch || strategy == routing.StrategyIPOnDemand
+	return strategy == routing.StrategyIPOnDemand
 }
 
 // The DNS outbound writes forwarded queries to an in-process stream.

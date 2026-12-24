@@ -43,6 +43,14 @@ func WithAppAAAAObserver(ctx context.Context, observe func(netip.Addr, uint32, b
 	return context.WithValue(ctx, appAAAAObserverKey{}, observe)
 }
 
+type nameAddressesKey struct{}
+
+// WithNameAddresses gives the queries of a flow the session's lookups for the
+// rules by address: a name's public IPv4 addresses, none when not known in time.
+func WithNameAddresses(ctx context.Context, of func(name string) []netip.Addr) context.Context {
+	return context.WithValue(ctx, nameAddressesKey{}, of)
+}
+
 type recordPolicy struct {
 	General, Direct []string
 	FakeIP          bool
@@ -64,7 +72,7 @@ func recordDialMarker(dns dnsconfig.Config, prof RoutingProfile, hosts *xrayConf
 		Filter:      domainMatchers(dns.NormalizedFilter()),
 		DirectAll:   prof.ResolvedMode() == ModeDirectAll,
 	}
-	if tiersHoldIPs(prof.Tiers) {
+	if prof.HasAddressRules() {
 		options.AddressStrategy, _ = routing.NormalizeDomainStrategy(prof.DomainStrategy)
 		if hosts != nil {
 			if cfg, err := (&xrayConf.DNSConfig{Hosts: hosts}).Build(); err == nil {
@@ -156,13 +164,17 @@ func (p recordPolicy) answer(ctx context.Context, inst *xrayCore.Instance, query
 	if p.AddressStrategy == routing.StrategyIPOnDemand ||
 		(route == "" && p.AddressStrategy == routing.StrategyIPIfNonMatch) {
 		// The name alone couldn't establish a direct route. Only ask for the
-		// addresses needed by the router through the main exit.
+		// addresses needed by the router.
 		route = ""
 		if ips := p.routingAddresses(ctx, inst, q.Name); len(ips) != 0 {
 			route = nameRoute(ctx, inst, name, ips)
 			if route == blockTag {
 				return new(mdns.Msg).SetRcode(query, mdns.RcodeRefused)
 			}
+		}
+		if route == "" && p.DirectAll && p.AddressStrategy == routing.StrategyIPIfNonMatch {
+			// As the flow to a name with no addresses goes.
+			route = directTag
 		}
 	}
 	if isDirectRecordRoute(route) {
@@ -211,8 +223,18 @@ func nameRoute(ctx context.Context, inst *xrayCore.Instance, name string, ips []
 	return ""
 }
 
+// routingAddresses are the name's addresses as the router reads them: under
+// IPIfNonMatch the ones a flow to the name is routed by.
 func (p recordPolicy) routingAddresses(ctx context.Context, inst *xrayCore.Instance, name string) []xnet.IP {
 	var ips []xnet.IP
+	if p.AddressStrategy == routing.StrategyIPIfNonMatch {
+		if of, _ := ctx.Value(nameAddressesKey{}).(func(string) []netip.Addr); of != nil {
+			for _, address := range of(strings.TrimSuffix(strings.ToLower(name), ".")) {
+				ips = append(ips, address.AsSlice())
+			}
+		}
+		return ips
+	}
 	if p.static != nil {
 		hosts, err := p.static.Lookup(strings.TrimSuffix(name, "."), xdns.IPOption{
 			IPv4Enable: true,

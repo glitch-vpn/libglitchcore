@@ -256,7 +256,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 			o.dns.Servers = resolversOf(o.dnsServer)
 		}
 	}
-	xrayconfig.ApplyDNS(&cfg, o.dns, o.routing)
+	nameLookups := xrayconfig.ApplyDNS(&cfg, o.dns, o.routing)
 	if err := xrayconfig.ApplyMux(&cfg, res.OutboundTags, res.VisionTags, o.muxConcurrency, o.xudpConcurrency); err != nil {
 		return nil, fmt.Errorf("[Xray] mux settings: %w", err)
 	}
@@ -288,7 +288,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	run, err := newXrayRun(context.Background(), s, built, sockets, res.OutboundTags)
+	run, err := newXrayRun(context.WithValue(context.Background(), xrayNameLookupsKey{}, nameLookups), s, built, sockets, res.OutboundTags)
 	if err != nil {
 		sockets.Close()
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)

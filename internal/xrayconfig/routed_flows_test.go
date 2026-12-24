@@ -95,7 +95,9 @@ func fakeIPHosts(hosts map[string][]string) dnsconfig.Config {
 }
 
 // startRoutedInstance runs the built config in a started xray instance whose
-// proxy outbound dials proxyAddress.
+// proxy outbound dials proxyAddress. A session looks names up around the router
+// under IPIfNonMatch (core.xrayNameRoutes); a bare instance has only the
+// router's own lookup, which gives its rules the same addresses.
 func startRoutedInstance(t *testing.T, prof routing.Profile, proxyAddress string, dns dnsconfig.Config) *xrayCore.Instance {
 	t.Helper()
 	if err := prof.Validate(); err != nil {
@@ -106,6 +108,9 @@ func startRoutedInstance(t *testing.T, prof routing.Profile, proxyAddress string
 		t.Fatal(err)
 	}
 	ApplyDNS(res.Config, dns, prof)
+	if prof.NamesMeetAddressRules() {
+		res.Config.RouterConfig.DomainStrategy = &prof.DomainStrategy
+	}
 	built, err := res.Config.Build()
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +367,7 @@ func TestApply_PerAppNamesAreNotLookedUp(t *testing.T) {
 	resolver, queries := countDNSQueries(t)
 	prof := routing.Profile{
 		Mode:           routing.ModeProxyAll,
-		Tiers:          []routing.Tier{{Block: []string{"192.0.2.0/24"}, Proxy: []string{"process:app.exe"}}},
+		Tiers:          []routing.Tier{{Block: []string{"9.9.9.0/24"}, Proxy: []string{"process:app.exe"}}},
 		LocalNetworks:  true,
 		DomainStrategy: "IPIfNonMatch",
 	}

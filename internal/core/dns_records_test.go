@@ -150,22 +150,6 @@ type recordAsker struct {
 	mihomo func(t *testing.T, name string, qtype uint16) (*D.Msg, string)
 }
 
-func TestDNSRecordWithoutAddressRouteStaysInTunnel(t *testing.T) {
-	prof := routing.Profile{Mode: routing.ModeDirectAll, DomainStrategy: "IPIfNonMatch", Tiers: []routing.Tier{{
-		Proxy: []string{"203.0.113.0/24"},
-	}}}
-	app, proxy, direct := xrayRecordSession(t, t.Context(), prof, dnsconfig.Config{})
-	reply, travel := askXray(t, app, proxy, direct, "needs-address.test", D.TypeTXT)
-	if travel != "proxy:"+recordResolverHost || len(reply.Answer) != 1 {
-		t.Fatalf("got %q and %s", travel, dnsSummary(reply))
-	}
-	select {
-	case seen := <-direct:
-		t.Fatalf("resolver traffic escaped the proxy route through %q", seen)
-	default:
-	}
-}
-
 func TestDNSRecordWithIPOnDemandFollowsAddressRules(t *testing.T) {
 	t.Run("block before proxy catch-all", func(t *testing.T) {
 		prof := routing.Profile{Mode: routing.ModeProxyAll, DomainStrategy: "IPOnDemand", Tiers: []routing.Tier{{

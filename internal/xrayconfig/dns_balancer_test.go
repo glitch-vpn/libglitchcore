@@ -97,24 +97,20 @@ func TestApplyDNS_RoutingLookupsFollowTheBalancerPastADeadFirstServer(t *testing
 	}
 	probeURL, probes := startProbeTarget(t)
 
-	for _, c := range []struct{ dnsMode, strategy string }{
-		{dnsconfig.ModeNormal, "IPIfNonMatch"}, {dnsconfig.ModeNormal, "IPOnDemand"},
-		{dnsconfig.ModeFakeIP, "IPIfNonMatch"}, {dnsconfig.ModeFakeIP, "IPOnDemand"},
-	} {
-		strategy := c.strategy
-		t.Run(c.dnsMode+"/"+strategy, func(t *testing.T) {
+	for _, dnsMode := range []string{dnsconfig.ModeNormal, dnsconfig.ModeFakeIP} {
+		t.Run(dnsMode, func(t *testing.T) {
 			probesBefore := probes.Load()
 			dnsServer, queries := startDNSOverTCP(t, "192.0.2.5")
 			prof := routing.Profile{
 				Mode:           routing.ModeProxyAll,
-				DomainStrategy: strategy,
+				DomainStrategy: "IPOnDemand",
 				Tiers:          []routing.Tier{{Block: []string{"192.0.2.0/24"}}},
 			}
 			res, err := BuildConfig(links, BalancerOptions{ProbeURL: probeURL, ProbeIntervalSec: 600}, prof, "none")
 			if err != nil {
 				t.Fatal(err)
 			}
-			ApplyDNS(res.Config, dnsconfig.Config{Mode: c.dnsMode, Servers: []string{dnsServer}}, prof)
+			ApplyDNS(res.Config, dnsconfig.Config{Mode: dnsMode, Servers: []string{dnsServer}}, prof)
 			built, err := res.Config.Build()
 			if err != nil {
 				t.Fatal(err)

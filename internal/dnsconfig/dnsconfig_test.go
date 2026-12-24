@@ -162,3 +162,15 @@ func TestValidateFakeIPFilterOnlyWhereItIsRead(t *testing.T) {
 		}
 	}
 }
+
+func TestOnLocalNetwork(t *testing.T) {
+	for server, want := range map[string]bool{
+		"192.168.1.1": true, "10.0.0.1:5353": true, "tcp://172.16.0.1:53": true, "https://192.168.1.1/dns-query": true,
+		"127.0.0.1:53": true, "[fe80::1]:53": true, "fc00::1": true, "localhost": true, "http://router/dns-query": true, "system": true,
+		"1.1.1.1": false, "9.9.9.9:53": false, "https://dns.google/dns-query": false, "2620:fe::fe": false, "tls://[2620:fe::fe]:853": false, "100.100.100.100": false,
+	} {
+		if got := OnLocalNetwork(server); got != want {
+			t.Errorf("%s: %v, want %v", server, got, want)
+		}
+	}
+}
