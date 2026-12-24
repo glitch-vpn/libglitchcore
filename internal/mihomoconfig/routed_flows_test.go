@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	_ "unsafe"
 
@@ -508,4 +509,77 @@ func TestBuildConfig_ExceptionsInBothPlanes(t *testing.T) {
 		{"blocked name sniffed on the address exception", app, tcp, "www.ads.test", "203.0.113.7", "", "REJECT"},
 		{"clean name sniffed on the address exception", app, tcp, "clean.test", "203.0.113.7", "", "DIRECT"},
 	})
+}
+
+// The tiers' rules by address stand once more in a sub-rule for the names no
+// rule took, ahead of what follows the tiers. mihomo itself takes no name by
+// it, so without the core's part a name goes where it does under AsIs.
+func TestBuildConfig_RulesByAddressWaitForUntakenNames(t *testing.T) {
+	useGeoFiles(t)
+	prof := routing.Profile{
+		DomainStrategy: routing.StrategyIPIfNonMatch,
+		LocalNetworks:  true,
+		Tiers: []routing.Tier{
+			{Block: []string{"192.0.2.0/24", "domain:blocked.test"}, Direct: []string{"domain:listed.test", "geoip:glitch-test", "process:app.exe"}},
+			{Proxy: []string{"203.0.113.7"}},
+		},
+	}
+	tun := func(servers ...string) Inbound {
+		return Inbound{Tun: &TunInbound{DNS: dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: servers}}}
+	}
+	line := "SUB-RULE,(DOMAIN-REGEX,.)," + UntakenNamesSubRule
+	target := Target([]string{forceFlowLink})
+
+	raw, err := BuildRawConfig([]string{forceFlowLink}, tun("9.9.9.9"), Options{}, prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.Index(raw.Rule, line)
+	if at < 0 || raw.Rule[at+1] != "DOMAIN-REGEX,.,"+target || slices.Contains(raw.Rule[at+1:], line) {
+		t.Fatalf("rules = %q", raw.Rule)
+	}
+	want := []string{"IP-CIDR,192.0.2.0/24,REJECT,no-resolve", "GEOIP,glitch-test,DIRECT,no-resolve", "IP-CIDR,203.0.113.7/32," + target + ",no-resolve"}
+	if got := raw.SubRules[UntakenNamesSubRule]; !slices.Equal(got, want) {
+		t.Fatalf("sub-rule = %q, want %q", got, want)
+	}
+	cfg, err := BuildConfig([]string{forceFlowLink}, tun("9.9.9.9"), Options{}, prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeFlows(t, cfg, target, []routedFlow{
+		{"a name no rule takes", "", C.TCP, "other.test", "", "", "target"},
+		{"a listed name", "", C.TCP, "listed.test", "", "", "DIRECT"},
+		{"an address of the rule", "", C.TCP, "", "198.51.100.7", "", "DIRECT"},
+	})
+
+	asIs, directAll, byName := prof, prof, prof
+	asIs.DomainStrategy, directAll.Mode = routing.StrategyAsIs, routing.ModeDirectAll
+	byName.Tiers = []routing.Tier{{Direct: []string{"domain:listed.test"}}}
+	for _, c := range []struct {
+		name    string
+		prof    routing.Profile
+		servers []string
+		want    bool
+	}{
+		{"no resolver named", prof, nil, true},
+		{"encrypted resolvers", prof, []string{"https://dns.google/dns-query", "tls://9.9.9.9", "quic://dns.google"}, true},
+		{"a router beside a public one", prof, []string{"192.168.1.1", "9.9.9.9"}, true},
+		{"a router alone", prof, []string{"192.168.1.1", "tcp://router:53"}, false},
+		{"the device's own resolver among them", prof, []string{"9.9.9.9", "system://"}, false},
+		{"one from DHCP", prof, []string{"dhcp://en0"}, false},
+		{"one with a way out of its own", prof, []string{"9.9.9.9#en0"}, false},
+		{"a router in direct-all", directAll, []string{"192.168.1.1"}, true},
+		{"AsIs", asIs, []string{"9.9.9.9"}, false},
+		{"no rule by address", byName, []string{"9.9.9.9"}, false},
+	} {
+		for how, in := range map[string]Inbound{"tunnel": tun(c.servers...), "proxy": {MixedPort: 1080, DNS: dnsconfig.Config{Servers: c.servers}}} {
+			raw, err := BuildRawConfig([]string{forceFlowLink}, in, Options{}, c.prof)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if got := slices.Contains(raw.Rule, line); got != c.want {
+				t.Errorf("%s, %s: names meet the rules by address = %v, want %v", c.name, how, got, c.want)
+			}
+		}
+	}
 }

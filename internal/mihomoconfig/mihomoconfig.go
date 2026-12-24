@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -93,6 +94,11 @@ const ForceDirectInName = "forcedirect"
 
 // DirectFlowsSubRule names the sub-rule that holds the force-direct flows' blocks.
 const DirectFlowsSubRule = "direct-flows"
+
+// UntakenNamesSubRule names the sub-rule that holds the tiers' rules by
+// address for a name no rule by name took. The core meets it with the name's
+// addresses; as mihomo reads it the name has none, and none of it matches.
+const UntakenNamesSubRule = "untaken-names"
 
 // forceFlowsSubRule names the sub-rule that holds the force-proxy flows' rules.
 const forceFlowsSubRule = "force-flows"
@@ -291,6 +297,19 @@ func buildRaw(links []string, in Inbound, opts Options, prof routing.Profile) (*
 	} else {
 		rules = buildRules(prof, target, in.ForceProxy, in.ForceDirect, named)
 	}
+	switch {
+	case !prof.NamesMeetAddressRules():
+	case !lookupsStayWithTheirNames(prof, in.dns()):
+		logfmt.Warnf("[mihomo][DNS] the configured servers are not reached through the proxy: rules by address do not meet names")
+	default:
+		rules = slices.Insert(rules, len(rules)-len(unlistedRules(prof, target)), "SUB-RULE,(DOMAIN-REGEX,.),"+UntakenNamesSubRule)
+		if appSubRules == nil {
+			appSubRules = map[string][]string{}
+		}
+		appSubRules[UntakenNamesSubRule] = tierLines(prof, target, named, func(step routing.Step) bool {
+			return len(step.Also) == 0 && step.Entries[0].ByAddress()
+		})
+	}
 	rules = append(fakePoolRejectRules(raw), rules...)
 	raw.Rule = rules
 	geoRules := rules
@@ -414,10 +433,19 @@ func killSwitchRules(p routing.Profile) []string {
 
 // tierRules are the tiers in order, the local networks and the mode's catch-all.
 func tierRules(p routing.Profile, target string, named map[string]string) []string {
+	every := func(routing.Step) bool { return true }
+	return append(tierLines(p, target, named, every), unlistedRules(p, target)...)
+}
+
+// tierLines are the tiers' steps that include accepts, in order.
+func tierLines(p routing.Profile, target string, named map[string]string, include func(routing.Step) bool) []string {
 	var rules []string
 	outcomes := map[string]string{routing.TargetBlock: "REJECT", routing.TargetDirect: "DIRECT", routing.TargetProxy: target}
 	for _, tier := range p.Tiers {
 		for _, step := range tier.Steps() {
+			if !include(step) {
+				continue
+			}
 			outcome := outcomes[step.Target]
 			if step.Target == routing.TargetRoute {
 				outcome = named[step.To]
@@ -425,6 +453,12 @@ func tierRules(p routing.Profile, target string, named map[string]string) []stri
 			rules = append(rules, stepLines(step, outcome)...)
 		}
 	}
+	return rules
+}
+
+// unlistedRules are what follows the tiers.
+func unlistedRules(p routing.Profile, target string) []string {
+	var rules []string
 	catchAll := target
 	if p.ResolvedMode() == routing.ModeDirectAll {
 		catchAll = "DIRECT"
@@ -439,6 +473,28 @@ func tierRules(p routing.Profile, target string, named map[string]string) []stri
 	}
 	rules = append(rules, "MATCH,"+catchAll)
 	return rules
+}
+
+// lookupsStayWithTheirNames: a name looked up for the rules by address is heard
+// by nobody who does not hear it without them. In direct-all the direct
+// resolvers are asked, which its dial asks anyway. In proxy-all the general
+// ones are, all at once and through the proxy, so each has to be one mihomo
+// dials that way, and one of them within the proxy's reach.
+func lookupsStayWithTheirNames(p routing.Profile, dns dnsconfig.Config) bool {
+	if p.ResolvedMode() == routing.ModeDirectAll {
+		return true
+	}
+	servers := dns.NormalizedServers(dnsconfig.DefaultResolver)
+	pastTheProxy := func(server string) bool {
+		switch dnsconfig.Scheme(server) {
+		case "", "udp", "tcp", "tls", "http", "https", "quic":
+			// A fragment of the caller's own would name another way out.
+			return strings.Contains(server, "#")
+		}
+		return true
+	}
+	return !slices.ContainsFunc(servers, pastTheProxy) &&
+		slices.ContainsFunc(servers, func(server string) bool { return !dnsconfig.OnLocalNetwork(server) })
 }
 
 // fakePoolRejectRules refuses a flow still addressed by a fake-ip: one whose

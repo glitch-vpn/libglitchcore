@@ -170,6 +170,7 @@ type mihomoRun struct {
 	tunFlows sessionFlows
 
 	ipv6Answers directIPv6Answers
+	names       mihomoNames
 
 	// deviceResolver names the run's own client of the device's DNS, empty until
 	// a config asks for one; guarded by mihomoParseMu.
@@ -188,6 +189,7 @@ type mihomoRun struct {
 func newMihomoRun(s *engineSession) *mihomoRun {
 	run := &mihomoRun{session: s, exit: mihomoconfig.ProxyNames(s.links)}
 	run.life, run.endLife = context.WithCancel(context.Background())
+	run.names.init(run.life)
 	run.tunFlows = newMihomoFlows(run)
 	return run
 }
@@ -337,6 +339,7 @@ func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
 	r.parsed++
 	r.followOutbounds(cfg)
 	noteRoutes(cfg)
+	r.meetNames(cfg)
 	if r.inbound.Tun != nil && r.bridge == nil {
 		if err := r.bindDNS(cfg); err != nil {
 			closeMihomoOutbounds(cfg.Proxies, cfg.Providers)
@@ -369,6 +372,7 @@ func (r *mihomoRun) apply(force bool) {
 	r.guardUDP()
 	applyMihomoConfig(r.config, r.inbound, r.bridge != nil, r.session.opts.routing, force)
 	r.observeIPv6Answers()
+	r.names.adopt(r.session.opts.routing)
 	r.resolvers = []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
 }
 
