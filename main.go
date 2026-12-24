@@ -151,6 +151,21 @@ func CloseLinkRelay(cID *C.char) {
 	linkrelay.Close(C.GoString(cID))
 }
 
+// OpenFetchPass answers {"port","user","pass"}: a SOCKS5 listener for one TCP
+// connection to {"host","port"}, which the Windows service opens outside the
+// tunnel while its traffic block stands. Off Windows and in the service it
+// answers an error.
+//
+//export OpenFetchPass
+func OpenFetchPass(cRequestJSON *C.char) *C.char {
+	// Caller frees via FreeStatusMessage.
+	data, err := core.OpenFetchPassJSON([]byte(C.GoString(cRequestJSON)))
+	if err != nil {
+		return errorResult(err)
+	}
+	return C.CString(string(data))
+}
+
 //export EngineStart
 func EngineStart(cEngineID *C.char, cRequestJSON *C.char) C.int {
 	engineID := C.GoString(cEngineID)

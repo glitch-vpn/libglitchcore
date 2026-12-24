@@ -704,7 +704,9 @@ var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
 var nat64IPv6 = netip.MustParsePrefix("64:ff9b::/96")
 
-func allowedAddress(ip netip.Addr, local bool) bool {
+// AllowedAddress admits what is public. local admits loopback and private
+// addresses too.
+func AllowedAddress(ip netip.Addr, local bool) bool {
 	return allowedForScope(ip, local, false)
 }
 

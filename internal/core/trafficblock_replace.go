@@ -53,6 +53,7 @@ var sessionReplace replaceHold
 func commitReplaceHold(seconds int, local bool) error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
+	endFetchPass()
 	if seconds == 0 {
 		sessionReplace.end("the caller ended it")
 		return nil

@@ -338,6 +338,17 @@ func TestSessionChange_StoppedAtEachStep(t *testing.T) {
 	}
 }
 
+func TestSessionChange_EndsTheFetchPassFirst(t *testing.T) {
+	r := newChangeRig(t, "xray")
+	pass := standingFetchPass(t)
+	atStep(t, "asked", func() {
+		if pass.Err() == nil {
+			t.Error("the change began beside a pass")
+		}
+	})
+	r.change(t, "xray", "B")
+}
+
 // The last server asked for is the one the session ends on, however many were
 // asked for before it and whatever each of them had come to: the ones it
 // overtook are ended before it begins.

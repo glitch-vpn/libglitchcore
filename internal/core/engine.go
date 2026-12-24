@@ -497,6 +497,9 @@ func coreCapabilities() string {
 	if trafficBlockSupported {
 		features = append(features, "trafficBlock")
 	}
+	if fetchPassSupported {
+		features = append(features, "fetchPass")
+	}
 	payload := struct {
 		Engines  []string          `json:"engines"`
 		Versions map[string]string `json:"versions"`

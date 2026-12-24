@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
 
 // pipeClientAccessMask is FILE_GENERIC_READ | FILE_GENERIC_WRITE without
@@ -105,6 +106,10 @@ func (a *pipeAccess) dispatch(cmd pipeCommand, caller pipeCaller) pipeResponse {
 	case "engine_start", "engine_stop":
 		a.sessionCommands.Lock()
 		defer a.sessionCommands.Unlock()
+	case "fetch_pass":
+		if a.trafficHidden {
+			return pipeResponse{OK: false, Error: string(owntraffic.NoEligibleRoute)}
+		}
 	}
 	resp := dispatchCommand(cmd)
 	if resp.OK && !resp.keepsSession {

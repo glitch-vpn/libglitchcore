@@ -65,13 +65,13 @@ func TestBootstrapPrecedence(t *testing.T) {
 func TestAddressGuardUnmapsAndRejectsSpecialUse(t *testing.T) {
 	for _, ip := range []string{"127.0.0.1", "::1", "10.0.0.1", "fd00::1", "169.254.0.1", "fe80::1",
 		"::ffff:127.0.0.1", "198.18.0.1", "fc00::1", "64:ff9b::7f00:1", "fe80::1%lo", "100.64.0.1", "192.0.2.1", "2001:db8::1"} {
-		if allowedAddress(netip.MustParseAddr(ip), false) {
+		if AllowedAddress(netip.MustParseAddr(ip), false) {
 			t.Errorf("public scope accepted %s", ip)
 		}
 	}
-	if !allowedAddress(netip.IPv6Loopback(), true) || allowedAddress(netip.MustParseAddr("198.18.0.1"), true) ||
-		allowedAddress(netip.MustParseAddr("fc00::1"), true) || allowedAddress(netip.MustParseAddr("64:ff9b::7f00:1"), true) ||
-		allowedAddress(netip.MustParseAddr("169.254.0.1"), true) || allowedAddress(netip.MustParseAddr("fe80::1"), true) {
+	if !AllowedAddress(netip.IPv6Loopback(), true) || AllowedAddress(netip.MustParseAddr("198.18.0.1"), true) ||
+		AllowedAddress(netip.MustParseAddr("fc00::1"), true) || AllowedAddress(netip.MustParseAddr("64:ff9b::7f00:1"), true) ||
+		AllowedAddress(netip.MustParseAddr("169.254.0.1"), true) || AllowedAddress(netip.MustParseAddr("fe80::1"), true) {
 		t.Fatal("local origin permission admitted the wrong addresses")
 	}
 }

@@ -4,6 +4,7 @@ package core
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"golang.org/x/sys/windows"
 )
 
@@ -457,3 +459,62 @@ func serviceReplayTrafficBlock() error {
 	_, err := callService("replay_traffic_block", nil)
 	return err
 }
+
+// serviceFetchPass opens a command pipe that becomes the connection the service
+// made. A service that restarted since is another one, which the caller did not
+// ask.
+func serviceFetchPass(host string, port uint16) (func(context.Context) (net.Conn, error), error) {
+	servedBy, err := lookUpServiceProcessID()
+	if err != nil {
+		return nil, owntraffic.Unavailable
+	}
+	return func(ctx context.Context) (net.Conn, error) {
+		deadline := time.Now().Add(fetchPassAnswerLimit)
+		conn, processID, err := dialServiceCommand(commandPipeValueName, fetchPassPipeLimit)
+		if err != nil {
+			return nil, owntraffic.Unavailable
+		}
+		if processID != servedBy {
+			conn.Close()
+			return nil, owntraffic.Stale
+		}
+		defer context.AfterFunc(ctx, func() { conn.Close() })()
+		reader, err := askFetchPass(conn, deadline, host, port)
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return &fetchPassPipe{Conn: conn, reader: reader}, nil
+	}, nil
+}
+
+func askFetchPass(conn net.Conn, deadline time.Time, host string, port uint16) (*bufio.Reader, error) {
+	_ = conn.SetDeadline(deadline)
+	command := map[string]any{"action": "fetch_pass", "payload": map[string]any{"host": host, "port": port}}
+	if json.NewEncoder(conn).Encode(command) != nil {
+		return nil, owntraffic.Unavailable
+	}
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadBytes('\n')
+	var answer serviceResponse
+	if err != nil || json.Unmarshal(line, &answer) != nil {
+		return nil, owntraffic.Unavailable
+	}
+	if !answer.OK {
+		// Any other text is the pipe's own refusal.
+		if reason := owntraffic.Failure(answer.Error); owntraffic.Reason(reason) == reason {
+			return nil, reason
+		}
+		return nil, owntraffic.Unavailable
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return reader, nil
+}
+
+// fetchPassPipe reads what came behind the service's answer first.
+type fetchPassPipe struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (p *fetchPassPipe) Read(b []byte) (int, error) { return p.reader.Read(b) }

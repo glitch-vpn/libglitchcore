@@ -2,7 +2,13 @@
 
 package core
 
-import "time"
+import (
+	"context"
+	"net"
+	"time"
+
+	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
+)
 
 func ensureServiceIPC() {}
 
@@ -37,3 +43,7 @@ func serviceSetHotspotSharing(request string) (int32, error) { return 0, nil }
 func serviceSetTrafficBlock(request string) (int32, error) { return 0, nil }
 
 func serviceReplayTrafficBlock() error { return nil }
+
+func serviceFetchPass(host string, port uint16) (func(context.Context) (net.Conn, error), error) {
+	return nil, owntraffic.Unsupported
+}
