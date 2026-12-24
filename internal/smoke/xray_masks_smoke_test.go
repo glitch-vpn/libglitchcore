@@ -254,6 +254,7 @@ func TestSmoke_XrayMaskedSession(t *testing.T) {
 		session(t, plain+"&fm="+url.QueryEscape(server.mask))
 	})
 	baseGoroutines, baseSockets := settled()
+	sessions := 0
 	for _, server := range servers {
 		t.Run(server.name, func(t *testing.T) {
 			plain := server.start(t)
@@ -270,8 +271,13 @@ func TestSmoke_XrayMaskedSession(t *testing.T) {
 			if alive := pinger.Measure(bare)[0].Alive; alive != (server.worn != nil) {
 				t.Fatalf("without the mask the server answers: %t", alive)
 			}
-			for range 2 {
+			again := 2
+			if strings.HasSuffix(server.name, " H3") && server.name != "salamander H3" {
+				again = 1 // these differ from it in the mask alone
+			}
+			for range again {
 				session(t, plain+"&fm="+url.QueryEscape(server.mask))
+				sessions++
 			}
 			if server.worn == nil {
 				return
@@ -292,7 +298,7 @@ func TestSmoke_XrayMaskedSession(t *testing.T) {
 	}
 	goroutines, sockets := settled()
 	t.Logf("goroutines %d -> %d, sockets %d -> %d", baseGoroutines, goroutines, baseSockets, sockets)
-	assertNothingLeft(t, 2*len(servers), goroutines-baseGoroutines, sockets-baseSockets)
+	assertNothingLeft(t, sessions, goroutines-baseGoroutines, sockets-baseSockets)
 }
 
 // The masked server's own port is closed in the link: only the hop before it

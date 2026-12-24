@@ -454,7 +454,7 @@
   {
     "name": "vless-http-header",
     "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=tcp&headerType=http&security=tls",
-    "xrayCarried": false,
+    "xrayCarried": true,
     "mihomoCarried": true
   },
   {
@@ -565,7 +565,8 @@
   },
   {
     "name": "vless-ech-invalid",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&ech=not-base64"
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&ech=not-base64",
+    "xrayCode": "invalid"
   },
   {
     "name": "vless-reality-valid",

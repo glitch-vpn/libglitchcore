@@ -41,6 +41,16 @@ func TestCheckLink(t *testing.T) {
 		{name: "HTTP", link: "http://127.0.0.1:1"},
 		{name: "HTTPS", link: "https://127.0.0.1:1"},
 		{name: "ECH uses own DNS", link: vmess + "security=tls&ech=https://unreachable.invalid/dns-query"},
+		{name: "inline ECH", link: testVLESSLink + "security=tls&ech=AEX%2BDQBBAAAgACA%3D", laterHop: true},
+		{name: "VLESS ECH lookup", link: testVLESSLink + "security=tls&ech=https://" + secret, code: linkverdict.Unsupported},
+		{name: "Trojan ECH lookup", link: testTrojanLink + "ech=front.test%2Budp://" + secret, code: linkverdict.Unsupported},
+		{name: "missing ECH config", link: testTrojanLink + "ech=true", code: linkverdict.Invalid},
+		{name: "malformed inline ECH", link: testVLESSLink + "security=tls&ech=" + secret, code: linkverdict.Invalid},
+		{name: "REALITY verification key", link: reality + "&pqv=" + secret, code: linkverdict.Invalid},
+		{name: "raw HTTP", link: testLocalVLESS + "headerType=http", laterHop: true},
+		{name: "invalid HTTP header", link: testLocalVLESS + "headerType=http&host=edge.test%0d%0a" + secret, code: linkverdict.Invalid},
+		{name: "oversized HTTP request", link: testLocalVLESS + "headerType=http&path=/" + strings.Repeat("x", 8192), code: linkverdict.Invalid},
+		{name: "invalid heartbeat", link: testLocalVLESS + "type=ws&heartbeatPeriod=" + secret, code: linkverdict.Invalid},
 		{name: "blank", link: " \t", code: linkverdict.Malformed},
 		{name: "protocol", link: "hysteria2://example@127.0.0.1:1", code: linkverdict.Protocol},
 		{name: "malformed proxy", link: "https://example@127.0.0.1:1", code: linkverdict.Malformed},
@@ -60,9 +70,15 @@ func TestCheckLink(t *testing.T) {
 		{name: "plain TLS intentional", link: testVLESSLink + "security=tls&fp=unsafe", laterHop: true},
 		{name: "plain TLS override on REALITY", link: reality + "&fp=chrome", fingerprint: "unsafe", code: linkverdict.Invalid, laterHop: true},
 		{name: "missing REALITY key", link: testVLESSLink + "security=reality", code: linkverdict.Invalid},
-		{name: "invalid REALITY key", link: testVLESSLink + "security=reality&pbk=" + secret, code: linkverdict.Engine},
+		{name: "invalid REALITY key", link: testVLESSLink + "security=reality&pbk=" + secret, code: linkverdict.Invalid},
+		{name: "invalid REALITY short ID", link: reality + "&sid=" + secret, code: linkverdict.Invalid},
 		{name: "invalid REALITY spider path", link: reality + "&spx=/%ZZ", code: linkverdict.Invalid},
 		{name: "invalid vision transport", link: testVLESSLink + "security=tls&type=ws&flow=xtls-rprx-vision", code: linkverdict.Unsupported},
+		{name: "vision under an HTTP header", link: testVLESSLink + "security=tls&headerType=http&flow=xtls-rprx-vision", code: linkverdict.Unsupported},
+		{name: "vision under an HTTP header with REALITY", link: reality + "&headerType=http&flow=xtls-rprx-vision-udp443", code: linkverdict.Unsupported},
+		{name: "HTTP path with a space", link: testLocalVLESS + "headerType=http&path=/a%20HTTP/1.1", code: linkverdict.Invalid},
+		{name: "HTTP path with a control character", link: testLocalVLESS + "headerType=http&path=/a,/b%00c", code: linkverdict.Invalid},
+		{name: "HTTP host with a space", link: testLocalVLESS + "headerType=http&host=a.test,b%20.test", code: linkverdict.Invalid},
 		{name: "vision TCP", link: testVLESSLink + "security=tls&flow=xtls-rprx-vision", laterHop: true},
 		{name: "flow refused by conf Build", link: testVLESSLink + "security=tls&flow=" + secret, code: linkverdict.Engine},
 		{name: "SS 2022 key refused by core New", link: badSSKey, code: linkverdict.Engine},
@@ -77,6 +93,16 @@ func TestCheckLink(t *testing.T) {
 				t.Errorf("verdict detail carries raw link input: %q", got.Detail)
 			}
 		})
+	}
+}
+
+func TestVMessRealityErrorsOmitKeys(t *testing.T) {
+	const link = "vmess://" + testVMessUUID + "@127.0.0.1:443?security=reality&pbk="
+	const secret = "fixture-secret"
+	for _, suffix := range []string{"", strings.Repeat("A", 43) + "&pqv=", strings.Repeat("A", 43) + "&sid="} {
+		if _, err := CheckLink(link+suffix+secret, ""); err == nil || strings.Contains(err.Error(), secret) {
+			t.Error("expected a refusal without the input value")
+		}
 	}
 }
 

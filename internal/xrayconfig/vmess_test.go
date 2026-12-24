@@ -76,8 +76,8 @@ func TestVMess_Refuses(t *testing.T) {
 		"h2":              {"net": "h2"},
 		"quic":            {"net": "quic"},
 		"kcp":             {"net": "kcp"},
-		"tcp_http_header": {"net": "tcp", "type": "http"},
-		"reality":         {"tls": "reality"},
+		"tcp_header":      {"net": "tcp", "type": "unknown"},
+		"missing_key":     {"tls": "reality"},
 		"no_uuid":         {"id": ""},
 		"skip_verify":     {"tls": "tls", "insecure": "1"},
 	}
