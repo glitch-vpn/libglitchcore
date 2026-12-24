@@ -145,11 +145,10 @@ func startRelay(parent context.Context, dialer *pinger.Dialer, req Request, obse
 
 	ctx, cancel := context.WithCancel(parent)
 	r := &relay{
+		login:       newLogin(),
 		id:          randomHex(16),
 		listener:    listener,
 		dialer:      dialer,
-		user:        randomHex(12),
-		password:    randomHex(24),
 		dialTimeout: dialTimeout,
 		idleTimeout: time.Duration(min(idleSec, maxIdleSec)) * idleUnit,
 		ctx:         ctx,
@@ -202,11 +201,10 @@ func closeRelay(r *relay) {
 }
 
 type relay struct {
+	login
 	id          string
 	listener    net.Listener
 	dialer      *pinger.Dialer
-	user        string
-	password    string
 	dialTimeout time.Duration
 	idleTimeout time.Duration
 

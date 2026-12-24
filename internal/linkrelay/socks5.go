@@ -34,35 +34,43 @@ const (
 
 var errRefused = errors.New("SOCKS5 client refused")
 
+// login is what a client has to know to be served.
+type login struct {
+	user     string
+	password string
+}
+
+func newLogin() login { return login{user: randomHex(12), password: randomHex(24)} }
+
 // negotiate authenticates the client and reads its CONNECT target. Every
 // refusal is answered here, so the caller only closes the connection.
-func (r *relay) negotiate(conn net.Conn) (string, error) {
-	header := make([]byte, 2)
-	if _, err := io.ReadFull(conn, header); err != nil {
-		return "", err
-	}
-	if header[0] != socksVersion {
-		return "", errRefused
-	}
-	methods := make([]byte, header[1])
-	if _, err := io.ReadFull(conn, methods); err != nil {
-		return "", err
-	}
-	if !slices.Contains(methods, methodUserPassword) {
-		_, _ = conn.Write([]byte{socksVersion, methodNoneAccepted})
-		return "", errRefused
-	}
-	if _, err := conn.Write([]byte{socksVersion, methodUserPassword}); err != nil {
-		return "", err
-	}
-
-	if err := r.authenticate(conn); err != nil {
+func (l login) negotiate(conn net.Conn) (string, error) {
+	if err := l.authenticate(conn); err != nil {
 		return "", err
 	}
 	return readConnectTarget(conn)
 }
 
-func (r *relay) authenticate(conn net.Conn) error {
+func (l login) authenticate(conn net.Conn) error {
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return err
+	}
+	if header[0] != socksVersion {
+		return errRefused
+	}
+	methods := make([]byte, header[1])
+	if _, err := io.ReadFull(conn, methods); err != nil {
+		return err
+	}
+	if !slices.Contains(methods, methodUserPassword) {
+		_, _ = conn.Write([]byte{socksVersion, methodNoneAccepted})
+		return errRefused
+	}
+	if _, err := conn.Write([]byte{socksVersion, methodUserPassword}); err != nil {
+		return err
+	}
+
 	version := make([]byte, 1)
 	if _, err := io.ReadFull(conn, version); err != nil {
 		return err
@@ -75,7 +83,7 @@ func (r *relay) authenticate(conn net.Conn) error {
 	if err != nil {
 		return err
 	}
-	matched := subtle.ConstantTimeCompare(user, []byte(r.user)) & subtle.ConstantTimeCompare(password, []byte(r.password))
+	matched := subtle.ConstantTimeCompare(user, []byte(l.user)) & subtle.ConstantTimeCompare(password, []byte(l.password))
 	if version[0] != socksAuthVersion || matched != 1 {
 		_, _ = conn.Write([]byte{socksAuthVersion, authFailed})
 		return errRefused
