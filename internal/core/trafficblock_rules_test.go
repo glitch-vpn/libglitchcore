@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -133,6 +134,10 @@ func TestTrafficBlockBootSetHasNoServiceTunnelOrHotspot(t *testing.T) {
 	if !hasWeight(filters, outsideTunnelWeightLAN) {
 		t.Fatal("boot set dropped LAN while local networks are on")
 	}
+	fake := blockFlow{layer: outsideTunnelConnect6, remote: "fc00:4000::4", proto: "tcp", rport: 443}
+	if permit, by := blockDecide(filters, fake); permit {
+		t.Fatalf("boot set permits a fake address by %s", by)
+	}
 	off := outsideTunnelBootFilters(outsideTunnelSpec{})
 	if hasWeight(off, outsideTunnelWeightLAN) {
 		t.Fatal("boot set permitted LAN with local networks off")
@@ -186,6 +191,31 @@ func TestTrafficBlockDecidesTheFlowsThePlanNames(t *testing.T) {
 		{full, blockFlow{name: "cgnat", layer: outsideTunnelConnect4, iface: phys, remote: "100.64.1.1", proto: "tcp", rport: 443, want: false}},
 		{full, blockFlow{name: "service dns", layer: outsideTunnelConnect4, service: true, iface: phys, remote: "1.1.1.1", proto: "udp", rport: 53, want: true}},
 		{full, blockFlow{name: "tunnel dns", layer: outsideTunnelConnect4, iface: tun, remote: "1.1.1.1", proto: "udp", rport: 53, want: true}},
+		{full, blockFlow{name: "tunnel connection to a site", layer: outsideTunnelConnect4, iface: tun, remote: "1.1.1.1", proto: "tcp", rport: 443, want: true}},
+		{full, blockFlow{name: "tunnel connection whose next hop is outside", layer: outsideTunnelConnect4, iface: tun, nextHop: phys, remote: "1.1.1.1", proto: "tcp", rport: 443, want: false}},
+		{full, blockFlow{name: "ipv6 tunnel connection whose next hop is outside", layer: outsideTunnelConnect6, iface: tun, nextHop: phys, remote: "2606:4700::1111", proto: "udp", rport: 443, want: false}},
+		{full, blockFlow{name: "accepted tunnel connection whose next hop is outside", layer: outsideTunnelAccept4, iface: tun, nextHop: phys, remote: "1.1.1.1", proto: "tcp", lport: 443, want: false}},
+		{full, blockFlow{name: "tunnel connection to a provider's private address whose next hop is outside", layer: outsideTunnelConnect4, iface: tun, nextHop: phys, remote: "10.8.0.1", proto: "tcp", rport: 443, want: false}},
+		{full, blockFlow{name: "ipv6 tunnel connection to a private address whose next hop is outside", layer: outsideTunnelConnect6, iface: tun, nextHop: phys, remote: "fd12:3456::1", proto: "tcp", rport: 443, want: false}},
+		{full, blockFlow{name: "tunnel connection to a private address", layer: outsideTunnelConnect4, iface: tun, remote: "10.8.0.1", proto: "tcp", rport: 443, want: true}},
+		{full, blockFlow{name: "tunnel dns whose next hop is outside", layer: outsideTunnelConnect4, iface: tun, nextHop: phys, remote: "192.168.1.1", proto: "udp", rport: 53, want: false}},
+		{full, blockFlow{name: "download judged again as its packet comes in", layer: outsideTunnelConnect4, iface: tun, arrived: tun, remote: "1.1.1.1", proto: "tcp", rport: 443, want: true}},
+		{full, blockFlow{name: "ipv6 stream judged again as its packet comes in", layer: outsideTunnelConnect6, iface: tun, arrived: tun, remote: "2606:4700::1111", proto: "udp", rport: 443, want: true}},
+		{full, blockFlow{name: "new peer through the tunnel", layer: outsideTunnelAccept4, iface: tun, arrived: tun, remote: "8.8.4.4", proto: "udp", lport: 40000, rport: 50000, want: true}},
+		{full, blockFlow{name: "new ipv6 peer through the tunnel", layer: outsideTunnelAccept6, iface: tun, arrived: tun, remote: "2606:4700::1111", proto: "udp", lport: 40000, rport: 50000, want: true}},
+		{full, blockFlow{name: "packet to the tunnel's address from outside", layer: outsideTunnelAccept4, iface: tun, arrived: phys, remote: "8.8.4.4", proto: "udp", lport: 40000, rport: 50000, want: false}},
+		{full, blockFlow{name: "packet by the tunnel to another adapter's address", layer: outsideTunnelAccept4, iface: phys, arrived: tun, remote: "8.8.4.4", proto: "udp", lport: 40000, rport: 50000, want: false}},
+		{full, blockFlow{name: "accepted tunnel connection", layer: outsideTunnelAccept4, iface: tun, remote: "8.8.4.4", proto: "tcp", lport: 40000, rport: 50000, want: true}},
+		{full, blockFlow{name: "accepted ipv6 tunnel connection", layer: outsideTunnelAccept6, iface: tun, remote: "2606:4700::1111", proto: "tcp", lport: 40000, rport: 50000, want: true}},
+		{full, blockFlow{name: "lan packet to the tunnel's address", layer: outsideTunnelAccept4, iface: tun, arrived: phys, remote: "192.168.1.20", proto: "tcp", lport: 445, rport: 50000, want: false}},
+		{full, blockFlow{name: "ipv6 lan packet to the tunnel's address", layer: outsideTunnelAccept6, iface: tun, arrived: phys, remote: "fd12:3456::1", proto: "tcp", lport: 445, rport: 50000, want: false}},
+		{full, blockFlow{name: "packet from a fake address outside", layer: outsideTunnelAccept6, iface: phys, arrived: phys, remote: "fc00:4000::4", proto: "udp", lport: 40000, rport: 443, want: false}},
+		{full, blockFlow{name: "fake address in the tunnel", layer: outsideTunnelConnect6, iface: tun, remote: "fc00:4000::4", proto: "tcp", rport: 443, want: true}},
+		{full, blockFlow{name: "mihomo's fake address outside", layer: outsideTunnelConnect6, iface: phys, remote: "fc00:4000::4", proto: "tcp", rport: 443, want: false}},
+		{full, blockFlow{name: "xray's fake address outside", layer: outsideTunnelConnect6, iface: phys, remote: "fc00::4", proto: "udp", rport: 443, want: false}},
+		{full, blockFlow{name: "the service to a fake address outside", layer: outsideTunnelConnect6, service: true, iface: phys, remote: "fc00::4", proto: "tcp", rport: 443, want: false}},
+		{full, blockFlow{name: "fake address whose next hop is outside", layer: outsideTunnelConnect6, iface: tun, nextHop: phys, remote: "fc00:4000::4", proto: "tcp", rport: 443, want: false}},
+		{full, blockFlow{name: "ipv6 lan", layer: outsideTunnelConnect6, iface: phys, remote: "fd12:3456::1", proto: "tcp", rport: 445, want: true}},
 		{full, blockFlow{name: "hotspot app to the internet", layer: outsideTunnelConnect4, iface: hot, remote: "8.8.8.8", proto: "tcp", rport: 443, want: false}},
 		{full, blockFlow{name: "hotspot dhcp to the pc", layer: outsideTunnelAccept4, iface: hot, remote: "192.168.137.20", proto: "udp", lport: 67, rport: 68, want: true}},
 		{full, blockFlow{name: "hotspot dns to the pc", layer: outsideTunnelAccept4, iface: hot, remote: "192.168.137.20", proto: "udp", lport: 53, rport: 40000, want: true}},
@@ -349,6 +379,8 @@ type blockFlow struct {
 	layer    string
 	service  bool
 	iface    uint64
+	nextHop  uint64 // of a packet that leaves; 0 for iface
+	arrived  uint64 // the interface a packet came in by; it has no next hop then
 	remote   string
 	proto    string
 	lport    int
@@ -389,6 +421,10 @@ func blockMatch(filter outsideTunnelFilter, flow blockFlow) bool {
 				any = flow.service && condition.Text != ""
 			case "interface":
 				any = any || condition.LUID == flow.iface
+			case "nextHop":
+				any = any || flow.arrived == 0 && condition.LUID == cmp.Or(flow.nextHop, flow.iface)
+			case "arrival":
+				any = any || condition.LUID == flow.arrived
 			case "loopback":
 				any = flow.loopback
 			case "protocol":

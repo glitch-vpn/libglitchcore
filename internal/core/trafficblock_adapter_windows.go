@@ -16,6 +16,47 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 )
 
+// keepTunnelAddressInside keeps forwarding and weak host sends off on the
+// tunnel's adapter, for both families. The hotspot carries its guests without
+// them. It logs what fails; only a start under the switch fails with it. A test
+// replaces it and must not touch the adapter.
+var keepTunnelAddressInside = func() error {
+	luid, err := desktopTunLUID()
+	if err != nil {
+		return nil // no adapter
+	}
+	err = keepAddressInside(winipcfg.LUID(luid))
+	if err != nil {
+		logfmt.Errorf("[traffic] the tunnel's adapter: %v", err)
+	}
+	return err
+}
+
+// A test replaces these and must not touch an adapter.
+var (
+	readIPInterface  = winipcfg.LUID.IPInterface
+	writeIPInterface = (*winipcfg.MibIPInterfaceRow).Set
+)
+
+// keepAddressInside does what it can for one family whatever became of the other.
+func keepAddressInside(adapter winipcfg.LUID) error {
+	var problems []error
+	for _, family := range []winipcfg.AddressFamily{windows.AF_INET, windows.AF_INET6} {
+		row, err := readIPInterface(adapter, family)
+		if errors.Is(err, windows.ERROR_NOT_FOUND) {
+			continue // the family is switched off on the adapter
+		}
+		if err == nil && (row.ForwardingEnabled || row.WeakHostSend) {
+			row.ForwardingEnabled, row.WeakHostSend = false, false
+			err = writeIPInterface(row)
+		}
+		if err != nil {
+			problems = append(problems, fmt.Errorf("forwarding off, family %d: %w", family, err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
 func trafficBlockInterfaceMAC(luid winipcfg.LUID) [6]byte {
 	if luid != 0 {
 		if row, err := luid.Interface(); err == nil {
@@ -199,7 +240,6 @@ func watchTrafficBlock(ctx context.Context, syncBlock func(context.Context)) {
 	defer debounce.Stop()
 	var scheduled <-chan time.Time
 	for {
-		refresh := false
 		select {
 		case <-ctx.Done():
 			return
@@ -218,22 +258,26 @@ func watchTrafficBlock(ctx context.Context, syncBlock func(context.Context)) {
 			continue
 		case <-scheduled:
 			scheduled = nil
-			refresh = true
 		case <-tick.C:
 			// Also check the uplink set when a notification was missed.
-			refresh = true
 		}
-		trafficBlockMu.Lock()
-		if heldOn() {
-			before := fmt.Sprint(blockAdapter.problem)
-			after := blockAdapter.reconcile(true, time.Now())
-			if before != fmt.Sprint(after) {
-				publishTrafficBlockLocked(true, trafficBlock.local, nil, false)
-			}
-			if refresh {
-				refreshTrafficBlockInterfacesLocked()
-			}
-		}
-		trafficBlockMu.Unlock()
+		checkTrafficBlock()
 	}
+}
+
+// checkTrafficBlock keeps the tunnel's adapter as it has to be whether or not
+// the block is on: a hold between sessions stands without it.
+func checkTrafficBlock() {
+	_ = keepTunnelAddressInside()
+	trafficBlockMu.Lock()
+	defer trafficBlockMu.Unlock()
+	if !heldOn() {
+		return
+	}
+	before := fmt.Sprint(blockAdapter.problem)
+	after := blockAdapter.reconcile(true, time.Now())
+	if before != fmt.Sprint(after) {
+		publishTrafficBlockLocked(true, trafficBlock.local, nil, false)
+	}
+	refreshTrafficBlockInterfacesLocked()
 }

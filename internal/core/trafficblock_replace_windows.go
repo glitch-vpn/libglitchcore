@@ -20,6 +20,7 @@ func layReplaceHoldWFP(local bool) (replaceHoldFilters, error) {
 	if err != nil {
 		return replaceHoldFilters{}, err
 	}
+	_ = keepTunnelAddressInside()
 	spec := trafficBlockSpec(sid, local)
 	lift, err := layDynamicFilters(betweenSessionsFilters(spec))
 	return replaceHoldFilters{tunnel: spec.TunLUID, lift: lift}, err

@@ -76,6 +76,22 @@ jobs:
         env:
           CGO_ENABLED: '0'
           GLITCH_TEST_SHORT_SESSION_CHANGES: '1'
+      # The runner's user is elevated, which adapters and filters ask for.
+      # Wintun loads its DLL from beside the program, so the test is built first.
+      - name: The Kill switch's rules on real packets
+        if: matrix.tags == ''
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
+          if ((Get-FileHash wintun.zip).Hash -ne '07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51') { throw 'wintun.zip is not the one known' }
+          Expand-Archive wintun.zip wfp
+          go test -c -tags="wfpblock with_gvisor" -o wfp/core.test.exe ./internal/core/
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item wfp/wintun/bin/amd64/wintun.dll wfp
+          ./wfp/core.test.exe '-test.run=TestWFP' '-test.v' | Tee-Object -Variable output
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($output -match '--- SKIP') { throw 'a test was skipped' }
+        env:
+          CGO_ENABLED: '0'
 
   # Two variants, one TUN layer each: the main one (no tag, sing-tun) and the tun2socks
   # bridge (with_tun2socks). Every composition is built and tested in both.

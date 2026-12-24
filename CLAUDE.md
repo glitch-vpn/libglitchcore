@@ -539,6 +539,20 @@ gateway-backed IPv4 default route learned independently of router
 advertisements. The persistent set also permits the hotspot's interface
 while the service shares it.
 
+The tunnel's permit is two filters: the adapter that has the local address,
+with the same adapter as the next hop of a packet that leaves, or as the one
+a packet came in by. Everything else with the tunnel's address is blocked.
+The engines' fake IPv6 addresses (`fakeIPv6Pools`, `fc00::/17`) are blocked
+outside the tunnel whatever the local networks' setting. RFC 4193 gives homes
+`fd00::/8`; one numbered by hand from `fc00::/17` is not reached while the
+block is on. All of these live in the ALE filters and add nothing per packet.
+
+Forwarding and weak host sends stay off on the tunnel's adapter, for both
+families (`keepTunnelAddressInside`): set as a session starts and as the
+switch or a hold is laid, and kept by the watcher, whether or not the switch
+is on. While it is on, a start that cannot set them fails. The hotspot
+carries its guests without them.
+
 The service keeps a separate Wintun adapter, Glitch Kill Switch, up while
 the block is on. It drains public traffic that reaches it. The route list
 leaves the private ranges to the LAN. Public sink routes are /2 or longer,
