@@ -299,6 +299,46 @@ func TestCarriedMasksReadAShortPacket(t *testing.T) {
 	}
 }
 
+func TestXHTTPDownloadCannotChooseItsSocket(t *testing.T) {
+	for _, option := range []string{
+		`"interface":"eth9"`, `"Interface":"glitch-server-socket:1"`, `"dialerProxy":"direct"`, `"mark":7`, `"TPROXY":"tproxy"`,
+		`"customSockopt":[{"type":"int","opt":"1","value":"1"}]`,
+	} {
+		for name, link := range map[string]string{
+			"download":   maskedDownload(`"sockopt":{` + option + `}`),
+			"folded":     maskedDownload(`"SockOpt":{` + option + `}`),
+			"ECH lookup": maskedDownload(`"tlsSettings":{"echSockopt":{` + option + `}}`),
+		} {
+			if got := maskVerdict(t, link); got.Carried || got.Code != linkverdict.Unsafe {
+				t.Errorf("%s with %s: %+v", name, option, got)
+			}
+		}
+	}
+	const asPanelsWrite = `{"mark":0,"TProxy":"Off","dialerProxy":"","interface":"","customSockopt":[],"tcpKeepAliveInterval":25}`
+	if got := maskVerdict(t, maskedDownload(`"sockopt":`+asPanelsWrite+`,"tlsSettings":{"echSockopt":`+asPanelsWrite+`}`)); !got.Carried {
+		t.Errorf("socket settings that choose nothing: %+v", got)
+	}
+}
+
+func TestXHTTPDownloadLeavesItsNameToTheSession(t *testing.T) {
+	for _, lookup := range []string{
+		`{"domainStrategy":"ForceIPv6","addressPortStrategy":"SrvPortOnly","tcpKeepAliveInterval":25}`,
+		`{"DomainStrategy":"UseIP","ADDRESSPORTSTRATEGY":"TxtPortAndAddress","tcpKeepAliveInterval":25}`,
+	} {
+		link := maskedDownload(`"SockOpt":` + lookup + `,"tlsSettings":{"echSockopt":` + lookup + `}`)
+		if got := maskVerdict(t, link); !got.Carried || !got.LaterHop {
+			t.Errorf("%s: %+v", lookup, got)
+			continue
+		}
+		download := dialled(t, link)
+		for _, socket := range []*xrayConf.SocketConfig{download.SocketSettings, download.TLSSettings.ECHSocketSettings} {
+			if socket.DomainStrategy != "" || socket.AddressPortStrategy != "" || socket.TCPKeepAliveInterval != 25 {
+				t.Errorf("socket = %+v", socket)
+			}
+		}
+	}
+}
+
 // Xray never dials a download's own download, so nothing in it is read.
 func TestDownloadOfADownloadIsLeftOut(t *testing.T) {
 	const deep = `"downloadSettings":{"address":"deep.example","port":443,"network":"xhttp","sockopt":{"mark":7},"finalmask":{"udp":[{"type":"realm"}]}}`

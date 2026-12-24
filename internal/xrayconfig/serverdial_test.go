@@ -174,7 +174,7 @@ func TestManagedXHTTPPreservesExtraMarksDownloadSettingsAndAllowsAllTransports(t
 		}
 	}
 
-	extra := `{"headers":{"X-Tok":"a+b%25c"},"noGRPCHeader":true,"xPaddingBytes":"100-200","xmux":{"maxConcurrency":"2-4"},"downloadSettings":{"address":"dl.test","port":8443,"network":"xhttp","security":"reality","realitySettings":{"serverName":"dl-sni.test","fingerprint":"chrome","publicKey":"` + pubKey + `","shortId":"0123"},"xhttpSettings":{"path":"/down"},"sockopt":{"domainStrategy":"UseIP","addressPortStrategy":"SrvPortOnly","dialerProxy":"other","tcpKeepAliveInterval":20}}}`
+	extra := `{"headers":{"X-Tok":"a+b%25c"},"noGRPCHeader":true,"xPaddingBytes":"100-200","xmux":{"maxConcurrency":"2-4"},"downloadSettings":{"address":"dl.test","port":8443,"network":"xhttp","security":"reality","realitySettings":{"serverName":"dl-sni.test","fingerprint":"chrome","publicKey":"` + pubKey + `","shortId":"0123"},"xhttpSettings":{"path":"/down"},"sockopt":{"domainStrategy":"UseIP","addressPortStrategy":"SrvPortOnly","tcpKeepAliveInterval":20}}}`
 	link := "vless://" + id + "@entry.test:443?type=xhttp&security=tls&path=/up&mode=stream-up&extra=" + url.QueryEscape(extra)
 	res, err := BuildConfigWithManagedServerDials([]string{link}, BalancerOptions{}, routing.Profile{}, "none")
 	if err != nil {
