@@ -264,8 +264,8 @@ func TestStream_XHTTPRejectsIncompleteDownloadAtParseTime(t *testing.T) {
 		{"missing transport", `{"address":"dl.test","port":443}`, "require an xhttp transport"},
 		{"null transport", `{"address":"dl.test","port":443,"network":"xhttp","Network":null}`, "require an xhttp transport"},
 		{"different transport", `{"address":"dl.test","port":443,"network":"xhttp","method":"tcp"}`, "require an xhttp transport"},
-		{"invalid TCP mask", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"tcp":"x"}}`, "invalid xhttp download settings"},
-		{"invalid QUIC parameters", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"quicParams":5}}`, "invalid xhttp download settings"},
+		{"invalid TCP mask", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"tcp":"x"}}`, "invalid xhttp settings"},
+		{"invalid QUIC parameters", `{"address":"dl.test","port":443,"network":"xhttp","finalmask":{"quicParams":5}}`, "invalid xhttp settings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(`{"DownloadSettings":`+tc.settings+`}`)
@@ -284,15 +284,13 @@ func TestStream_XHTTPRejectsIncompleteDownloadAtParseTime(t *testing.T) {
 func TestStream_XHTTPRejectsEnvironmentReferencesAtParseTime(t *testing.T) {
 	const entry = `"address":"dl.example.test","network":"xhttp","port":443`
 	const nested = `"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST"}`
-	for _, tc := range []struct{ name, extra, field string }{
-		{"address", `{"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST","network":"xhttp","port":443}}`, "address"},
-		{"folded and escaped address", `{"DownloadSettings":{"Address":"\u0065nv:GLITCH_TEST_XHTTP_HOST","network":"xhttp","port":443}}`, "address"},
-		{"overwritten address", `{"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST",` + entry + `}}`, "address"},
-		{"nested xhttp", `{"downloadSettings":{` + entry + `,"xhttpSettings":{` + nested + `}}}`, "address"},
-		{"nested splithttp", `{"downloadSettings":{` + entry + `,"SPLITHTTPSettings":{` + nested + `}}}`, "address"},
-		{"nested extra", `{"downloadSettings":{` + entry + `,"xhttpSettings":{"extra":{` + nested + `}}}}`, "address"},
-		{"UDP hop ports", `{"downloadSettings":{` + entry + `,"finalmask":{"udp":[{"type":"UDPHop","settings":{"remotePorts":"443, env:GLITCH_TEST_XHTTP_PORT"}}]}}}`, "remotePorts"},
-		{"reused UDP hop mask", `{"downloadSettings":{` + entry + `,"finalmask":{"udp":[{"type":"UDPHop"}],"UDP":[{"settings":{"remotePorts":"env:GLITCH_TEST_XHTTP_PORT"}}]}}}`, "remotePorts"},
+	for _, tc := range []struct{ name, extra string }{
+		{"address", `{"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST","network":"xhttp","port":443}}`},
+		{"folded and escaped address", `{"DownloadSettings":{"Address":"\u0065nv:GLITCH_TEST_XHTTP_HOST","network":"xhttp","port":443}}`},
+		{"overwritten address", `{"downloadSettings":{"address":"env:GLITCH_TEST_XHTTP_HOST",` + entry + `}}`},
+		{"nested xhttp", `{"downloadSettings":{` + entry + `,"xhttpSettings":{` + nested + `}}}`},
+		{"nested splithttp", `{"downloadSettings":{` + entry + `,"SPLITHTTPSettings":{` + nested + `}}}`},
+		{"nested extra", `{"downloadSettings":{` + entry + `,"xhttpSettings":{"extra":{` + nested + `}}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			link := testVLESSLink + "type=xhttp&extra=" + url.QueryEscape(tc.extra)
@@ -300,9 +298,9 @@ func TestStream_XHTTPRejectsEnvironmentReferencesAtParseTime(t *testing.T) {
 				BuildConfig, BuildConfigWithManagedServerDials,
 			} {
 				_, err := build([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
-				if err == nil || !strings.Contains(err.Error(), tc.field+" does not support environment references") ||
+				if err == nil || !strings.Contains(err.Error(), "address does not support environment references") ||
 					strings.Contains(err.Error(), "GLITCH_TEST_XHTTP") {
-					t.Fatalf("build error = %v, want an environment reference refusal for %s", err, tc.field)
+					t.Fatalf("build error = %v, want an environment reference refusal", err)
 				}
 			}
 		})

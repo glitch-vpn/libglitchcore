@@ -419,6 +419,13 @@ transport, passes `instanceSocketDial.open`, which asks the session's
 the machine's default route at that moment, and an address for a name. The
 config holds no interface for a server. A transport that dials by a way of its
 own has to be brought there (`server_route_test.go` lists those that do pass).
+A link names a transport mask only from the tables in `xrayconfig/finalmask.go`:
+one there dials with its stream's own socket options, and nothing of it is left
+after a reset or a stop (`TestSmoke_XrayMaskedSession`, which a new row joins).
+`udphop` and the standalone UDP header fail that and are refused. A new row also
+bounds in `withinLimits` what its numbers and lists cost, on 32 bits too, and a
+verdict builds nothing that stays in the process. What a stream does not run, or its server never sees, is left
+out instead of refused: `leaveOutUnused`, and `resolveXHTTPExtra` for a download.
 An address on a network of the machine's own is reached by that network's
 adapter (`interfaceOutside`). With no default route any other dial is refused. A
 loopback server stays unbound. Mihomo's sockets ask the same function.

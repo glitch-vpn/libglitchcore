@@ -2,6 +2,7 @@ package xrayconfig
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
@@ -9,12 +10,37 @@ import (
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
 
-func checkXHTTPFinalMask(raw []byte) error {
-	var mask xrayConf.FinalMask
-	return json.Unmarshal(raw, &mask)
+// resolveXHTTPExtra folds a link's extra into the settings as Xray does, and
+// leaves out of the download what the core decides or its server never sees.
+// Every config Xray builds has passed here (BuildCoreConfig).
+func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig, error) {
+	raw := cfg.Extra
+	cfg, err := foldXHTTPExtra(cfg)
+	if err != nil {
+		return nil, err
+	}
+	download := cfg.DownloadSettings
+	if download == nil {
+		return cfg, nil
+	}
+	if raw != nil && json.Unmarshal(raw, new(strictDownloadMasks)) != nil {
+		return nil, errMaskInvalid
+	}
+	for _, settings := range []**xrayConf.SplitHTTPConfig{&download.XHTTPSettings, &download.SplitHTTPSettings} {
+		if *settings == nil {
+			continue
+		}
+		if *settings, err = foldXHTTPExtra(*settings); err != nil {
+			return nil, err
+		}
+		// Xray builds a download's own download and never dials it.
+		(*settings).DownloadSettings = nil
+	}
+	leaveOutUnused(download.FinalMask, xhttpRunsQUIC(download))
+	return cfg, nil
 }
 
-func resolveXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig, error) {
+func foldXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig, error) {
 	if cfg.Extra == nil {
 		return cfg, nil
 	}
@@ -74,7 +100,7 @@ func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 			return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot use REALITY server settings or log TLS keys")
 		}
 	}
-	if err := checkXHTTPMask(download.FinalMask); err != nil {
+	if err := checkFinalMask(download.FinalMask); err != nil {
 		return err
 	}
 	settings := download.XHTTPSettings
@@ -85,6 +111,12 @@ func checkXHTTPBuild(cfg *xrayConf.SplitHTTPConfig) error {
 		return checkXHTTPBuild(settings)
 	}
 	return nil
+}
+
+// xhttpRunsQUIC follows Xray's choice of HTTP/3 for an XHTTP stream.
+func xhttpRunsQUIC(stream *xrayConf.StreamConfig) bool {
+	return strings.EqualFold(stream.Security, "tls") && stream.TLSSettings != nil && stream.TLSSettings.ALPN != nil &&
+		slices.Equal(*stream.TLSSettings.ALPN, xrayConf.StringList{"h3"})
 }
 
 func checkXHTTPTLS(tls *xrayConf.TLSConfig) error {
@@ -107,35 +139,6 @@ func checkXHTTPTLS(tls *xrayConf.TLSConfig) error {
 	}
 	_, err := certificatePin(tls.PinnedPeerCertSha256)
 	return err
-}
-
-func checkXHTTPMask(mask *xrayConf.FinalMask) error {
-	if mask == nil {
-		return nil
-	}
-	if mask.QuicParams != nil && mask.QuicParams.Debug {
-		return linkverdict.New(linkverdict.Unsafe, "xhttp download cannot change process-wide QUIC debugging")
-	}
-	for _, masks := range [][]xrayConf.Mask{mask.Tcp, mask.Udp} {
-		for _, m := range masks {
-			switch strings.ToLower(m.Type) {
-			case "xdns", "xmc":
-				return linkverdict.New(linkverdict.Unsupported, "xhttp download does not support masks that can log link settings")
-			case "realm":
-				if m.Settings == nil {
-					continue
-				}
-				var realm xrayConf.Realm
-				if err := json.Unmarshal(*m.Settings, &realm); err != nil {
-					return linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp download realm settings", err)
-				}
-				if err := checkXHTTPTLS(realm.TlsConfig); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }
 
 type xhttpDownloadEndpoint struct {

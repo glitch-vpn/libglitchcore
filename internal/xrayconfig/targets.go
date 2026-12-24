@@ -184,9 +184,6 @@ func chainStream(stream *xrayConf.StreamConfig, via string) error {
 	if stream.TLSSettings != nil && echQueries(stream.TLSSettings.ECHConfigList) {
 		return errEchLookup
 	}
-	if hasTransportMask(stream.FinalMask) {
-		return linkverdict.New(linkverdict.Unsupported, "a hop after the first cannot use a transport mask")
-	}
 	network := stream.Network
 	if stream.Method != nil {
 		network = stream.Method
