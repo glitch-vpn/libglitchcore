@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
 
 type Request struct {
@@ -27,6 +28,11 @@ func Check(req Request) Response {
 		results[i] = Result{
 			Xray:   linkverdict.From(checkXray(link, req.Fingerprint)),
 			Mihomo: linkverdict.From(checkMihomo(link, req.Fingerprint)),
+		}
+		if xray := &results[i].Xray; xray.Carried && vmesslink.IsLink(link) {
+			if l, err := vmesslink.Parse(link); err == nil && l.ChecksCertificateAnyway() {
+				xray.Detail = "the certificate is checked; no engine can skip that for VMess over XHTTP"
+			}
 		}
 	}
 	return Response{Results: results}

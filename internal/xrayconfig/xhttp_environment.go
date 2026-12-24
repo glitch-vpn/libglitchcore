@@ -77,7 +77,7 @@ func foldXHTTPExtra(cfg *xrayConf.SplitHTTPConfig) (*xrayConf.SplitHTTPConfig, e
 	}
 	var extra xrayConf.SplitHTTPConfig
 	if err := json.Unmarshal(cfg.Extra, &extra); err != nil {
-		return nil, linkverdict.Wrap(linkverdict.Invalid, "invalid xhttp settings", err)
+		return nil, linkverdict.New(linkverdict.Invalid, "invalid xhttp settings")
 	}
 	extra.Host, extra.Path, extra.Mode = cfg.Host, cfg.Path, cfg.Mode
 	extra.Extra = nil

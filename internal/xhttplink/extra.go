@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -18,6 +19,25 @@ type Field struct {
 
 // Object retains member order so an overwritten environment reference is still checked.
 type Object []Field
+
+func (o Object) MarshalJSON() ([]byte, error) {
+	out := []byte{'{'}
+	for i, field := range o {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		name, err := json.Marshal(field.Name)
+		if err != nil {
+			return nil, err
+		}
+		value, err := json.Marshal(field.Value)
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(append(out, name...), ':'), value...)
+	}
+	return append(out, '}'), nil
+}
 
 // FoldName matches encoding/json's case-insensitive struct field matching.
 func FoldName(s string) string {
@@ -38,10 +58,17 @@ func FoldName(s string) string {
 }
 
 // ParseExtra returns the normalized JSON for xray and the decoded fields for mihomo.
-func ParseExtra(raw string) (json.RawMessage, Object, error) {
-	raw = strings.TrimSpace(raw)
+// It reads extra, and sit and sil beside it, with the session settings under
+// their current names.
+func ParseExtra(q url.Values) (json.RawMessage, Object, error) {
+	raw := strings.TrimSpace(q.Get("extra"))
 	if raw == "" {
-		return nil, nil, nil
+		fields, named := nameSessionID(nil, q)
+		if !named {
+			return nil, nil, nil
+		}
+		extra, err := json.Marshal(fields)
+		return extra, fields, err
 	}
 	if !json.Valid([]byte(raw)) {
 		decoded, err := url.QueryUnescape(raw)
@@ -72,7 +99,13 @@ func ParseExtra(raw string) (json.RawMessage, Object, error) {
 			return nil, nil, err
 		}
 	}
-	return json.RawMessage(raw), fields, nil
+	fields, renamed := renameSession(fields, false)
+	fields, named := nameSessionID(fields, q)
+	if !renamed && !named {
+		return json.RawMessage(raw), fields, nil
+	}
+	extra, err := json.Marshal(fields)
+	return extra, fields, err
 }
 
 func readValue(dec *json.Decoder) (any, error) {
@@ -109,6 +142,164 @@ func readValue(dec *json.Decoder) (any, error) {
 		return items, err
 	}
 	return tok, nil
+}
+
+// renameSession gives a transport's session placement and key their current
+// names, in its download too. An older name the current one already answers,
+// or whose value changes nothing or fits no engine, is left out. So is one that
+// an extra beside it overrides.
+func renameSession(fields Object, overridden bool) (Object, bool) {
+	fields, changed := renameSetting(fields, "sessionIDPlacement", "sessionPlacement", func(value string) bool {
+		return !overridden && (value == "query" || value == "header" || value == "cookie")
+	})
+	placement, _ := lastValue(fields, "sessionIDPlacement").(string)
+	fields, renamed := renameSetting(fields, "sessionIDKey", "sessionKey", func(value string) bool {
+		return !overridden && value != "" && placement != "" && placement != "path"
+	})
+	changed = changed || renamed
+	for i := range fields {
+		download, ok := fields[i].Value.(Object)
+		if !ok || FoldName(fields[i].Name) != "downloadsettings" {
+			continue
+		}
+		for j := range download {
+			switch FoldName(download[j].Name) {
+			case "xhttpsettings", "splithttpsettings":
+			default:
+				continue
+			}
+			settings, ok := download[j].Value.(Object)
+			if !ok {
+				continue
+			}
+			settings, renamed := renameSession(settings, hasField(settings, "extra"))
+			changed = changed || renamed
+			for k := range settings {
+				extra, ok := settings[k].Value.(Object)
+				if ok && FoldName(settings[k].Name) == "extra" {
+					settings[k].Value, renamed = renameSession(extra, false)
+					changed = changed || renamed
+				}
+			}
+			download[j].Value = settings
+		}
+	}
+	return fields, changed
+}
+
+func renameSetting(fields Object, name, older string, usable func(string) bool) (Object, bool) {
+	if !hasField(fields, older) {
+		return fields, false
+	}
+	value, _ := lastValue(fields, older).(string)
+	fields = withoutField(fields, older)
+	if current := lastValue(fields, name); (current == nil || current == "") && usable(value) {
+		fields = append(withoutField(fields, name), Field{Name: name, Value: value})
+	}
+	return fields, true
+}
+
+// nameSessionID gives sit and sil, in an extra or beside it, the names of the
+// session ID's table and length. Only the client reads the two, so a pair no ID
+// can be made of is left out.
+func nameSessionID(fields Object, q url.Values) (Object, bool) {
+	read := func(name, older string) (value any, isOlder bool) {
+		if value = lastValue(fields, name); value != nil && value != "" {
+			return value, false
+		}
+		if value = lastValue(fields, older); value != nil && value != "" {
+			return value, true
+		}
+		value = strings.TrimSpace(q.Get(older))
+		return value, value != ""
+	}
+	table, olderTable := read("sessionIDTable", "sit")
+	length, olderLength := read("sessionIDLength", "sil")
+	changed := hasField(fields, "sit") || hasField(fields, "sil")
+	fields = withoutField(withoutField(fields, "sit"), "sil")
+	if !olderTable && !olderLength || olderTable && isSize(table) || !makesSessionIDs(table, length) {
+		return fields, changed
+	}
+	if olderTable {
+		fields = append(withoutField(fields, "sessionIDTable"), Field{Name: "sessionIDTable", Value: table})
+	}
+	if olderLength {
+		fields = append(withoutField(fields, "sessionIDLength"), Field{Name: "sessionIDLength", Value: length})
+	}
+	return fields, true
+}
+
+// isSize reports whether a sit counts the table's characters, as INCY writes
+// it, instead of naming them.
+func isSize(table any) bool {
+	text, _ := table.(string)
+	n, err := strconv.Atoi(text)
+	return err == nil && n < 0x80
+}
+
+// sessionIDTables has the sizes of the tables both engines know by name.
+var sessionIDTables = map[string]int{
+	"ALPHABET": 26, "Alphabet": 52, "BASE36": 36, "Base62": 62, "HEX": 16,
+	"alphabet": 26, "base36": 36, "hex": 16, "number": 10,
+}
+
+// makesSessionIDs follows both engines' check of a table and a length: at
+// least 2^31 IDs, of ASCII characters. It leaves uuid out: mihomo reads it as a
+// name and Xray as four letters.
+func makesSessionIDs(table, length any) bool {
+	characters, ok := table.(string)
+	if !ok || characters == "" || characters == "uuid" ||
+		strings.ContainsFunc(characters, func(r rune) bool { return r >= 0x80 }) {
+		return false
+	}
+	var text string
+	switch length := length.(type) {
+	case string:
+		text = length
+	case json.Number:
+		text = length.String()
+	}
+	first, last, ranged := strings.Cut(text, "-")
+	if !ranged {
+		last = first
+	}
+	from, err := strconv.Atoi(first)
+	to, err2 := strconv.Atoi(last)
+	if err != nil || err2 != nil || from < 1 || to < from || to > 1024 {
+		return false
+	}
+	size := len(characters)
+	if known := sessionIDTables[characters]; known != 0 {
+		size = known
+	}
+	ids, sum := 1.0, 0.0
+	for n := 1; n <= to && sum < 2<<30; n++ {
+		if ids *= float64(size); n >= from {
+			sum += ids
+		}
+	}
+	return sum >= 2<<30
+}
+
+func hasField(fields Object, name string) bool {
+	folded := FoldName(name)
+	return slices.ContainsFunc(fields, func(f Field) bool { return FoldName(f.Name) == folded })
+}
+
+// lastValue is the value encoding/json keeps of a repeated member.
+func lastValue(fields Object, name string) any {
+	folded := FoldName(name)
+	for _, field := range slices.Backward(fields) {
+		if FoldName(field.Name) == folded {
+			return field.Value
+		}
+	}
+	return nil
+}
+
+func withoutField(fields Object, name string) Object {
+	folded := FoldName(name)
+	return slices.DeleteFunc(fields, func(f Field) bool { return FoldName(f.Name) == folded })
 }
 
 var errDownload = errors.New("invalid xhttp download settings")

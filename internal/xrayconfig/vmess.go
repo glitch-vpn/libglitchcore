@@ -39,7 +39,13 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	if !slices.Contains(vmessCiphers, cipher) {
 		return nil, "", linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
 	}
-	stream, streamGap, err := buildStreamSettings(l.Host, l.Params)
+	q := l.Params
+	if l.ChecksCertificateAnyway() {
+		for _, key := range []string{"allowInsecure", "insecure", "allow_insecure"} {
+			q.Del(key)
+		}
+	}
+	stream, streamGap, err := buildStreamSettings(l.Host, q)
 	if err != nil {
 		return nil, "", fmt.Errorf("vmess: %w", err)
 	}

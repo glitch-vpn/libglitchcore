@@ -59,7 +59,7 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 			opts[k] = v
 		}
 	}
-	_, extra, err := xhttplink.ParseExtra(q.Get("extra"))
+	_, extra, err := xhttplink.ParseExtra(q)
 	if err != nil {
 		return nil, linkverdict.Wrap(linkverdict.Invalid, "invalid XHTTP extra settings", err)
 	}
@@ -67,7 +67,6 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 	if err != nil {
 		return nil, err
 	}
-	xhttpIgnoreSessionAliases(fields)
 	if err := xhttpMapFields(fields, opts, xhttpExtraPath, xhttpFields); err != nil {
 		return nil, err
 	}
@@ -103,11 +102,6 @@ func vlessXHTTPOptions(q url.Values, proxy map[string]any) (map[string]any, erro
 	}
 	return opts, xhttpRejectFields(fields, xhttpExtraPath, "host", "path", "mode", "noSSEHeader",
 		"scMaxBufferedPosts", "scStreamUpServerSecs", "serverMaxHeaderBytes", "h2Params", "extra")
-}
-
-func xhttpIgnoreSessionAliases(fields map[string]any) {
-	delete(fields, "sessionplacement")
-	delete(fields, "sessionkey")
 }
 
 func xhttpNormalizeUpload(opts map[string]any) error {
@@ -327,8 +321,6 @@ func xhttpDownloadTransport(fields, ds map[string]any, path string) error {
 	if err := xhttpReuse(effective, ds, effectivePath); err != nil {
 		return err
 	}
-	xhttpIgnoreSessionAliases(extra)
-	xhttpIgnoreSessionAliases(fields)
 	refused := []string{"mode", "noSSEHeader", "scMaxBufferedPosts", "scStreamUpServerSecs", "serverMaxHeaderBytes",
 		"h2Params", "downloadSettings", "extra"}
 	for _, field := range xhttpFields[1:] {

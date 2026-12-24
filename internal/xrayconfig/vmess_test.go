@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
 
 func vmessShared(t *testing.T, fields map[string]any) string {
@@ -103,5 +105,30 @@ func TestVMess_FingerprintOptionReachesIt(t *testing.T) {
 	ApplyFingerprint(res.Config, res.OutboundTags, "firefox")
 	if got := res.Config.OutboundConfigs[0].StreamSetting.TLSSettings.Fingerprint; got != "firefox" {
 		t.Fatalf("fingerprint = %q", got)
+	}
+}
+
+// What a panel writes in the JSON reaches Xray as the same words in a URI do.
+func TestVMess_SharedJSONSettingsReachTheStream(t *testing.T) {
+	stream := func(fields map[string]any) *xrayConf.StreamConfig {
+		return buildLink(t, vmessShared(t, fields)).Config.OutboundConfigs[0].StreamSetting
+	}
+	key := strings.Repeat("A", 43)
+	reality := stream(map[string]any{"net": "grpc", "type": "multi", "authority": "grpc.example",
+		"tls": "reality", "sni": "decoy.example", "fp": "chrome", "pbk": key, "sid": "ab", "spx": "/s"})
+	if r := reality.REALITYSettings; r == nil || r.PublicKey != key || r.ShortId != "ab" || r.SpiderX != "/s" {
+		t.Errorf("REALITY = %+v", r)
+	}
+	if g := reality.GRPCSettings; g == nil || !g.MultiMode || g.Authority != "grpc.example" {
+		t.Errorf("gRPC = %+v", g)
+	}
+	masked := stream(map[string]any{"net": "ws", "tls": "tls", "cs": "TLS_AES_128_GCM_SHA256", "heartbeatPeriod": 15,
+		"fm": map[string]any{"tcp": []any{map[string]any{"type": "fragment", "settings": map[string]any{
+			"packets": "tlshello", "length": "50-100", "delay": "10-20"}}}}})
+	if masked.FinalMask == nil || len(masked.FinalMask.Tcp) != 1 {
+		t.Errorf("mask = %+v", masked.FinalMask)
+	}
+	if masked.TLSSettings.CipherSuites != "TLS_AES_128_GCM_SHA256" || masked.WSSettings.HeartbeatPeriod != 15 {
+		t.Errorf("TLS = %+v, WebSocket = %+v", masked.TLSSettings, masked.WSSettings)
 	}
 }

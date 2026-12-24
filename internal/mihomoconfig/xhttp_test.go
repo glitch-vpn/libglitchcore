@@ -105,10 +105,25 @@ func TestVlessXHTTPExtraEncoding(t *testing.T) {
 	}
 }
 
-func TestVlessXHTTPIgnoresSessionAliases(t *testing.T) {
+func TestVlessXHTTPDownloadSessionAliases(t *testing.T) {
+	for _, settings := range []string{
+		`{"sessionPlacement":"path"}`,
+		`{"sessionPlacement":""}`,
+		`{"sessionPlacement":"query","sessionKey":"s","extra":{"headers":{"X-Test":"a"}}}`,
+	} {
+		raw := `{"downloadSettings":{` + xhttpTestDownload + `,"xhttpSettings":` + settings + `}}`
+		if got := xhttpTestOptions(t, url.QueryEscape(raw)); got["download-settings"] == nil {
+			t.Errorf("%s: xhttp options = %#v, want a download", settings, got)
+		}
+	}
+}
+
+func TestVlessXHTTPSessionAliases(t *testing.T) {
 	raw := `{"sessionPlacement":"header","sessionKey":"X-Session"}`
-	if got := xhttpTestOptions(t, url.QueryEscape(raw)); len(got) != 0 {
-		t.Fatalf("xray ignores the session aliases, got %#v", got)
+	got := xhttpTestOptions(t, url.QueryEscape(raw))
+	want := map[string]any{"session-placement": "header", "session-key": "X-Session"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("xhttp options = %#v, want %#v", got, want)
 	}
 }
 
