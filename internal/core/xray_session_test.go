@@ -16,7 +16,10 @@ func xrayProxyStart(t *testing.T) (EngineStartRequest, string) {
 	port, addr := loopbackProxyPort(t)
 	return EngineStartRequest{
 		Config: xraySessionTestLink,
-		Opts:   map[string]string{"proxyPort": port, "resolveExternalIp": "0", "livenessSec": "300"},
+		Opts: map[string]string{
+			"proxyPort": port, "proxyUser": proxyTestUser, "proxyPass": proxyTestPass,
+			"resolveExternalIp": "0", "livenessSec": "300",
+		},
 	}, addr
 }
 
@@ -97,10 +100,10 @@ func TestXrayStart_ReplacesTheInstanceOfAStoppedSession(t *testing.T) {
 
 	replaceScenario(t, x, "xray", x.HandleXrayStart, x.HandleXrayStop, reqA, reqB)
 
-	if !listens(addrB) {
+	if !proxyAnswers(addrB) {
 		t.Fatal("B's proxy is not up")
 	}
-	if listens(addrA) {
+	if proxyAnswers(addrA) {
 		t.Fatal("A's proxy still answers")
 	}
 }

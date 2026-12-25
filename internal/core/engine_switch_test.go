@@ -30,12 +30,12 @@ func TestEngineSwitch_NoStartBeforeTheOldEngineStopped(t *testing.T) {
 		if res := x.HandleMihomoStart(mihomoReq); res == glitchCoreResultSuccess {
 			t.Fatal("mihomo started while xray's stop had not closed its adapter")
 		}
-		if life.count(EngineConflictOtherCore) != 1 || listens(mihomoAddr) {
-			t.Fatalf("lifecycle %v, mihomo listening %v: want the start refused", life.snapshot(), listens(mihomoAddr))
+		if life.count(EngineConflictOtherCore) != 1 || proxyAnswers(mihomoAddr) {
+			t.Fatalf("lifecycle %v, mihomo listening %v: want the start refused", life.snapshot(), proxyAnswers(mihomoAddr))
 		}
 		releaseStop()
 		life.waitFor(t, EngineDisconnected, 1)
-		if x.runs("xray") || listens(xrayAddr) {
+		if x.runs("xray") || proxyAnswers(xrayAddr) {
 			t.Fatal("xray still runs after its stop was reported")
 		}
 
@@ -63,12 +63,12 @@ func TestEngineSwitch_NoStartBeforeTheOldEngineStopped(t *testing.T) {
 		if res := x.HandleXrayStart(xrayReq); res == glitchCoreResultSuccess {
 			t.Fatal("xray started while mihomo's stop had not closed its adapter")
 		}
-		if life.count(EngineConflictOtherCore) != 1 || listens(xrayAddr) {
-			t.Fatalf("lifecycle %v, xray listening %v: want the start refused", life.snapshot(), listens(xrayAddr))
+		if life.count(EngineConflictOtherCore) != 1 || proxyAnswers(xrayAddr) {
+			t.Fatalf("lifecycle %v, xray listening %v: want the start refused", life.snapshot(), proxyAnswers(xrayAddr))
 		}
 		releaseStop()
 		life.waitFor(t, EngineDisconnected, 1)
-		if x.runs("mihomo") || listens(mihomoAddr) {
+		if x.runs("mihomo") || proxyAnswers(mihomoAddr) {
 			t.Fatal("mihomo still runs after its stop was reported")
 		}
 
