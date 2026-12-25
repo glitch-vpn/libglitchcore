@@ -13,6 +13,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
+	"github.com/glitch-vpn/libglitchcore/internal/mierulink"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
@@ -95,6 +96,12 @@ func FromLink(link string, idx int) Server {
 		server, _ := sharelink.ParseShadowsocks(link)
 		s.Protocol, s.Host, s.Port = "ss", server.Host, server.Port
 		s.Name = sharelink.Remark(link)
+		return s
+	}
+
+	if mierulink.IsLink(link) {
+		l, _ := mierulink.Parse(link)
+		s.Protocol, s.Name, s.Host, s.Port = "mieru", l.Name, l.Host, l.Port
 		return s
 	}
 

@@ -54,9 +54,20 @@ func ParseRawConfig(raw *config.RawConfig, resolver string) (*config.Config, err
 		return nil, err
 	}
 	for _, hop := range raw.Proxy {
+		proxy := cfg.Proxies[hop["name"].(string)]
+		var via C.Dialer
 		if name, ok := hop["dialer-proxy"].(string); ok {
-			proxy := cfg.Proxies[hop["name"].(string)]
-			bindHop(proxy, hop, proxydialer.New(cfg.Proxies[name], true), resolver)
+			via = proxydialer.New(cfg.Proxies[name], true)
+		}
+		if hop["type"] == "mieru" {
+			own, err := parseAdapter(hop, via)
+			if err != nil {
+				return nil, err
+			}
+			proxy.(*adapter.Proxy).ProxyAdapter = own.Adapter()
+		}
+		if via != nil {
+			bindHop(proxy, hop, via, resolver)
 		}
 	}
 	return cfg, nil
@@ -145,7 +156,7 @@ func (h *resolvingHop) open(ctx context.Context) (C.Proxy, error) {
 		}
 		return nil, linkverdict.New(linkverdict.Engine, "cannot resolve server through preceding hop")
 	}
-	proxy, err := adapter.ParseProxy(settings, adapter.WithDialerForAPI(h.via))
+	proxy, err := parseAdapter(settings, h.via)
 	if err != nil {
 		return nil, linkverdict.New(linkverdict.Engine, "cannot build resolved hop")
 	}
@@ -346,11 +357,7 @@ func buildHops(hops []map[string]any) (C.Proxy, func() error, error) {
 		return err
 	}
 	for _, hop := range hops {
-		var options []adapter.ProxyOption
-		if via != nil {
-			options = append(options, adapter.WithDialerForAPI(via))
-		}
-		proxy, err := adapter.ParseProxy(hop, options...)
+		proxy, err := parseAdapter(hop, via)
 		if err != nil {
 			closeAll()
 			return nil, nil, err
