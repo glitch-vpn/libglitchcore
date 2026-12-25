@@ -65,7 +65,7 @@ func (res *BuildResult) addDocument(link, tag, via string, resolve dialResolver)
 			return "", err
 		}
 		if i > 0 && h.ob.Protocol == "http" && needsDatagrams(hops[i-1].ob) {
-			return "", linkverdict.New(linkverdict.Unsupported, "an HTTP proxy cannot relay a UDP transport")
+			return "", errHTTPRelay
 		}
 	}
 	for i, h := range hops[:len(items)] {
@@ -77,14 +77,6 @@ func (res *BuildResult) addDocument(link, tag, via string, resolve dialResolver)
 		}
 	}
 	return hops[0].host, nil
-}
-
-func needsDatagrams(ob *xrayConf.OutboundDetourConfig) bool {
-	s := ob.StreamSetting
-	if ob.Protocol == "wireguard" || *s.Network == "kcp" || *s.Network == "hysteria" {
-		return true
-	}
-	return s.XHTTPSettings != nil && (xhttpRunsQUIC(s) || s.XHTTPSettings.DownloadSettings != nil && xhttpRunsQUIC(s.XHTTPSettings.DownloadSettings))
 }
 
 // The stored reader rejects duplicate folded names. Take the original out

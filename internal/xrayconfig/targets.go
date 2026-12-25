@@ -49,7 +49,7 @@ func chainableOnXray(link string) bool {
 	// By the scheme alone: what else the link holds is the builder's to judge.
 	scheme, _, _ := strings.Cut(strings.TrimSpace(link), ":")
 	switch strings.ToLower(scheme) {
-	case "vless", "ss", "trojan", "xray":
+	case "vless", "ss", "trojan", "hy2", "hysteria2", "xray":
 		return true
 	default:
 		return false
@@ -124,7 +124,7 @@ func (res *BuildResult) addNamed(cfg *xrayConf.Config, p RoutingProfile, opts Ba
 			for i, hop := range chain.Hops {
 				link := p.Targets.Link(hop)
 				if !chainableOnXray(link) {
-					return nil, fmt.Errorf("target %q: %w", id, linkverdict.New(linkverdict.Unsupported, "xray chains only VLESS, VMess, Shadowsocks and Trojan servers or Xray documents"))
+					return nil, fmt.Errorf("target %q: %w", id, linkverdict.New(linkverdict.Unsupported, "xray chains only VLESS, VMess, Shadowsocks, Trojan and Hysteria2 servers or Xray documents"))
 				}
 				tag := fmt.Sprintf("%s%s-%d", chainHopTagPrefix, id, i)
 				if err := dial(id, tag, link, previous); err != nil {

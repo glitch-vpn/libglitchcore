@@ -147,6 +147,21 @@ func TestDocumentHTTPRelayNeedsAStream(t *testing.T) {
 			t.Error("HTTP cannot carry a UDP leg")
 		}
 	}
+	for link, carried := range map[string]bool{
+		testLocalVLESS + "type=tcp":                        true,
+		testLocalVLESS + "type=xhttp&security=tls":         true,
+		testLocalVLESS + "type=kcp":                        false,
+		testLocalVLESS + "type=xhttp&security=tls&alpn=h3": false,
+		testHysteria2: false,
+	} {
+		profile := namedProfile(routing.Route{To: "c1", Match: []string{"full:c.example"}})
+		profile.Targets.Servers[0].Link = storedXray(relay)
+		profile.Targets.Servers[1].Link = link
+		_, err := BuildConfig([]string{poolLink}, BalancerOptions{}, profile, "none")
+		if carried != (err == nil) || err != nil && !strings.Contains(err.Error(), "an HTTP proxy cannot relay a UDP transport") {
+			t.Errorf("%s behind an HTTP hop: %v", link, err)
+		}
+	}
 }
 
 func TestDocumentDownloadKeepsBareIPv6(t *testing.T) {

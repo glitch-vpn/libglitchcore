@@ -255,6 +255,11 @@ func (res *BuildResult) addLink(link, tag, via string, resolve dialResolver) (st
 }
 
 func (res *BuildResult) addHop(ob *xrayConf.OutboundDetourConfig, link, host, via string) error {
+	if slices.ContainsFunc(res.Config.OutboundConfigs, func(hop xrayConf.OutboundDetourConfig) bool {
+		return hop.Tag == via && hop.Protocol == "http" && needsDatagrams(ob)
+	}) {
+		return errHTTPRelay
+	}
 	if via == "" {
 		res.TrafficTags = append(res.TrafficTags, ob.Tag)
 	} else if res.ServerDials == nil {
@@ -265,6 +270,15 @@ func (res *BuildResult) addHop(ob *xrayConf.OutboundDetourConfig, link, host, vi
 	res.recordServerDial(ob, link, host, via)
 	res.Config.OutboundConfigs = append(res.Config.OutboundConfigs, *ob)
 	return nil
+}
+
+var errHTTPRelay = linkverdict.New(linkverdict.Unsupported, "an HTTP proxy cannot relay a UDP transport")
+
+func needsDatagrams(ob *xrayConf.OutboundDetourConfig) bool {
+	s := ob.StreamSetting
+	download, _ := xhttpDownloadStreamOf(s)
+	return ob.Protocol == "wireguard" || *s.Network == "kcp" || *s.Network == "hysteria" ||
+		s.XHTTPSettings != nil && xhttpRunsQUIC(s) || download != nil && xhttpRunsQUIC(download)
 }
 
 // outboundFromLink also returns the server host.

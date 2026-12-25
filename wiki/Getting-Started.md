@@ -180,8 +180,8 @@ when an engine gains an option:
   define, and a link the engine cannot build; an older core refuses `routes`
   as an unknown field, and `CoreCapabilities()` lists `routeTargets` where they
   work. Only what a route names is built. On xray a chain takes vless, vmess,
-  ss and trojan servers; a later hop keeps its host name for the hop before it
-  to resolve. On mihomo a later hop that runs over UDP (Hysteria2, TUIC,
+  ss, trojan and hysteria2 servers; a later hop keeps its host name for the hop
+  before it to resolve. On mihomo a later hop that runs over UDP (Hysteria2, TUIC,
   WireGuard, every peer endpoint included) given by name is looked up at start
   with a DNS query over TCP dialled through the hop before it, on the first
   public plain server of `dnsConfig` or else 1.1.1.1, and built with the answer;
