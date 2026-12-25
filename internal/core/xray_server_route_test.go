@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	xrayNet "github.com/xtls/xray-core/common/net"
 
@@ -72,6 +74,40 @@ func TestXrayStart_ANameTheNetworkDenies(t *testing.T) {
 	if asked := network.take(); !slices.Equal(asked, []string{device, device}) {
 		t.Errorf("for a server in the clear %q were asked", asked)
 	}
+}
+
+// A stop does not wait for the names of the session it ends to be found.
+func TestXrayStart_AStopEndsItsLookups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		systemResolverCutOff(t, false)
+		network := (&aNetwork{says: map[string]string{device: silent, cloudflare: silent, google: silent}}).use(t)
+		x := &CoreController{}
+		links := []string{"trojan://pw@one.test:443", "trojan://pw@two.test:443", "trojan://pw@three.test:443"}
+		session := &engineSession{x: x, links: links}
+		built := make(chan struct{})
+		go func() {
+			_, _ = session.buildXray()
+			close(built)
+		}()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		network.take()
+		start := time.Now()
+		x.endCurrentSession()
+		<-built
+		if asked := network.take(); len(asked) != 0 || time.Since(start) != 0 {
+			t.Errorf("after the stop %q were asked in %v", asked, time.Since(start))
+		}
+		// One the stop came before asks nobody.
+		session = &engineSession{x: x, links: links, mark: x.sessionGen.Load() - 1}
+		if session.mark == 0 {
+			session.mark = -1
+		}
+		_, _ = session.buildXray()
+		if asked := network.take(); len(asked) != 0 {
+			t.Errorf("a start already ended asked %q", asked)
+		}
+	})
 }
 
 func TestLookupVerdict_KeepsTheSystemsReason(t *testing.T) {

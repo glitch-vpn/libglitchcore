@@ -261,7 +261,7 @@ func TestAddressTurns_WhoTakesNone(t *testing.T) {
 		{"HTTPS", "https://user:pw@server.test:8443", dnsconfig.Config{}, map[string]string{device: public}, nil},
 		{"the same address", turnsVLESS, dnsconfig.Config{}, map[string]string{device: public, cloudflare: public}, []string{cloudflare}},
 		{"a local second one", turnsVLESS, dnsconfig.Config{}, secondIsLocal, []string{cloudflare}},
-		{"no second one", turnsVLESS, dnsconfig.Config{}, map[string]string{device: public, cloudflare: denies}, []string{cloudflare, cloudflare}},
+		{"no second one", turnsVLESS, dnsconfig.Config{}, map[string]string{device: public, cloudflare: denies}, []string{cloudflare}},
 		{"the first came from the second resolver", turnsVLESS, dnsconfig.Config{}, map[string]string{device: denies, cloudflare: public}, []string{cloudflare}},
 		{"a chosen resolver", turnsVLESS, dnsconfig.Config{Servers: []string{"9.9.9.9"}}, map[string]string{device: public, "plain 9.9.9.9": public}, []string{"plain 9.9.9.9"}},
 	} {

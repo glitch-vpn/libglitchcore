@@ -100,6 +100,7 @@ func TestPhysicalLookup_WhoIsAsked(t *testing.T) {
 		{"the computer's own first", []string{"127.0.0.1", "192.0.2.53"}, nil, []string{own}, home, nil},
 		{"the computer's own cut off", []string{"127.0.0.1", "192.0.2.53"}, map[string]int{own: dns.RcodeServerFailure}, []string{own, router}, home, nil},
 		{"the computer's own alone", []string{"127.0.0.1"}, nil, []string{own}, home, nil},
+		{"the computer's own names a server on it", []string{"127.0.0.1", "192.0.2.53"}, map[string]int{own: -1}, []string{own}, "127.0.0.1", nil},
 		{"alone and cut off", []string{"127.0.0.1"}, map[string]int{own: dns.RcodeServerFailure}, []string{own}, "", errNameRefused},
 		{"Windows' stand-ins for no IPv6 DNS", []string{"127.0.0.1", "fec0:0:0:ffff::1"}, map[string]int{own: dns.RcodeNameError}, []string{own}, "", errNameRefused},
 		{"none at all", nil, nil, nil, "", errResolverSilent},
@@ -110,6 +111,9 @@ func TestPhysicalLookup_WhoIsAsked(t *testing.T) {
 			replaceDNS(t, func(_ context.Context, server nameServer, query *dns.Msg) (*dns.Msg, error) {
 				asked = append(asked, server.network+" "+server.address)
 				if rcode, fails := test.rcode[asked[len(asked)-1]]; fails {
+					if rcode < 0 {
+						return answerWith(query, dns.RcodeSuccess, "127.0.0.1"), nil
+					}
 					return answerWith(query, rcode, ""), nil
 				}
 				return answerWith(query, dns.RcodeSuccess, home), nil

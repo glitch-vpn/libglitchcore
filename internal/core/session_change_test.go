@@ -541,14 +541,20 @@ func (e checkingMihomo) startOnTunnel(x *CoreController, s *engineSession) (engi
 }
 
 func TestSessionChange_MihomoSystemDNS(t *testing.T) {
+	for _, platform := range []string{"android", "windows"} {
+		t.Run(platform, func(t *testing.T) { mihomoSystemDNSFollowsTheSession(t, platform) })
+	}
+}
+
+func mihomoSystemDNSFollowsTheSession(t *testing.T, goos string) {
 	platform := mihomoDNSPlatform
-	mihomoDNSPlatform = "android"
+	mihomoDNSPlatform = goos
 	t.Cleanup(func() { mihomoDNSPlatform = platform })
 	server := func(ip string) string {
 		return answerDNS(t, map[string]string{"server.test.": ip})
 	}
 	idle, a, b := server("127.0.0.1"), server("127.0.0.2"), server("127.0.0.3")
-	restore, err := mihomoconfig.UseSessionDNS(dnsconfig.Config{Servers: []string{idle}}, "android")
+	restore, err := mihomoconfig.UseSessionDNS(dnsconfig.Config{Servers: []string{idle}}, goos)
 	if err != nil || restore == nil {
 		t.Fatalf("setting idle DNS: %v", err)
 	}

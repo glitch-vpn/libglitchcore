@@ -384,13 +384,14 @@ bootstrap DNS.
 `serverNames.mihomoServer` asks Cloudflare over HTTPS, and Google beside it once
 Cloudflare failed or was silent for half a second, since a network can answer the
 plain questions itself. The device's DNS joins at once when they give no
-address, else after a second, or three while the link reads down. The plain
-questions go out only where HTTPS fails, or a quarter of a second before the
-device's. A server that does not prove who it is (`mihomoconfig.ServerNames`:
+address, else after a second, or three while the link reads down or one of the
+two took the connection and is only slow. The plain questions go out only where no
+HTTPS connection stands, a quarter of a second before the device's. All of them
+leave the way mihomo's servers are dialed (`dialLikeMihomo`). A server that does not prove who it is (`mihomoconfig.ServerNames`:
 SOCKS, VLESS in the clear, TLS that is not checked) and one that is not the
 session's are asked for in plain first and the device a second later: a router
 may answer for its own network there, and another address would get the
-credentials. Only A queries go to the device.
+credentials. The device is not asked for the AAAA of a name that has none.
 
 Every session's config gets a client under a name of its own
 (`easytier://servers-3`, `bindServerResolver`). A lookup is admitted and ended with
@@ -402,13 +403,15 @@ with no address is an empty reply, since mihomo repeats a question that failed.
 
 `engineSession.names` keeps what each name led to for both engines, over dials,
 retries and resets. An address serves for a minute, or its TTL from an encrypted
-resolver. A name that gave none is asked for again after one second and then after
-twice as long each time, up to a quarter of an hour, or a minute while nobody
-answers at all. While the link reads down a name with an address is asked for at
-the same distances, since the address may be the wrong one. An older address
-serves where the new question fails. `forget` drops everything when the network
-beneath changes and when the session ends. A reset on the liveness schedule does
-not.
+resolver. A name that gave none, or whose server does not answer while the link
+reads down, is asked for again after one second and then after twice as long each
+time: up to a quarter of an hour after an encrypted resolver's answer or denial,
+and up to a minute after anybody else's, since a portal and a router with no line
+answer for names too and nothing tells the core when they stop. An older address
+serves on for ten minutes where the new question fails, but not a server's in the
+clear. `forget` drops everything when the network beneath changes, a reset on the
+liveness schedule does not. `close` ends the lookups with the session, and with a
+start or a change given up while its servers are looked for (`prepare`).
 
 ### Lookups outside a session
 
@@ -429,7 +432,7 @@ would then ask public servers of its own.
 
 Android asks Cloudflare and Google in plain and the device a second later
 outside a session, regardless of the saved DNS choice. A chain can already dial its
-first hop during the build, so `UseSessionDNS` gives this resolver the
+first hop during the build, so on Android and Windows `UseSessionDNS` gives this resolver the
 session's general list before building. `mihomoRun.close` restores the
 previous resolver even on failure. Never put session choices into CMFA's
 process-wide `UpdateSystemDNS` list. An explicit `system://` on CMFA has
@@ -502,12 +505,14 @@ as it stands (`.lan`, `.local`, one without a dot) is kept.
 
 Where the device gives no address (silence, a failure, a denial, only `0.0.0.0`,
 loopback or a fake address) a second resolver is asked, on every platform: the
-session's general ones and nobody after them, or Cloudflare and then Google over
+session's general ones, each in turn, and nobody after them, or Cloudflare and then Google over
 HTTPS by address when it names none. Plain, `tcp://`, `tls://` and `https://`
 servers can be asked; one of the last two given by a name is found first. Only a
 server that proves who it is, by a checked certificate or a key, is asked for
-there. With no answer at all in a pool, neither is waited for again
-(`silentResolvers`). The pass asks the interface's servers alone.
+there, and one that does not keeps whatever address it is given, loopback too.
+`quic://`, `h2c://` and `h3://` resolvers cannot be asked. In a pool a resolver
+that was silent for one name gets a second for the next, and is not asked again
+after two (`silentResolvers`). The pass asks the interface's servers alone.
 
 A false address can look like any other. A session whose link was never up
 (`addressTurns`) asks that second resolver for the names of its main exit, once,

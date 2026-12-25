@@ -57,11 +57,11 @@ func init() {
 	resolver.SystemResolver = &systemDNS
 }
 
-// A first hop can dial while the config is still being built. Android has
-// no device resolver in mihomo. Keep its choice scoped to this run, including
+// A first hop can dial while the config is still being built, and a resolver the
+// session names is asked alone then too. Keep the choice scoped to this run, including
 // a failed start, without rewriting a global that concurrent pings read.
 func UseSessionDNS(cfg dnsconfig.Config, goos string) (restore func(), err error) {
-	if goos != "android" {
+	if goos != "android" && goos != "windows" {
 		return nil, nil
 	}
 	return systemDNS.use(cfg)

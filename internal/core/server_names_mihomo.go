@@ -77,7 +77,7 @@ func (n *serverNames) askForMihomo(ctx context.Context, host string, record uint
 	}
 	askPlain := func() {
 		start(false, func(ctx context.Context) (nameAnswer, error) {
-			return askInTurn(ctx, 0, publicPlainResolvers, host, record)
+			return askInTurn(ctx, 0, false, publicPlainResolvers, host, record)
 		})
 	}
 
@@ -89,15 +89,13 @@ func (n *serverNames) askForMihomo(ctx context.Context, host string, record uint
 			headStart = deviceHeadStartLong
 		}
 		start(true, func(ctx context.Context) (nameAnswer, error) {
-			return askInTurn(ctx, nextResolverWait, publicEncryptedResolvers, host, record)
+			return askInTurn(ctx, nextResolverWait, false, publicEncryptedResolvers, host, record)
 		})
 		plainDue = time.After(headStart - plainLead)
 	} else {
 		askPlain()
 	}
-	if record == dns.TypeA {
-		deviceDue = time.After(headStart)
-	}
+	deviceDue = time.After(headStart)
 
 	err := errResolverSilent
 	for running > 0 || plainDue != nil || deviceDue != nil {
@@ -128,8 +126,13 @@ func (n *serverNames) askForMihomo(ctx context.Context, host string, record uint
 			})
 		case got := <-replies:
 			running--
-			if got.err == nil {
+			if got.err == nil || !proves && len(got.answer.ips) != 0 {
+				got.answer.life = max(got.answer.life, time.Second)
+				got.answer.keep = proves
 				return got.answer, nil
+			}
+			if record == dns.TypeAAAA && errors.Is(got.err, errNoSuchRecord) {
+				return nameAnswer{}, got.err // most names have none, and the device is not asked about each
 			}
 			refused := errors.Is(got.err, errNameRefused)
 			if !errors.Is(err, errNameDenied) && (refused || !errors.Is(err, errNameRefused)) {
