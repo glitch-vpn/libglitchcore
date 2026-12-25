@@ -30,9 +30,9 @@ func EndSession(inst *xrayCore.Instance) {
 // NewProbe builds an instance beside the running session's, which keeps the
 // system dialer: chain tags are resolved in the instance itself, and Dial looks
 // up what its outbounds would ask that dialer for. Every socket it dials is
-// closed by Close.
-func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
-	sockets, err := bindProbeSockets(cfg)
+// closed by Close, and is dialed the way route says, nil for the machine's own.
+func NewProbe(cfg *xrayCore.Config, route SocketRoute) (*xrayCore.Instance, error) {
+	sockets, err := bindProbeSockets(cfg, route)
 	if err != nil {
 		return nil, err
 	}

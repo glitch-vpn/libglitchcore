@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +40,20 @@ type Request struct {
 	RunID       string          `json:"runId,omitempty"`
 	Cancel      string          `json:"cancel,omitempty"`
 	OwnTraffic  json.RawMessage `json:"ownTraffic,omitempty"`
+
+	// Way is nil where the process's own sockets reach a server directly.
+	Way Way `json:"-"`
+	// Skips says which links are not to be measured, nil for none.
+	Skips func(link string) bool `json:"-"`
 }
+
+// Way is how a socket to a server leaves a machine whose own routes lead into a
+// tunnel: the address to dial and the interface to bind to, "" for none.
+type Way func(ctx context.Context, host string) (address netip.Addr, interfaceName string, err error)
+
+// ErrNotMeasured is the result of a link that was not measured, which says
+// nothing about its server.
+var ErrNotMeasured = errors.New("not_measured")
 
 // HasOwnTraffic treats JSON null and whitespace as absent.
 func (r Request) HasOwnTraffic() bool {
@@ -60,8 +74,8 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 // dialOpener starts what a dial through one link needs and returns the dial
 // with the call that ends it. resolveAtDial leaves the server's name for each
 // dial to resolve, where an engine would otherwise resolve it once on opening;
-// mihomo always does.
-type dialOpener func(ctx context.Context, link string, resolveAtDial bool) (dial dialFunc, release func(), err error)
+// mihomo always does. A nil way leaves the sockets to the machine's routes.
+type dialOpener func(ctx context.Context, link string, way Way, resolveAtDial bool) (dial dialFunc, release func(), err error)
 
 type linkEngine struct {
 	engine string
@@ -129,7 +143,7 @@ var (
 // dialFor opens a dial through link on the pinned engine alone, or on the
 // link's own with the fallback for a capability it lacks. The engine's name
 // comes back with a refusal too.
-func dialFor(ctx context.Context, pinned, link string, resolveAtDial bool) (engine string, dial dialFunc, release func(), err error) {
+func dialFor(ctx context.Context, pinned, link string, way Way, resolveAtDial bool) (engine string, dial dialFunc, release func(), err error) {
 	pinned = strings.TrimSpace(pinned)
 	var chosen *linkEngine
 	if pinned != "" {
@@ -140,12 +154,12 @@ func dialFor(ctx context.Context, pinned, link string, resolveAtDial bool) (engi
 		return "", nil, nil, errUnsupportedLink
 	}
 
-	dial, release, err = chosen.open(ctx, link, resolveAtDial)
+	dial, release, err = chosen.open(ctx, link, way, resolveAtDial)
 	var refused fallsBack
 	if trimmed := strings.TrimSpace(link); errors.As(err, &refused) && pinned == "" && fallback != nil &&
 		fallback.match(trimmed, strings.ToLower(trimmed)) {
 		chosen = fallback
-		dial, release, err = chosen.open(ctx, link, resolveAtDial)
+		dial, release, err = chosen.open(ctx, link, way, resolveAtDial)
 	}
 	return chosen.engine, dial, release, err
 }
@@ -162,7 +176,7 @@ type Dialer struct {
 // dial, not once, since the address it got at the start can stop being that
 // server's (a tunnel's fake-ip pool restarts).
 func NewDialer(pinned, link string) (*Dialer, error) {
-	engine, dial, release, err := dialFor(context.Background(), pinned, link, true)
+	engine, dial, release, err := dialFor(context.Background(), pinned, link, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -239,13 +253,16 @@ schedule:
 	return results
 }
 
-func measureLink(ctx context.Context, req Request, index int, link, probeURL string, open managedLinkOpener) Result {
+func measureLink(ctx context.Context, req Request, index int, link, probeURL string, open managedLinkOpener) (result Result) {
+	defer catchPanic(&result, Result{Index: index, Error: ErrNotMeasured.Error()})
 	var engine string
 	var dial dialFunc
 	var release func()
 	var err error
-	if !req.HasOwnTraffic() {
-		engine, dial, release, err = dialFor(ctx, req.Engine, link, false)
+	if req.Skips != nil && req.Skips(link) {
+		err = ErrNotMeasured
+	} else if !req.HasOwnTraffic() {
+		engine, dial, release, err = dialFor(ctx, req.Engine, link, req.Way, false)
 	} else {
 		engine = strings.TrimSpace(req.Engine)
 		if engine == "" {
@@ -263,11 +280,14 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 			}
 		}
 	}
-	result := Result{Index: index, Engine: engine}
+	result = Result{Index: index, Engine: engine}
 	var delay time.Duration
 	if err == nil {
 		defer release()
 		delay, err = probe(ctx, probeURL, dial)
+	}
+	if errors.Is(err, ErrNotMeasured) {
+		err = ErrNotMeasured
 	}
 	if err != nil {
 		// A parse error quotes the link it rejected.
@@ -279,13 +299,44 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 	return result
 }
 
+// catchPanic keeps an engine's panic to the link it came from. One in a goroutine
+// the engine began itself is out of reach and ends the process.
+func catchPanic[T any](outcome *T, notMeasured T) {
+	if fault := recover(); fault != nil {
+		logfmt.Errorf("[ping] a link was not measured, its engine panicked with a %T", fault)
+		*outcome = notMeasured
+	}
+}
+
+// caughtConn is used by goroutines of net/http.
+type caughtConn struct{ net.Conn }
+
+func (c caughtConn) Read(b []byte) (n int, err error) {
+	defer catchPanic(&err, ErrNotMeasured)
+	return c.Conn.Read(b)
+}
+
+func (c caughtConn) Write(b []byte) (n int, err error) {
+	defer catchPanic(&err, ErrNotMeasured)
+	return c.Conn.Write(b)
+}
+
+func (c caughtConn) Close() (err error) {
+	defer catchPanic(&err, ErrNotMeasured)
+	return c.Conn.Close()
+}
+
 func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, error) {
-	transport := &http.Transport{DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+	transport := &http.Transport{DialContext: func(_ context.Context, network, addr string) (conn net.Conn, err error) {
+		defer catchPanic(&err, ErrNotMeasured)
 		// Transport detaches dials from the request's cancellation for connection reuse.
-		return dial(ctx, network, addr)
+		conn, err = dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return caughtConn{conn}, nil
 	}}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport}
 
 	sample := func() (time.Duration, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
@@ -293,7 +344,7 @@ func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, 
 			return 0, err
 		}
 		start := time.Now()
-		resp, err := client.Do(req)
+		resp, err := transport.RoundTrip(req) // a redirect is an answer too
 		if err != nil {
 			return 0, err
 		}
@@ -314,6 +365,9 @@ func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, 
 		d, err := sample()
 		if err != nil {
 			lastErr = err
+			if errors.Is(err, ErrNotMeasured) {
+				break // a later sample could end as a dead server's does
+			}
 			continue
 		}
 		if !got || d < best {

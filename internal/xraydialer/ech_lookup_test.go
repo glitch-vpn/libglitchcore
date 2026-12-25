@@ -176,7 +176,7 @@ func sendThroughProbe(t *testing.T, link, fingerprint string) (closeProbe func()
 		t.Fatal(err)
 	}
 	instance.StripLogApp(built)
-	inst, err := NewProbe(built)
+	inst, err := NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

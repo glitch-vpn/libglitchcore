@@ -292,7 +292,7 @@ func testXrayManagedActiveServerSocketAttribution(t *testing.T, concurrency int,
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err = xraydialer.NewProbe(built)
+	inst, err = xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

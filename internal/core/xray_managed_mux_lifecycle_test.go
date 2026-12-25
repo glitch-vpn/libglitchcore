@@ -50,7 +50,7 @@ func buildXrayMuxFixture(t *testing.T, res *xrayconfig.BuildResult, managed []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xraydialer.NewProbe(cfg)
+	inst, err := xraydialer.NewProbe(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
