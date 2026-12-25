@@ -47,7 +47,9 @@ set by the app process would not.
   the other rules send it. `leftOut` of events 510 and 511 names those lists,
   so show them. The engines differ: mihomo refuses a list for one bad entry (a
   bad expression, a name that ends in a dot, a malformed address), and xray
-  skips such an entry and refuses only a list it cannot decode.
+  skips such an entry and refuses only a list it cannot decode. Both refuse a
+  list that matches every site or address, as one with an empty keyword, the
+  expression `.` or an address with no prefix length does.
 * mihomo may write cache files into the directory you supply, except under
   the Windows service, which copies the geo files into a directory of its own
   and writes there (see [Getting Started](Getting-Started#windows-without-uac-prompts)).
