@@ -361,7 +361,7 @@ func (x *CoreController) engineStart(id string, req EngineStartRequest) int32 {
 	if useServiceIPC && proxyPortFromOpts(req.Opts) <= 0 {
 		serviceHoldAsked.Store(false)
 		InvalidateOwnTraffic()
-		if err := serviceEngineStart(id, req); err != nil {
+		if err := startAfterPings(func() error { return serviceEngineStart(id, req) }); err != nil {
 			logfmt.Errorf("[Engine] service start failed for %q: %v", id, err)
 			if errors.Is(err, errServiceUnavailable) {
 				return glitchCoreResultServiceUnavailable

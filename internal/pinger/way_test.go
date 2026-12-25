@@ -240,7 +240,12 @@ func TestWhatIsNotMeasuredIsNotDead(t *testing.T) {
 	} {
 		got := Measure(Request{
 			Engine: c.engine, Links: []string{c.link}, TimeoutMs: 500,
-			Skips: func(link string) bool { return strings.HasPrefix(link, "wireguard:") },
+			Admit: func(_ context.Context, link string) (*Admission, error) {
+				if strings.HasPrefix(link, "wireguard:") {
+					return nil, ErrNotMeasured
+				}
+				return nil, nil
+			},
 			Way: func(context.Context, string) (netip.Addr, string, error) {
 				return netip.MustParseAddr("127.0.0.1"), "", c.lookup
 			},

@@ -20,12 +20,18 @@ import (
 // (ipv4UntilExitCarriesIPv6); any other pool sends the name to the server, which
 // picks a family that works.
 func (s *engineSession) mihomoProbeDial(inbound mihomoconfig.Inbound) tunnelDialFunc {
-	target := mihomoconfig.Target(s.links)
-	dial := s.mihomoTunnelDial(target)
+	dial, _ := s.mihomoProbeDialTo(mihomoconfig.Target(s.links), inbound)
+	return dial
+}
+
+// mihomoProbeDialTo's release closes what its lookups keep open.
+func (s *engineSession) mihomoProbeDialTo(target string, inbound mihomoconfig.Inbound) (dial tunnelDialFunc, release func()) {
+	dial = s.mihomoTunnelDial(target)
 	if !mihomoconfig.ResolvesNamesLocally(s.links) {
-		return dial
+		return dial, func() {}
 	}
-	return s.ipv4UntilExitCarriesIPv6(dial, mihomoProbeResolver(target, mihomoconfig.OutboundResolvers(inbound)))
+	lookup, release := mihomoProbeResolver(target, mihomoconfig.OutboundResolvers(inbound))
+	return s.ipv4UntilExitCarriesIPv6(dial, lookup), release
 }
 
 // mihomoProbeResolver finds a name's IPv4 address as the WireGuard outbound
@@ -34,7 +40,7 @@ func (s *engineSession) mihomoProbeDial(inbound mihomoconfig.Inbound) tunnelDial
 // say. As for the outbound's own lookups, a resolver given by name is found from
 // the device, and `system://` and `dhcp://` resolvers ask from the device
 // (resolveInsideTunnel in mihomoconfig).
-func mihomoProbeResolver(target string, servers []string) func(ctx context.Context, host string) (netip.Addr, error) {
+func mihomoProbeResolver(target string, servers []string) (lookup func(ctx context.Context, host string) (netip.Addr, error), release func()) {
 	newResolver := func(pinned C.Proxy) (probeResolver, error) {
 		nameServers, err := dns.ParseNameServer(servers)
 		if err != nil {
@@ -48,6 +54,13 @@ func mihomoProbeResolver(target string, servers []string) func(ctx context.Conte
 	var mu sync.Mutex
 	var shared probeResolver
 	var sharedProxy C.Proxy
+	release = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if shared != nil {
+			shared.ResetConnection()
+		}
+	}
 	return func(ctx context.Context, host string) (netip.Addr, error) {
 		pinned, ok := mihomoProxy(target)
 		if !ok {
@@ -70,7 +83,7 @@ func mihomoProbeResolver(target string, servers []string) func(ctx context.Conte
 			return shared, nil
 		}
 		return lookupIPv4Retransmitting(ctx, probeLookupFirstWait, sharedResolver, fresh, host)
-	}
+	}, release
 }
 
 // probeResolver is the part of mihomo's *dns.Resolver the probe's lookup uses.

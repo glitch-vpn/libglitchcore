@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	xrayConf "github.com/xtls/xray-core/infra/conf"
+
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
@@ -92,6 +94,20 @@ func TestApplyDNS_ProxiedNamesAskResolversBehindTheProxy(t *testing.T) {
 				t.Fatalf("servers = %v, want none", serverList(cfg))
 			}
 		})
+	}
+}
+
+// A lookup through one server asks whom the session asks for a proxied name.
+func TestSessionLookupAsksTheSessionsResolvers(t *testing.T) {
+	for _, c := range []struct{ servers, want []string }{
+		{nil, []string{dnsconfig.DefaultResolver}},
+		{[]string{"tls://9.9.9.9"}, []string{dnsconfig.DefaultResolver}},
+		{[]string{"localhost", "quic://dns.adguard.com", "https+local://dns.google/dns-query"}, []string{dnsconfig.DefaultResolver}},
+		{[]string{"TLS://9.9.9.9", " 9.9.9.9:5353 ", "localhost", "https://dns.google/dns-query"}, []string{"9.9.9.9:5353", "https://dns.google/dns-query"}},
+	} {
+		if got := SessionLookup(&xrayConf.Config{}, dnsconfig.Config{Servers: c.servers}).servers; !slices.Equal(got, c.want) {
+			t.Errorf("%q: %q, want %q", c.servers, got, c.want)
+		}
 	}
 }
 

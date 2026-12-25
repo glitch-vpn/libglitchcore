@@ -448,9 +448,9 @@ func tunnelLookups(wg *xrayConf.WireGuardConfig) string {
 	case v4 && v6:
 		return "ForceIPv4v6"
 	case v4:
-		return "ForceIPv4"
+		return onlyIPv4
 	case v6:
-		return "ForceIPv6"
+		return onlyIPv6
 	}
 	return ""
 }

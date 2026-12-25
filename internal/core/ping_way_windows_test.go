@@ -47,7 +47,7 @@ func TestAPingLeavesByTheAdapterOnlyPastATunnel(t *testing.T) {
 		}
 		replaceController(t, ctl)
 		tunnelStands = func() bool { return c.tunnel }
-		if measurePingsHere(context.Background(), pinger.Request{}, func(pinger.Result) {}); past != c.want {
+		if measurePingsHere(context.Background(), context.Background(), pinger.Request{}, func(pinger.Result) {}); past != c.want {
 			t.Errorf("%s: past the tunnel %v", name, past)
 		}
 	}
@@ -61,7 +61,7 @@ func TestAStartEndsAPingAndCallsNoServerDead(t *testing.T) {
 		onResult(pinger.Result{Index: 0, Error: "context canceled"})
 	})
 	var came []int
-	measurePingsHere(context.Background(), pinger.Request{Links: []string{"a", "b"}}, func(result pinger.Result) { came = append(came, result.Index) })
+	measurePingsHere(context.Background(), untilNextStart.Load(), pinger.Request{Links: []string{"a", "b"}}, func(result pinger.Result) { came = append(came, result.Index) })
 	if !slices.Equal(came, []int{1}) {
 		t.Errorf("results of %v", came)
 	}

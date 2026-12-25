@@ -45,9 +45,9 @@ func TestAPanicCostsItsOwnLinkAlone(t *testing.T) {
 		},
 	}}
 	links := []string{"skip", "open", "dial", "write", "read", "release", "close", "sound"}
-	results := Measure(Request{Links: links, ProbeURL: server.URL, TimeoutMs: 5000, Skips: func(link string) bool {
+	results := Measure(Request{Links: links, ProbeURL: server.URL, TimeoutMs: 5000, Admit: func(_ context.Context, link string) (*Admission, error) {
 		panickingConn{in: link}.panicIn("skip")
-		return false
+		return nil, nil
 	}})
 	for i, result := range results {
 		if alive := links[i] == "sound" || links[i] == "close"; result.Alive != alive || !alive && result.Error != ErrNotMeasured.Error() {

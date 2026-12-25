@@ -37,8 +37,9 @@ func pingByService(caller context.Context, req pinger.Request, onResult func(pin
 			}
 		}
 	}
-	if !askServicePings(caller, req, take) && !blockHoldsThisProcess(caller) {
-		measurePingsHere(caller, req, take)
+	start := untilNextStart.Load() // before the look at what runs, so that none slips by
+	if !askServicePings(caller, start, req, take) && !blockHoldsThisProcess(caller) {
+		measurePingsHere(caller, start, req, take)
 	}
 	for i := 0; i < len(req.Links) && caller.Err() == nil; i++ {
 		take(pinger.Result{Index: i, Error: pinger.ErrNotMeasured.Error()})
@@ -49,8 +50,8 @@ func pingByService(caller context.Context, req pinger.Request, onResult func(pin
 
 // askServicePings hands over the service's results as they come. It is false for
 // a service that is not there, or does not know the command.
-func askServicePings(caller context.Context, req pinger.Request, onResult func(pinger.Result)) bool {
-	start := untilNextStart.Load() // before the look at what runs, so that none slips by
+func askServicePings(caller, start context.Context, req pinger.Request, onResult func(pinger.Result)) bool {
+	defer tunnelPings.enter()()
 	ctl := globalController.Load()
 	if !useServiceIPC || sessionStarts() || ctl != nil && ctl.anyLocalEngineRunning() {
 		return false
@@ -63,10 +64,17 @@ func askServicePings(caller context.Context, req pinger.Request, onResult func(p
 		return true
 	}
 	defer conn.Close()
-	hangUp := func() { conn.Close() }
-	defer context.AfterFunc(caller, hangUp)()
-	defer context.AfterFunc(start, hangUp)()
-	_ = json.NewEncoder(conn).Encode(map[string]any{"action": "measure_pings", "payload": req})
+	// The service closes the pipe once its pings have closed their tunnels.
+	end := func() {
+		_ = conn.SetDeadline(time.Now().Add(tunnelPingsWait))
+		_, _ = conn.Write([]byte{'\n'})
+	}
+	defer context.AfterFunc(caller, end)()
+	defer context.AfterFunc(start, end)()
+	// A long list is more than the pipe holds, and waits for the service to read.
+	if json.NewEncoder(conn).Encode(map[string]any{"action": "measure_pings", "payload": req}) != nil {
+		return true
+	}
 	lines := json.NewDecoder(conn)
 	var answer serviceResponse
 	if err := lines.Decode(&answer); err != nil || !answer.OK {

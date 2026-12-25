@@ -976,6 +976,9 @@ func handleCommandConnection(ctx context.Context, conn net.Conn, access *pipeAcc
 			return
 		}
 		if resp.pings != nil {
+			if reader.Buffered() > 0 {
+				return // the client has ended the run already
+			}
 			resp.pings.serve(connCtx, conn, emit)
 			return
 		}

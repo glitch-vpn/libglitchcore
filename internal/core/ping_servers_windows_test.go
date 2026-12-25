@@ -3,6 +3,7 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,10 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -105,6 +109,63 @@ func TestPingsBesideASessionOfThisProcessAreItsOwn(t *testing.T) {
 	}
 }
 
+// A pipe holds 64 KB: the command of a long list waits for the service to read.
+func TestACommandWaitsForAServiceThatReadsLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer endPings() // no context of the bubble outlives it
+		here := measuredHere(t)
+		standInForFetchPasses(t, 7, 7, nil)
+		dialServiceCommand = func(string, time.Duration) (net.Conn, uint32, error) {
+			service, client := net.Pipe()
+			go func() {
+				defer service.Close()
+				time.Sleep(2 * tunnelPingsWait)
+				if command, err := bufio.NewReader(service).ReadString('\n'); err == nil && strings.Contains(command, "measure_pings") {
+					_, _ = io.WriteString(service, `{"ok":true}`+"\n"+`{"index":0,"alive":true,"delayMs":3}`+"\n")
+				}
+			}()
+			return client, 7, nil
+		}
+		if got := resultErrors(measurePings(t.Context(), pinger.Request{Links: []string{"a"}}, nil)); *here || !slices.Equal(got, []string{"3"}) {
+			t.Errorf("got %q, measured here %v", got, *here)
+		}
+	})
+}
+
+func TestARunEndsBeforeTheServiceReadsItsCommand(t *testing.T) {
+	measuredHere(t)
+	standInForFetchPasses(t, 7, 7, nil)
+	dialServiceCommand = func(string, time.Duration) (net.Conn, uint32, error) {
+		service, client := net.Pipe()
+		t.Cleanup(func() { _ = service.Close() })
+		return client, 7, nil
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer stop()
+	begun := time.Now()
+	measurePings(ctx, pinger.Request{Links: []string{"a"}}, nil)
+	if took := time.Since(begun); took > tunnelPingsWait+time.Second {
+		t.Errorf("it took %v", took)
+	}
+}
+
+// The start is over before the question to Windows is: nothing counts it then.
+func TestAStartEndsARunThatAsksAboutTheBlock(t *testing.T) {
+	here := measuredHere(t)
+	blocked(t, false)
+	blockHoldsThisProcess = func(context.Context) bool {
+		if err := startAfterPings(func() error { return nil }); err != nil {
+			t.Error(err)
+		}
+		return false
+	}
+	standInForFetchPasses(t, 0, 0, nil)
+	got := resultErrors(measurePings(context.Background(), pinger.Request{Links: []string{"a"}}, nil))
+	if *here || !slices.Equal(got, []string{notMeasured}) {
+		t.Errorf("got %q, measured here %v", got, *here)
+	}
+}
+
 func TestAStoppedRunLeavesTheService(t *testing.T) {
 	measuredHere(t)
 	ctx, stop := context.WithCancel(context.Background())
@@ -112,7 +173,7 @@ func TestAStoppedRunLeavesTheService(t *testing.T) {
 	standInForFetchPasses(t, 7, 7, func(_ string, pipe net.Conn) {
 		_, _ = io.WriteString(pipe, `{"ok":true}`+"\n")
 		stop()
-		_, _ = io.Copy(io.Discard, pipe)
+		_, _ = pipe.Read(make([]byte, 1))
 		close(left)
 	})
 	if results := measurePings(ctx, pinger.Request{Links: []string{"a"}}, nil); len(results) != 0 {
@@ -126,11 +187,38 @@ func TestAStartHereEndsTheServicesRun(t *testing.T) {
 	standInForFetchPasses(t, 7, 7, func(_ string, pipe net.Conn) {
 		_, _ = io.WriteString(pipe, `{"ok":true}`+"\n")
 		endPings()
-		_, _ = io.Copy(io.Discard, pipe)
+		_, _ = pipe.Read(make([]byte, 1))
 	})
 	if got := resultErrors(measurePings(context.Background(), pinger.Request{Links: []string{"a"}}, nil)); !slices.Equal(got, []string{notMeasured}) {
 		t.Errorf("got %q", got)
 	}
+}
+
+// The service closes the pipe once nothing its pings opened is left.
+func TestASessionHereWaitsForTheServicesPings(t *testing.T) {
+	measuredHere(t)
+	begun, closed := make(chan struct{}), make(chan struct{})
+	standInForFetchPasses(t, 7, 7, func(_ string, pipe net.Conn) {
+		_, _ = io.WriteString(pipe, `{"ok":true}`+"\n")
+		close(begun)
+		_, _ = pipe.Read(make([]byte, 1))
+		time.Sleep(100 * time.Millisecond)
+		close(closed)
+	})
+	measured := make(chan struct{})
+	go func() {
+		defer close(measured)
+		measurePings(context.Background(), pinger.Request{Links: []string{"a"}}, nil)
+	}()
+	<-begun
+	endPings()
+	awaitTunnelPings()
+	select {
+	case <-closed:
+	default:
+		t.Error("the session began beside a ping of the service's")
+	}
+	<-measured
 }
 
 // The refusals are simulated. TestWFPABlockIsKnownByItsRefusal has Windows

@@ -165,17 +165,17 @@ func (p recordPolicy) answer(ctx context.Context, inst *xrayCore.Instance, query
 		}
 	}
 	if isDirectRecordRoute(route) {
-		if reply := exchangeRecords(ctx, inst, query, p.Direct, true); reply != nil {
+		if reply := exchangeRecords(ctx, inst, query, p.Direct, directTag, nil); reply != nil {
 			return reply
 		}
 		if p.DirectAll {
-			if reply := exchangeRecords(ctx, inst, query, p.General, true); reply != nil {
+			if reply := exchangeRecords(ctx, inst, query, p.General, directTag, nil); reply != nil {
 				return reply
 			}
 			return new(mdns.Msg).SetRcode(query, mdns.RcodeServerFailure)
 		}
 	}
-	if reply := exchangeRecords(ctx, inst, query, p.General, false); reply != nil {
+	if reply := exchangeRecords(ctx, inst, query, p.General, "", nil); reply != nil {
 		return reply
 	}
 	return new(mdns.Msg).SetRcode(query, mdns.RcodeServerFailure)
@@ -234,7 +234,7 @@ func (p recordPolicy) routingAddresses(ctx context.Context, inst *xrayCore.Insta
 			break
 		}
 		query := new(mdns.Msg).SetQuestion(name, kind)
-		reply := exchangeRecords(ctx, inst, query, p.General, false)
+		reply := exchangeRecords(ctx, inst, query, p.General, "", nil)
 		if reply == nil || reply.Rcode != mdns.RcodeSuccess && reply.Rcode != mdns.RcodeNameError {
 			return nil
 		}
@@ -277,7 +277,44 @@ func (p recordPolicy) answerAAAA(ctx context.Context, inst *xrayCore.Instance, r
 	return reply
 }
 
-func exchangeRecords(ctx context.Context, inst *xrayCore.Instance, query *mdns.Msg, servers []string, direct bool) *mdns.Msg {
+// An outbound's strategies for names in one family alone.
+const onlyIPv4, onlyIPv6 = "ForceIPv4", "ForceIPv6"
+
+// LookUpThrough finds a name's address as an outbound with that strategy has it
+// looked up, asking the resolvers through the outbound itself: the session's own
+// lookups go by its balancer, or past the tunnel. A resolver on the local
+// networks is asked as the session asks it, since the server may not reach it.
+func LookUpThrough(ctx context.Context, inst *xrayCore.Instance, outboundTag, strategy string, lookup NameLookup, host string) (net.IP, error) {
+	kinds := []uint16{mdns.TypeA, mdns.TypeAAAA}
+	switch strategy {
+	case onlyIPv4:
+		kinds = kinds[:1]
+	case onlyIPv6:
+		kinds = kinds[1:]
+	}
+	for _, kind := range kinds {
+		query := new(mdns.Msg).SetQuestion(mdns.Fqdn(host), kind)
+		for _, server := range lookup.servers {
+			tag := outboundTag
+			if _, address, err := parseRecordResolver(server); err == nil && lookup.localDirect && onLocalNetwork(net.ParseIP(address.Hostname())) {
+				tag = directTag
+			}
+			reply := exchangeRecords(ctx, inst, query, []string{server}, tag, lookup.hosts)
+			if reply == nil {
+				continue
+			}
+			if ips := dnsconfig.AnswerIPs(query.Question[0].Name, reply.Answer); len(ips) > 0 {
+				return ips[0], nil
+			}
+			break
+		}
+	}
+	return nil, xdns.ErrEmptyResponse
+}
+
+// exchangeRecords asks through the outbound named, "" for the proxy. hosts give
+// the addresses of resolvers known by name.
+func exchangeRecords(ctx context.Context, inst *xrayCore.Instance, query *mdns.Msg, servers []string, outboundTag string, hosts map[string][]string) *mdns.Msg {
 	for _, server := range servers {
 		if ctx.Err() != nil {
 			break
@@ -289,7 +326,7 @@ func exchangeRecords(ctx context.Context, inst *xrayCore.Instance, query *mdns.M
 		// The upstream link must not inherit the app flow's accounting or detour.
 		attempt, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		stop := context.AfterFunc(ctx, cancel)
-		reply, err := exchangeRecord(attempt, inst, direct, scheme, address, query)
+		reply, err := exchangeRecord(attempt, inst, outboundTag, hosts, scheme, address, query)
 		stop()
 		cancel()
 		if err == nil && answersQuery(reply, query) {
@@ -341,13 +378,16 @@ func parseRecordResolver(server string) (string, *url.URL, error) {
 	return scheme, u, nil
 }
 
-func exchangeRecord(ctx context.Context, inst *xrayCore.Instance, direct bool, scheme string, address *url.URL, q *mdns.Msg) (*mdns.Msg, error) {
+func exchangeRecord(ctx context.Context, inst *xrayCore.Instance, outboundTag string, hosts map[string][]string, scheme string, address *url.URL, q *mdns.Msg) (*mdns.Msg, error) {
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		port, err := strconv.ParseUint(address.Port(), 10, 16)
 		if err != nil || port == 0 || addr != address.Host {
 			return nil, errors.New("invalid DNS target")
 		}
 		host := xnet.ParseAddress(address.Hostname())
+		if known := hosts[address.Hostname()]; len(known) > 0 {
+			host = xnet.ParseAddress(known[0])
+		}
 		target := xnet.TCPDestination(host, xnet.Port(port))
 		if network == "udp" {
 			target.Network = xnet.Network_UDP
@@ -356,8 +396,8 @@ func exchangeRecord(ctx context.Context, inst *xrayCore.Instance, direct bool, s
 		ctx = session.ContextWithInbound(ctx, &session.Inbound{Tag: ExitEchoTag})
 		ctx = session.ContextWithContent(ctx, &session.Content{SkipDNSResolve: true})
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
-		if direct {
-			ctx = session.SetForcedOutboundTagToContext(ctx, directTag)
+		if outboundTag != "" {
+			ctx = session.SetForcedOutboundTagToContext(ctx, outboundTag)
 		}
 		return xrayCore.Dial(ctx, inst, target)
 	}

@@ -350,6 +350,7 @@ func (x *CoreController) startSession(engine string, request EngineStartRequest,
 	s.mark = mark
 	go func() {
 		defer done()
+		awaitTunnelPings()
 		x.finishStart(s, x.runStart(s, func() error { return launch(s, tun) }))
 	}()
 	return glitchCoreResultSuccess

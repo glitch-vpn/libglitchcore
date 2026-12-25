@@ -216,8 +216,9 @@ not and with the traffic block on or off:
 
 - The client asks the service (`measure_pings`), whose sockets the block lets
   out: a result a line as it comes, over the command's own pipe, whose close ends
-  the run. The caller gets a time, `not_measured` or `unreachable`, and nothing
-  a server wrote. The service also limits the ping address and the timeout. Two
+  the run; so does a byte the client writes, who then reads on until the service
+  closes the pipe, with nothing of the run left open. The caller gets a time,
+  `not_measured` or `unreachable`, and nothing a server wrote. The service also limits the ping address and the timeout. Two
   runs go at a time and the next waits. An unreadable active user ends them
   all. The client's process measures by itself beside a
   session of its own, and with no service to ask or one that does not know the
@@ -233,9 +234,20 @@ not and with the traffic block on or off:
   more ways to find one), the engine panicked, the block holds a process with no
   service, mihomo would ask public resolvers for an ECH list, xray's WireGuard
   would look the ping address up in the tunnel, a start or a change of the block
-  ended the run, or the link has the keys of the session's WireGuard tunnel. A
-  second greeting with a pair of keys turns its server's answers away from the
-  session.
+  ended the run, or the link has the keys of the session's WireGuard tunnel (next).
+
+A WireGuard or AmneziaWG server answers whoever greeted it last with a pair of
+keys, so on every platform a ping never greets one with a pair the session uses
+(`admitPing`; the keys are read from links, INI configs and Xray documents, a hop
+behind a relay and a routed target included). A server of the session's pool is
+measured through the session's own tunnel to it, on the session's engine whichever
+the request pins, and the ping page's name is looked up through that tunnel; on Xray
+a resolver on the local networks is asked directly where the session asks it so. Any
+other link with such a pair is `not_measured`, and so is every link with keys while a session starts or changes. A
+start ends the pings that have such a tunnel, waits for them to close it, and
+greets no sooner than 50 ms after: a server ignores a second greeting that comes
+within 20. On Windows both processes count: the client's pings end before it asks
+the service for a session, and the service's before a session of the client's own.
 
 A ping follows no redirect: the first answer is the measurement. A panic costs
 its own link (`catchPanic`), except in a goroutine the engine began itself or as
