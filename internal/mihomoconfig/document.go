@@ -342,6 +342,9 @@ func documentServer(p map[string]any, protocol, fp string) error {
 		if err := validateCertPin(opts); err != nil {
 			return err
 		}
+		if err := documentECH(opts); err != nil {
+			return err
+		}
 	case "tuic":
 		if cc := textOption(p["congestion-controller"]); cc != "" && !slices.Contains(tuicCongestionControls, cc) {
 			return unsupportedOption("congestion-controller")
@@ -484,7 +487,32 @@ func documentXHTTP(p map[string]any) error {
 	return nil
 }
 
+// documentECH reads the list of ech-opts as a link's ech. One that is absent is
+// asked for.
+func documentECH(p map[string]any) error {
+	ech := object(p["ech-opts"])
+	config := textOption(ech["config"])
+	if ech["enable"] != true || config == "" {
+		return nil
+	}
+	read, err := echOptions(config)
+	if err != nil {
+		return err
+	}
+	if read == nil {
+		ech["enable"] = false
+	}
+	ech["config"] = read["config"]
+	if ech["config"] == nil {
+		delete(ech, "config")
+	}
+	return nil
+}
+
 func documentTLS(p map[string]any, protocol string) error {
+	if err := documentECH(p); err != nil {
+		return err
+	}
 	if raw, ok := p["alpn"].([]any); ok {
 		var list []string
 		for _, v := range raw {

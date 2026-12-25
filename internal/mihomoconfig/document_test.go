@@ -5,6 +5,7 @@ package mihomoconfig
 import (
 	"encoding/base64"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -145,6 +146,9 @@ func TestDocumentOptions(t *testing.T) {
 		{`"type":"vmess","network":"mekya","mekya-opts":{"kcp":{"tti":1001}}`, "tti"},
 		{`"type":"vmess","network":"mkcp"`, "mKCP"},
 		{`"type":"vmess","network":"kcp"`, "mKCP"},
+		{vless + `,"tls":true,"ech-opts":{"enable":true,"config":"AAAA"}`, "ECH"},
+		{vless + `,"network":"xhttp","tls":true,"xhttp-opts":{"download-settings":{"ech-opts":{"enable":true,"config":"AAAA"}}}`, "ECH"},
+		{`"type":"ss","password":1,"cipher":"aes-256-gcm","plugin":"v2ray-plugin","plugin-opts":{"mode":"websocket","tls":true,"ech-opts":{"enable":true,"config":"AAAA"}}`, "ECH"},
 		{`"type":"vmess","network":"mekya","mekya-opts":{"h2_pool_size":"0x80000000"}`, "h2-pool-size"},
 		{`"type":"hysteria2","ports":"0-65535"`, "port"},
 	} {
@@ -180,5 +184,18 @@ func TestDocumentScalars(t *testing.T) {
 	headers, _ := ws["headers"].(map[string]any)
 	if headers["X_Client_ID"] != int64(7) {
 		t.Fatal("changed header name")
+	}
+}
+
+func TestDocumentReadsECHAsALink(t *testing.T) {
+	for config, want := range map[string]map[string]any{
+		testECHList: {"enable": true, "config": testECHList},
+		"none":      {"enable": false},
+		"true":      {"enable": true},
+	} {
+		p, err := ProxyMapFromLink(stored(fmt.Sprintf(`{"type":"vless",%s,%s,"tls":true,"ech-opts":{"enable":true,"config":%q}}`, docServer, docUser, config)))
+		if err != nil || !reflect.DeepEqual(p["ech-opts"], want) {
+			t.Errorf("%.8s: %v, %v", config, p["ech-opts"], err)
+		}
 	}
 }
