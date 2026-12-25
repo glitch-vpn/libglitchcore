@@ -412,6 +412,24 @@ func TestBuildConfig_AmneziaWG3(t *testing.T) {
 	}
 }
 
+// The device takes the header cipher's nonce from each padding. One too short
+// makes it refuse the whole configuration, after the session has started.
+func TestBuildConfig_AmneziaWGHeaderProtectionNeedsItsPaddings(t *testing.T) {
+	const key = "HeaderProtectionKey = 13BhOBYHDAUF1VgW2f3cb4dXGHSSSCwSk5YeuSP6OSU=\n"
+	for _, padding := range []string{"S1 = 15", "S2 = 18", "S3 = 20", "S4 = 23"} {
+		name := padding[:2]
+		for line, carried := range map[string]bool{"": false, name + " = 0\n": false, name + " = 11\n": false, name + " = 12\n": true} {
+			config := strings.Replace(awg3INI, padding+"\n", line, 1)
+			if _, err := ProxyMapFromLink(config); (err == nil) != carried {
+				t.Errorf("%s as %q: %v", name, line, err)
+			}
+			if _, err := ProxyMapFromLink(strings.Replace(config, key, "", 1)); err != nil {
+				t.Errorf("%s as %q with no key: %v", name, line, err)
+			}
+		}
+	}
+}
+
 // A value mihomo could not read must fail the config, never drop out of it:
 // a lost padding or junk count weakens the obfuscation unannounced.
 func TestBuildConfig_AmneziaWGRefusesUnreadableValues(t *testing.T) {

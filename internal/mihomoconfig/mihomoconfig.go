@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	_ "unsafe" // go:linkname
@@ -29,6 +30,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
+	awgDevice "github.com/metacubex/amneziawg-go/device"
 	"github.com/metacubex/mihomo/common/orderedmap"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
@@ -1667,6 +1669,13 @@ func amneziaOption(iface map[string]string) (map[string]any, error) {
 		for _, k := range awgconfig.AWG15Keys {
 			if iface[k] != "" {
 				return nil, fmt.Errorf("awg: AWG 3.x keys cannot be combined with AWG 1.5's %s", k)
+			}
+		}
+		if key, _ := awgconfig.KeyBytes(iface["headerprotectionkey"]); slices.ContainsFunc(key, func(b byte) bool { return b != 0 }) {
+			for _, k := range []string{"s1", "s2", "s3", "s4"} {
+				if n, _ := opt[k].(int); n < awgDevice.HeaderCipherNonceSize {
+					return nil, fmt.Errorf("awg: HeaderProtectionKey needs %s of %d or more, it is %d", k, awgDevice.HeaderCipherNonceSize, n)
+				}
 			}
 		}
 		if err := checkChains(iface, []string{"i1", "i2", "i3", "i4", "i5"}, checkV3Chain); err != nil {
