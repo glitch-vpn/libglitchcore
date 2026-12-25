@@ -94,9 +94,9 @@ func stopMihomoLogBridge() {
 var mihomoHomeDir string
 
 // geoHome is the folder mihomo is to read GEOSITE/GEOIP files from, where it
-// writes cache.db too: the per-connection dir, else xray.location.asset. An
-// unusable dir fails the start - proceeding would silently serve the previous
-// home's geo data. Never created: the dir is applied inside the LocalSystem
+// writes cache.db too: the per-connection dir, else xray.location.asset. The
+// lists of one that is gone are left out as those of a missing file are
+// (leaveOutGeoLists). Never created: the dir is applied inside the LocalSystem
 // service, where creating directories on request would hand the
 // (unauthenticated) command pipe a filesystem primitive.
 func geoHome(optDir string) (string, error) {
@@ -106,11 +106,6 @@ func geoHome(optDir string) (string, error) {
 	}
 	if dir == "" {
 		return "", errors.New("no home dir: pass geoAssetsDir, an existing directory the app can write")
-	}
-	if dir != mihomoHomeDir {
-		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-			return "", fmt.Errorf("home dir %q is not an existing directory", dir)
-		}
 	}
 	return dir, nil
 }
