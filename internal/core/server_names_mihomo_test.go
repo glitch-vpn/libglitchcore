@@ -1,7 +1,10 @@
+//go:build !no_mihomo
+
 package core
 
 import (
 	"context"
+	"net"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -11,9 +14,9 @@ import (
 )
 
 func init() {
-	serverLookups["mihomo"] = func(n *serverNames) error {
-		_, err := n.mihomoServer(context.Background(), "server.test", dns.TypeA)
-		return err
+	serverLookups["mihomo"] = func(n *serverNames) (string, error) {
+		answer, err := n.mihomoServer(context.Background(), "server.test", dns.TypeA)
+		return addressOf(answer), err
 	}
 }
 
@@ -77,4 +80,85 @@ func TestMihomoServer_APingIsNotHeldBack(t *testing.T) {
 			}
 		}
 	})
+}
+
+// An encrypted resolver that took the connection is only slow: a lie told in plain
+// does not get in before it. One that takes none is not waited for.
+func TestMihomoServer_ASlowLinkAndANetworkThatLies(t *testing.T) {
+	for _, test := range []struct {
+		slow    time.Duration
+		reached bool
+		want    string
+		within  time.Duration
+	}{
+		{700 * time.Millisecond, true, truth, 700 * time.Millisecond},
+		{800 * time.Millisecond, true, truth, 800 * time.Millisecond},
+		{2500 * time.Millisecond, true, truth, 2500 * time.Millisecond},
+		{time.Minute, true, lie, 2750 * time.Millisecond},
+		{time.Minute, false, lie, 750 * time.Millisecond},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			real := encryptedReached
+			encryptedReached = func() bool { return test.reached }
+			defer func() { encryptedReached = real }()
+			(&aNetwork{
+				says:  map[string]string{cloudflare: truth, google: truth, plainCloudflare: lie, plainGoogle: lie, device: lie},
+				delay: map[string]time.Duration{cloudflare: test.slow, google: test.slow},
+			}).use(t)
+			var names serverNames
+			names.note("server.test", true)
+			start := time.Now()
+			answer, err := names.mihomoServer(t.Context(), "server.test", dns.TypeA)
+			if err != nil || addressOf(answer) != test.want || time.Since(start) != test.within {
+				t.Errorf("%v, reached %v: %v, %v after %v", test.slow, test.reached, answer, err, time.Since(start))
+			}
+			names.forget()
+		})
+	}
+}
+
+// The questions about mihomo's servers leave by the dialer its servers are reached
+// with, which in proxy mode is not bound to the physical interface; xray's servers
+// are always reached by that one.
+func TestServerNames_TheQuestionGoesTheWayOfTheServer(t *testing.T) {
+	for engine, ask := range serverLookups {
+		for _, proves := range []bool{true, false} {
+			var names serverNames
+			names.note("server.test", proves)
+			deviceSays(t, func(context.Context, string, uint16) ([]net.IP, error) { return nil, errNameRefused })
+			replaceDNS(t, func(ctx context.Context, server nameServer, query *dns.Msg) (*dns.Msg, error) {
+				if _, own := ctx.Value(nameServerDialKey{}).(nameServerDial); own != (engine == "mihomo") {
+					t.Errorf("%s asks %s by a way of its own: %v", engine, server.address, own)
+				}
+				return answerWith(query, dns.RcodeNameError, ""), nil
+			})
+			_, _ = ask(&names)
+			names.forget()
+		}
+	}
+}
+
+func TestDialLikeMihomo_CarriesDNS(t *testing.T) {
+	packets, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
+		_ = w.WriteMsg(answerWith(query, dns.RcodeSuccess, truth))
+	})
+	for _, server := range []*dns.Server{{PacketConn: packets, Handler: answer}, {Listener: streams, Handler: answer}} {
+		go func() { _ = server.ActivateAndServe() }()
+	}
+	defer packets.Close()
+	defer streams.Close()
+	ctx := askingThrough(t.Context(), dialLikeMihomo)
+	for _, server := range []nameServer{{network: "udp4", address: packets.LocalAddr().String()}, {network: "tcp4", address: streams.Addr().String()}} {
+		if got, err := askNameServer(ctx, server, "server.test", dns.TypeA); err != nil || addressOf(got) != truth {
+			t.Errorf("%s: %v, %v", server.network, got, err)
+		}
+	}
 }

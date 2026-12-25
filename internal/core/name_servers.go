@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,10 @@ var (
 	// errServerFailure is the refusal of a server that could not find out, so the
 	// next one is asked.
 	errServerFailure = fmt.Errorf("%w: the DNS server failed or refused", errNameRefused)
+
+	// errNameDenied is the refusal of an encrypted resolver, which no network can
+	// make up.
+	errNameDenied = fmt.Errorf("%w, says an encrypted resolver", errNameRefused)
 
 	errNoSecondResolver = errors.New("no other DNS server may be asked")
 )
@@ -68,13 +73,14 @@ const nextResolverWait = 500 * time.Millisecond
 
 // askSecondResolver asks past the device's resolvers: the ones the session names
 // and nobody after them, or the public pair over HTTPS when it names none.
-func askSecondResolver(ctx context.Context, host string, session dnsconfig.Config) (nameAnswer, error) {
+func (n *serverNames) askSecondResolver(ctx context.Context, host string, session dnsconfig.Config) (nameAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, secondLookupLimit)
 	defer cancel()
 	servers := publicEncryptedResolvers
 	if len(session.NormalizedServers("")) != 0 {
-		if servers = sessionNameServers(ctx, session); len(servers) == 0 {
-			return nameAnswer{}, errNoSecondResolver
+		var err error
+		if servers, err = n.sessionNameServers(ctx, session); len(servers) == 0 {
+			return nameAnswer{}, err
 		}
 	}
 	return askForEitherFamily(ctx, servers, host)
@@ -145,7 +151,10 @@ func askNameServer(ctx context.Context, server nameServer, host string, record u
 		return nameAnswer{}, fmt.Errorf("%w: %w", errResolverSilent, err)
 	}
 	ips, err := addressesIn(query, answer)
-	return nameAnswer{ips: ips, life: lifeOf(answer)}, err
+	if errors.Is(err, errNameRefused) && !errors.Is(err, errServerFailure) {
+		err = joinedError{errNameDenied, err}
+	}
+	return nameAnswer{ips: ips, life: lifeOf(answer), proven: err == nil}, err
 }
 
 func addressQuestion(host string, record uint16) (*dns.Msg, error) {
@@ -259,28 +268,46 @@ var exchangeOutside = func(ctx context.Context, server nameServer, query *dns.Ms
 	if server.url != "" {
 		return encryptedDNS.exchange(ctx, server, query)
 	}
-	dialer, err := outsideDialer()
+	conn, err := dialNameServer(ctx, server)
 	if err != nil {
 		return nil, err
 	}
-	client := dns.Client{Net: server.network, Dialer: dialer, UDPSize: 1232}
-	if server.tlsName != "" {
-		client.Net += "-tls"
-		client.TLSConfig = &tls.Config{ServerName: server.tlsName}
-	}
-	return exchangeDNS(ctx, &client, server.address, query)
+	return exchangeDNS(ctx, conn, query)
 }
 
-// exchangeDNS closes its socket when ctx is canceled: the client's own exchange
-// minds the deadline alone.
-func exchangeDNS(ctx context.Context, client *dns.Client, server string, query *dns.Msg) (*dns.Msg, error) {
-	conn, err := client.DialContext(ctx, server)
-	if err != nil {
-		return nil, err
+type nameServerDial func(ctx context.Context, network, address string) (net.Conn, error)
+
+type nameServerDialKey struct{}
+
+// askingThrough has the lookups under the context reach their DNS servers by dial,
+// in place of the interface xray's servers are reached by.
+func askingThrough(ctx context.Context, dial nameServerDial) context.Context {
+	return context.WithValue(ctx, nameServerDialKey{}, dial)
+}
+
+func dialNameServer(ctx context.Context, server nameServer) (net.Conn, error) {
+	dial, ok := ctx.Value(nameServerDialKey{}).(nameServerDial)
+	if !ok {
+		dialer, err := outsideDialer()
+		if err != nil {
+			return nil, err
+		}
+		dial = dialer.DialContext
 	}
+	conn, err := dial(ctx, server.network, server.address)
+	if err != nil || server.tlsName == "" {
+		return conn, err
+	}
+	return tls.Client(conn, &tls.Config{ServerName: server.tlsName}), nil
+}
+
+// exchangeDNS closes conn, when ctx is canceled too: the client's own exchange
+// minds the deadline alone.
+func exchangeDNS(ctx context.Context, conn net.Conn, query *dns.Msg) (*dns.Msg, error) {
 	defer conn.Close()
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	answer, _, err := client.ExchangeWithConnContext(ctx, query, conn)
+	var client dns.Client
+	answer, _, err := client.ExchangeWithConnContext(ctx, query, &dns.Conn{Conn: conn, UDPSize: 1232})
 	return answer, err
 }
 
@@ -289,7 +316,8 @@ func exchangeDNS(ctx context.Context, client *dns.Client, server string, query *
 type dnsOverHTTPS struct {
 	mu         sync.Mutex
 	transports map[nameServer]*http.Transport
-	trust      *tls.Config // nil for the system's certificates
+	connected  map[nameServer]bool // a server took a connection, and has not failed since
+	trust      *tls.Config         // nil for the system's certificates
 }
 
 var encryptedDNS dnsOverHTTPS
@@ -363,12 +391,18 @@ func (d *dnsOverHTTPS) transport(server nameServer) *http.Transport {
 		IdleConnTimeout:     10 * time.Second,
 		TLSHandshakeTimeout: encryptedConnectLimit,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			dialer, err := outsideDialer()
-			if err != nil {
-				return nil, err
+			ctx, cancel := context.WithTimeout(ctx, encryptedConnectLimit)
+			defer cancel()
+			conn, err := dialNameServer(ctx, nameServer{network: network, address: server.address})
+			if err == nil {
+				d.mu.Lock()
+				if d.connected == nil {
+					d.connected = map[nameServer]bool{}
+				}
+				d.connected[server] = true
+				d.mu.Unlock()
 			}
-			dialer.Timeout = encryptedConnectLimit
-			return dialer.DialContext(ctx, network, server.address)
+			return conn, err
 		},
 	}
 	if d.transports == nil {
@@ -378,10 +412,19 @@ func (d *dnsOverHTTPS) transport(server nameServer) *http.Transport {
 	return transport
 }
 
+// reached says that one of the servers took a connection. Its answer may be on
+// the way over a slow link.
+func (d *dnsOverHTTPS) reached(servers []nameServer) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.ContainsFunc(servers, func(server nameServer) bool { return d.connected[server] })
+}
+
 func (d *dnsOverHTTPS) drop(server nameServer, transport *http.Transport) {
 	d.mu.Lock()
 	if d.transports[server] == transport {
 		delete(d.transports, server)
+		delete(d.connected, server)
 	}
 	d.mu.Unlock()
 	transport.CloseIdleConnections()
@@ -390,7 +433,7 @@ func (d *dnsOverHTTPS) drop(server nameServer, transport *http.Transport) {
 func (d *dnsOverHTTPS) closeAll() {
 	d.mu.Lock()
 	transports := d.transports
-	d.transports = nil
+	d.transports, d.connected = nil, nil
 	d.mu.Unlock()
 	for _, transport := range transports {
 		transport.CloseIdleConnections()
@@ -400,8 +443,10 @@ func (d *dnsOverHTTPS) closeAll() {
 // sessionNameServers are the DNS servers a session names, as far as a lookup of
 // the core's own can ask them: plain, TCP, TLS and HTTPS ones. One of the last two
 // given by a name is found first, and its certificate shows whether rightly.
-func sessionNameServers(ctx context.Context, session dnsconfig.Config) []nameServer {
+// Without a server the error says why.
+func (n *serverNames) sessionNameServers(ctx context.Context, session dnsconfig.Config) ([]nameServer, error) {
 	hosts := session.NormalizedHosts()
+	none := errNoSecondResolver
 	var servers []nameServer
 	for _, named := range session.NormalizedServers("") {
 		scheme := dnsconfig.Scheme(named)
@@ -432,7 +477,9 @@ func sessionNameServers(ctx context.Context, session dnsconfig.Config) []nameSer
 			addr, err = netip.ParseAddr(pinned[0])
 		}
 		if err != nil && link.Scheme != "tcp" {
-			addr, err = findNameServer(ctx, host)
+			if addr, err = n.findNameServer(ctx, host); err != nil {
+				none = err
+			}
 		}
 		if err != nil {
 			continue
@@ -446,23 +493,24 @@ func sessionNameServers(ctx context.Context, session dnsconfig.Config) []nameSer
 		}
 		servers = append(servers, server)
 	}
-	return servers
+	return servers, none
 }
 
 // findNameServer looks a resolver's own name up: of the device's resolvers, and
 // of the public pair where they give no address. Neither hears the server's name.
-func findNameServer(ctx context.Context, host string) (netip.Addr, error) {
-	device, cancel := context.WithTimeout(ctx, nextResolverWait)
-	defer cancel()
-	ips, err := askDeviceForServer(device, host)
-	if err != nil {
-		var answer nameAnswer
-		if answer, err = askForEitherFamily(ctx, publicEncryptedResolvers, host); err != nil {
-			return netip.Addr{}, err
+func (n *serverNames) findNameServer(ctx context.Context, host string) (netip.Addr, error) {
+	answer, err := n.answer(ctx, "resolver "+canonicalHost(host), func(ctx context.Context) (nameAnswer, error) {
+		if ips, err := askDeviceForServer(ctx, host, nextResolverWait); err == nil {
+			return nameAnswer{ips: ips, life: serverNameLife}, nil
 		}
-		ips = answer.ips
+		ctx, cancel := context.WithTimeout(ctx, secondLookupLimit)
+		defer cancel()
+		return askForEitherFamily(ctx, publicEncryptedResolvers, host)
+	})
+	if err != nil {
+		return netip.Addr{}, err
 	}
-	addr, _ := netip.AddrFromSlice(ips[0])
+	addr, _ := netip.AddrFromSlice(answer.ips[0])
 	return addr.Unmap(), nil
 }
 

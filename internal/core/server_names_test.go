@@ -194,28 +194,28 @@ func TestXrayServer_APoolWaitsOnceForASilentResolver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		network := (&aNetwork{says: map[string]string{device: silent, cloudflare: truth}}).use(t)
 		var names serverNames
-		var quiet silentResolvers
+		quiet := new(silentResolvers)
 		start := time.Now()
 		for i := range 10 {
 			host := fmt.Sprintf("server%d.test", i)
 			names.note(host, true)
-			if answer, err := names.xrayServer(t.Context(), host, dnsconfig.Config{}, &quiet); err != nil || !answer.second {
+			if answer, err := names.xrayServer(t.Context(), host, dnsconfig.Config{}, quiet); err != nil || !answer.second {
 				t.Errorf("%s: %v, %v", host, answer, err)
 			}
 		}
-		if asked := network.take(); len(asked) != 11 || time.Since(start) != deviceLookupLimit {
+		if asked := network.take(); len(asked) != 12 || time.Since(start) != deviceLookupLimit+deviceSecondChance {
 			t.Errorf("%d questions in %v", len(asked), time.Since(start))
 		}
 		network.say(cloudflare, silent)
 		network.say(google, silent)
-		quiet = silentResolvers{}
+		quiet = new(silentResolvers)
 		start = time.Now()
 		for i := range 10 {
 			host := fmt.Sprintf("late%d.test", i)
 			names.note(host, true)
-			_, _ = names.xrayServer(t.Context(), host, dnsconfig.Config{}, &quiet)
+			_, _ = names.xrayServer(t.Context(), host, dnsconfig.Config{}, quiet)
 		}
-		if waited := time.Since(start); waited != deviceLookupLimit+secondLookupLimit {
+		if waited := time.Since(start); waited != deviceLookupLimit+secondLookupLimit+deviceSecondChance {
 			t.Errorf("a pool waited %v for a network that is not there", waited)
 		}
 		names.forget()
@@ -223,10 +223,10 @@ func TestXrayServer_APoolWaitsOnceForASilentResolver(t *testing.T) {
 }
 
 // serverLookups are the engines' ways to a server given by a name.
-var serverLookups = map[string]func(*serverNames) error{
-	"xray": func(n *serverNames) error {
-		_, err := n.xrayServer(context.Background(), "server.test", dnsconfig.Config{}, &silentResolvers{})
-		return err
+var serverLookups = map[string]func(*serverNames) (string, error){
+	"xray": func(n *serverNames) (string, error) {
+		answer, err := n.xrayServer(context.Background(), "server.test", dnsconfig.Config{}, &silentResolvers{})
+		return addressOf(answer), err
 	},
 }
 
@@ -236,10 +236,11 @@ func TestServerNames_ANightOfADeadServer(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		says map[string]string
-		most int
+		most map[string]int
 	}{
-		{"the name is gone", map[string]string{device: denies, cloudflare: denies}, 42},
-		{"the server is", map[string]string{device: truth, cloudflare: truth}, 42},
+		{"the name is gone", map[string]string{device: denies, cloudflare: denies}, map[string]int{"xray": 42, "mihomo": 42}},
+		// The device's answer is not to be trusted for longer than a minute.
+		{"the server is", map[string]string{device: truth, cloudflare: truth}, map[string]int{"xray": 490, "mihomo": 42}},
 	} {
 		for engine, ask := range serverLookups {
 			t.Run(test.name+"/"+engine, func(t *testing.T) {
@@ -250,7 +251,7 @@ func TestServerNames_ANightOfADeadServer(t *testing.T) {
 					names.linkReads(true)
 					rounds := 0
 					for range 8 * 3600 * 2 { // two dials a second
-						if err := ask(&names); (err == nil) != (test.says[device] == truth) {
+						if _, err := ask(&names); (err == nil) != (test.says[device] == truth) {
 							t.Fatal(err)
 						}
 						if len(network.take()) != 0 {
@@ -258,13 +259,13 @@ func TestServerNames_ANightOfADeadServer(t *testing.T) {
 						}
 						time.Sleep(time.Second / 2)
 					}
-					if rounds > test.most || rounds < 30 {
-						t.Errorf("asked for %d times in eight hours, want at most %d", rounds, test.most)
+					if rounds > test.most[engine] || rounds < 30 {
+						t.Errorf("asked for %d times in eight hours, want at most %d", rounds, test.most[engine])
 					}
 					// Another network owes nothing to this one.
 					names.forget()
 					network.say(cloudflare, truth)
-					if err := ask(&names); err != nil {
+					if _, err := ask(&names); err != nil {
 						t.Errorf("on another network: %v", err)
 					}
 					names.forget()
@@ -274,13 +275,148 @@ func TestServerNames_ANightOfADeadServer(t *testing.T) {
 	}
 }
 
+// A portal and a router with no line answer for names themselves. Nothing tells the
+// core when that ends, so a session that is down hears of it within a minute.
+func TestServerNames_AfterANetworkThatAnsweredForItself(t *testing.T) {
+	const portalPage = "10.0.0.1"
+	for what, says := range map[string]map[string]string{
+		"a portal":                  {device: portalPage, cloudflare: "closed", google: "closed", plainCloudflare: portalPage, plainGoogle: portalPage},
+		"a router with no line":     {device: denies, cloudflare: "closed", google: "closed", plainCloudflare: silent, plainGoogle: silent},
+		"a portal that is not kind": {device: denies, cloudflare: "closed", google: "closed", plainCloudflare: denies, plainGoogle: denies},
+	} {
+		for engine, ask := range serverLookups {
+			for _, lasted := range []time.Duration{time.Minute, 5 * time.Minute, 20 * time.Minute} {
+				t.Run(fmt.Sprintf("%s/%s/%v", what, engine, lasted), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						network := (&aNetwork{says: maps.Clone(says)}).use(t)
+						var names serverNames
+						names.note("server.test", true)
+						_, _ = ask(&names)
+						names.linkReads(true)
+						for start := time.Now(); time.Since(start) < lasted; time.Sleep(5 * time.Second) {
+							_, _ = ask(&names)
+						}
+						for resolver := range says {
+							network.say(resolver, truth)
+						}
+						start := time.Now()
+						for {
+							if at, _ := ask(&names); at == truth || time.Since(start) > time.Hour {
+								break
+							}
+							time.Sleep(time.Second)
+						}
+						if waited := time.Since(start); waited > longestDoubtWait+time.Second {
+							t.Errorf("the server was found %v after the network was well", waited)
+						}
+						names.forget()
+					})
+				})
+			}
+		}
+	}
+}
+
+// One name that errs, or whose own servers are silent, says nothing of the
+// device's resolver: the pool's home servers are still found by it.
+func TestXrayServer_OneBadNameDoesNotMoveItsPool(t *testing.T) {
+	for what, bad := range map[string]*net.DNSError{
+		"it errs":         {Err: "server misbehaving", IsTemporary: true},
+		"nobody knows it": {Err: "i/o timeout", IsTimeout: true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				(&aNetwork{says: map[string]string{device: "192.168.1.7", cloudflare: truth}}).use(t)
+				well := lookupDevice
+				deviceSays(t, func(ctx context.Context, host string, record uint16) ([]net.IP, error) {
+					if host == "dead.test" {
+						if bad.IsTimeout {
+							<-ctx.Done()
+						}
+						return nil, bad
+					}
+					return well(ctx, host, record)
+				})
+				var names serverNames
+				var quiet silentResolvers
+				for _, host := range []string{"home1.test", "dead.test", "home2.test", "home3.test"} {
+					names.note(host, true)
+					answer, err := names.xrayServer(t.Context(), host, dnsconfig.Config{}, &quiet)
+					if err != nil || host != "dead.test" && addressOf(answer) != "192.168.1.7" {
+						t.Errorf("%s: %v, %v", host, answer, err)
+					}
+				}
+				names.forget()
+			})
+		})
+	}
+}
+
+// Go hands on Windows' 11004, a name with no such record, as an error of no kind.
+func TestXrayServer_AnIPv6OnlyServerOnWindows(t *testing.T) {
+	deviceSays(t, func(_ context.Context, _ string, record uint16) ([]net.IP, error) {
+		if record == dns.TypeA {
+			return nil, &net.DNSError{Err: "getaddrinfow: The requested name is valid, but no data of the requested type was found."}
+		}
+		return []net.IP{net.ParseIP("2001:db8::7")}, nil
+	})
+	var names serverNames
+	defer names.forget()
+	names.note("six.test", false)
+	if answer, err := names.xrayServer(t.Context(), "six.test", dnsconfig.Config{}, &silentResolvers{}); err != nil || addressOf(answer) != "2001:db8::7" || answer.second {
+		t.Fatalf("%v, %v", answer, err)
+	}
+}
+
+// A chosen resolver given by a name that nobody finds is not looked for at every
+// server of a pool, and one that is found is looked for once.
+func TestXrayServer_APoolWithAChosenResolverGivenByName(t *testing.T) {
+	session := dnsconfig.Config{Servers: []string{"https://dns.example/dns-query"}}
+	for what, test := range map[string]struct {
+		says   map[string]string
+		within time.Duration
+		asked  int
+	}{
+		"nobody answers": {map[string]string{device: silent, cloudflare: silent, google: silent}, 6 * time.Second, 0},
+		"it is found":    {map[string]string{device: denies, cloudflare: "192.0.2.6", "https 192.0.2.6": truth}, 0, 1},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				network := (&aNetwork{says: test.says}).use(t)
+				var names serverNames
+				var quiet silentResolvers
+				start := time.Now()
+				for i := range 50 {
+					host := fmt.Sprintf("server%d.test", i)
+					names.note(host, true)
+					_, err := names.xrayServer(t.Context(), host, session, &quiet)
+					if (err == nil) != (test.asked != 0) {
+						t.Errorf("%s: %v", host, err)
+					}
+				}
+				if waited := time.Since(start); waited > test.within {
+					t.Errorf("the pool took %v", waited)
+				}
+				if test.asked != 0 {
+					asked := network.take()
+					if n := len(asked) - len(slices.DeleteFunc(slices.Clone(asked), func(who string) bool { return who == cloudflare })); n != test.asked {
+						t.Errorf("the resolver was looked for %d times", n)
+					}
+				}
+				names.forget()
+			})
+		})
+	}
+}
+
 func TestServerNames_TheWaitsGrowTwofold(t *testing.T) {
 	for _, test := range []struct {
-		says string
+		says error
 		want []time.Duration // from the first question on
 	}{
-		{denies, []time.Duration{0, 1, 3, 7, 15, 31, 63, 127}},
-		{silent, []time.Duration{0, 1, 3, 7, 15, 31, 63, 123}},
+		{errNameDenied, []time.Duration{0, 1, 3, 7, 15, 31, 63, 127}},
+		{errNameRefused, []time.Duration{0, 1, 3, 7, 15, 31, 63, 123}},
+		{errResolverSilent, []time.Duration{0, 1, 3, 7, 15, 31, 63, 123}},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			var names serverNames
@@ -289,15 +425,12 @@ func TestServerNames_TheWaitsGrowTwofold(t *testing.T) {
 			for time.Since(start) < 2*time.Minute+10*time.Second {
 				_, _ = names.answer(t.Context(), "server.test", func(context.Context) (nameAnswer, error) {
 					asked = append(asked, time.Since(start)/time.Second)
-					if test.says == silent {
-						return nameAnswer{}, errResolverSilent
-					}
-					return nameAnswer{}, errNameRefused
+					return nameAnswer{}, test.says
 				})
 				time.Sleep(time.Second / 4)
 			}
 			if !slices.Equal(asked, test.want) {
-				t.Errorf("%s: asked at %v s, want %v", test.says, asked, test.want)
+				t.Errorf("%v: asked at %v s, want %v", test.says, asked, test.want)
 			}
 		})
 	}

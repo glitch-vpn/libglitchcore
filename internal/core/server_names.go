@@ -30,9 +30,15 @@ const (
 	// again after one second, then after twice as long each time.
 	longestNameWait = 15 * time.Minute
 
-	// longestSilenceWait is the longest of those waits while nobody answers at
-	// all, which says nothing of the name.
-	longestSilenceWait = time.Minute
+	// longestDoubtWait is the longest of those waits unless an encrypted resolver
+	// gave or denied the address. A portal nobody has signed in to and a router
+	// whose line is down answer for names too, and nothing tells the core when
+	// they stop.
+	longestDoubtWait = time.Minute
+
+	// deviceSecondChance is what the device's resolvers get for a pool's next name
+	// after they were silent for one: the silence can be that name's own servers'.
+	deviceSecondChance = time.Second
 )
 
 // nameAnswer is where a name leads.
@@ -40,6 +46,7 @@ type nameAnswer struct {
 	ips    []net.IP
 	life   time.Duration
 	second bool // the device's own resolver did not give it
+	proven bool // the network could not have made it up
 }
 
 // serverNames are the names of one session's servers: what each led to, and when
@@ -60,6 +67,7 @@ type serverNameEntry struct {
 	err      error
 	asked    time.Time
 	missed   bool // the last question brought nothing, and answer is an older one
+	proven   bool // the network could not have made up what the last one brought
 	rounds   int  // questions in a row that led to no working server
 }
 
@@ -163,6 +171,7 @@ func (n *serverNames) ask(ctx context.Context, entry *serverNameEntry, look func
 	entry.underWay = nil
 	entry.asked = time.Now()
 	entry.missed = err != nil
+	entry.proven = answer.proven || errors.Is(err, errNameDenied)
 	switch {
 	case err == nil:
 		entry.answer, entry.err = answer, nil
@@ -182,9 +191,9 @@ func (e *serverNameEntry) serves(linkDown bool) bool {
 	}
 	wait := e.answer.life
 	if e.missed || linkDown {
-		longest := longestNameWait
-		if e.err != nil && !errors.Is(e.err, errNameRefused) {
-			longest = longestSilenceWait
+		longest := longestDoubtWait
+		if e.proven {
+			longest = longestNameWait
 		}
 		wait = nameWait(e.rounds-1, longest)
 	}
@@ -211,8 +220,11 @@ func (n *serverNames) given(host string) (nameAnswer, bool) {
 }
 
 // silentResolvers remembers, over the names of one pool, which are asked for one
-// after another under coreMutex, who has left one of them unanswered.
-type silentResolvers struct{ device, second atomic.Bool }
+// after another under coreMutex, who is not to be waited for again.
+type silentResolvers struct {
+	device atomic.Int32 // names it was silent for in a row
+	second atomic.Bool
+}
 
 // xrayServer is where a server of an xray session is dialed: the device's
 // resolvers are asked first, and the second one when they give no address.
@@ -225,14 +237,23 @@ func (n *serverNames) xrayServer(ctx context.Context, host string, session dnsco
 	return n.answer(ctx, key, func(ctx context.Context) (nameAnswer, error) {
 		err := errResolverSilent
 		var given []net.IP
-		if !silent.device.Load() {
-			if given, err = askDeviceForServer(ctx, host); err == nil {
+		if silences := silent.device.Load(); silences < 2 {
+			limit := deviceLookupLimit
+			if silences > 0 {
+				limit = deviceSecondChance
+			}
+			given, err = askDeviceForServer(ctx, host, limit)
+			if errors.Is(err, errResolverSilent) {
+				silent.device.Add(1)
+			} else {
+				silent.device.Store(0)
+			}
+			if err == nil {
 				return nameAnswer{ips: given, life: serverNameLife}, nil
 			}
-			silent.device.Store(!errors.Is(err, errNameRefused))
 		}
 		if proves && !silent.second.Load() {
-			answer, secondErr := askSecondResolver(ctx, host, session)
+			answer, secondErr := n.askSecondResolver(ctx, host, session)
 			if secondErr == nil {
 				log.Println("[DNS] the device's resolvers gave no address for a server's name, the second resolver did")
 				answer.life, answer.second = serverNameLife, true
@@ -241,7 +262,7 @@ func (n *serverNames) xrayServer(ctx context.Context, host string, session dnsco
 			if errors.Is(secondErr, errNameRefused) {
 				err = secondErr
 			} else {
-				silent.second.Store(!errors.Is(secondErr, errNoSecondResolver))
+				silent.second.Store(true)
 			}
 		}
 		if len(given) != 0 {
@@ -253,8 +274,8 @@ func (n *serverNames) xrayServer(ctx context.Context, host string, session dnsco
 
 // askDeviceForServer asks for the name's IPv4 addresses, then for its IPv6 ones.
 // Beside an error the addresses are those of no server, such as 127.0.0.1.
-func askDeviceForServer(ctx context.Context, host string) ([]net.IP, error) {
-	ctx, cancel := context.WithTimeout(ctx, deviceLookupLimit)
+func askDeviceForServer(ctx context.Context, host string, limit time.Duration) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var nowhere []net.IP
 	var err error
@@ -276,8 +297,9 @@ func askDeviceForServer(ctx context.Context, host string) ([]net.IP, error) {
 	return nowhere, err
 }
 
-// lookupVerdict tells a system resolver's «no such name» from a question that
-// got no answer.
+// lookupVerdict tells a system resolver that said something from one that was
+// silent. Go hands on Windows' «the name is there, with no such record» as an
+// error of no kind, so only a timeout counts as silence.
 func lookupVerdict(err error) error {
 	var lookup *net.DNSError
 	switch {
@@ -285,8 +307,10 @@ func lookupVerdict(err error) error {
 		return err
 	case lookup.IsNotFound:
 		return joinedError{errNameRefused, err}
-	default:
+	case lookup.IsTimeout:
 		return joinedError{errResolverSilent, err}
+	default:
+		return joinedError{errServerFailure, err}
 	}
 }
 

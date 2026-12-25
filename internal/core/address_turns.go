@@ -185,7 +185,7 @@ func (t *addressTurns) lookUpServer(ctx context.Context, host string, servers []
 	if first == nil {
 		return // its dials ask the second resolver themselves
 	}
-	answer, err := askSecondResolver(ctx, host, t.dns)
+	answer, err := t.names.askSecondResolver(ctx, host, t.dns)
 	t.note(servers, func(server *turnServer) {
 		switch {
 		case err == nil:
