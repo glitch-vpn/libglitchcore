@@ -6,10 +6,12 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,9 +19,14 @@ import (
 	"github.com/metacubex/mihomo/adapter/outbound"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/listener/inbound"
 	"github.com/metacubex/mihomo/transport/socks5"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
 	D "github.com/miekg/dns"
+
+	"github.com/glitch-vpn/libglitchcore/internal/loopbackport"
+	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 // openFlows dials one flow through each outbound of config for the run's user.
@@ -75,6 +82,87 @@ func runningMihomo(t *testing.T, raw string) *mihomoRun {
 	mihomoRuns = run
 	t.Cleanup(func() { mihomoRuns = nil })
 	return run
+}
+
+// mieru's client spends up to a second on the end of each flow, and a dead link
+// gives it no way to end one sooner.
+func TestMieru_ResetAndStopArePrompt(t *testing.T) {
+	skipWhereMihomoRaces(t)
+	mihomoTestHome(t)
+	t.Cleanup(mihomoTeardown)
+	for _, transport := range []string{"TCP", "UDP"} {
+		t.Run(transport, func(t *testing.T) {
+			port, err := loopbackport.Pick()
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer, err := inbound.NewMieru(&inbound.MieruOption{
+				BaseOption: inbound.BaseOption{NameStr: "peer", Listen: "127.0.0.1", Port: strconv.Itoa(port)},
+				Transport:  transport, Users: map[string]string{"alice": "pw"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.Listen(answeringTunnel{}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { go func() { _ = peer.Close() }() })
+
+			links := []string{fmt.Sprintf("mierus://alice:pw@127.0.0.1?profile=test&multiplexing=MULTIPLEXING_HIGH&port=%d&protocol=%s", port, transport)}
+			run := runningMihomo(t, mihomoTeardownConfig)
+			run.raw, err = mihomoconfig.BuildRawConfig(links, mihomoconfig.Inbound{MixedPort: 7890}, mihomoconfig.Options{}, routing.Profile{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.exit = mihomoconfig.ProxyNames(links)
+			if run.config, err = run.parse(); err != nil {
+				t.Fatal(err)
+			}
+			dial := func(exit C.Proxy) (C.Conn, error) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				return exit.DialContext(ctx, &C.Metadata{NetWork: C.TCP, Type: C.TUN, SrcIP: netip.MustParseAddr("198.18.0.1"), Host: "target.test", DstPort: 80})
+			}
+			open := func() {
+				for range 20 {
+					conn, err := dial(run.config.Proxies[run.exit[0]])
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			prompt := func(what string, end func()) {
+				started := time.Now()
+				end()
+				if took := time.Since(started); took > time.Second {
+					t.Errorf("%s with 20 flows took %v", what, took)
+				}
+			}
+			open()
+			if down, _ := run.carried.byExit(); down != 20 {
+				t.Errorf("%d bytes counted as the exit's, want 20", down)
+			}
+			before := run.config.Proxies[run.exit[0]]
+			prompt("a reset", run.resetConnections)
+			if _, err := dial(before); err == nil {
+				t.Error("the exit from before the reset dials")
+			}
+			open()
+			prompt("a stop", run.close)
+		})
+	}
+}
+
+// answeringTunnel sends each connection a byte and holds it.
+type answeringTunnel struct{ C.Tunnel }
+
+func (answeringTunnel) HandleTCPConn(conn net.Conn, _ *C.Metadata) {
+	_, _ = conn.Write([]byte("x"))
+	_, _ = io.Copy(io.Discard, conn)
+	_ = conn.Close()
 }
 
 // A direct flow and a reject stay up across a reset. A flow to a server is

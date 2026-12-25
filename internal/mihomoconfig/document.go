@@ -18,6 +18,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/mierulink"
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
 )
 
@@ -254,7 +255,7 @@ func documentEndpoint(p map[string]any, protocol string) error {
 			a, e1 := strconv.ParseUint(lo, 10, 16)
 			b, e2 := strconv.ParseUint(hi, 10, 16)
 			total += int(b) - int(a) + 1
-			if e1 != nil || e2 != nil || a == 0 || a > b || total > 65535 {
+			if e1 != nil || e2 != nil || a == 0 || a > b || total > 65535 || protocol == "mieru" && total > mierulink.MaxPorts {
 				return unsupportedOption("port range")
 			}
 		}
