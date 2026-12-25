@@ -18,6 +18,10 @@ var documentLimits = map[string]int{
 	"h-keep-alive-period": 86400,
 }
 
+// longestRequestTimeout is mihomo's own default, in milliseconds. A TUIC v4 dial
+// waits that long for a silent server, and a stop waits for the dial.
+const longestRequestTimeout = 8000
+
 var documentRanges = map[string]int{
 	"session-length": 1024, "x-padding-bytes": 64 << 10, "uplink-chunk-size": 1 << 20,
 	"sc-max-each-post-bytes": 16 << 20, "sc-min-posts-interval-ms": 86400000,
@@ -44,6 +48,9 @@ func boundDocumentOptions(p map[string]any, parent string) error {
 			n, valid := documentInt(value)
 			if !valid || n > limit || n != 0 && (k == "max-datagram-frame-size" && n < 256 || k == "udp-mtu" && n < 256) {
 				return linkverdict.New(linkverdict.Invalid, "invalid mihomo "+k)
+			}
+			if k == "request-timeout" && n > longestRequestTimeout {
+				p[k] = longestRequestTimeout
 			}
 		}
 	}
