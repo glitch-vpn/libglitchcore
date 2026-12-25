@@ -240,16 +240,16 @@ func standingFetchPass(t *testing.T) context.Context {
 	return ctx
 }
 
-func TestAStartEndsTheFetchPass(t *testing.T) {
+func TestAStartEndsTheFetchPassAndThePings(t *testing.T) {
 	x := &CoreController{}
-	pass := standingFetchPass(t)
+	pass, pings := standingFetchPass(t), untilNextStart.Load()
 	_, _, done, err := x.beginStart(engineStart{engine: "xray"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer done()
-	if pass.Err() == nil {
-		t.Fatal("the pass outlived a start")
+	if pass.Err() == nil || pings.Err() == nil {
+		t.Fatal("the pass or the pings outlived a start")
 	}
 }
 

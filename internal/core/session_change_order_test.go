@@ -331,12 +331,12 @@ func TestSessionChange_StoppedAtEachStep(t *testing.T) {
 	}
 }
 
-func TestSessionChange_EndsTheFetchPassFirst(t *testing.T) {
+func TestSessionChange_EndsTheFetchPassAndThePingsFirst(t *testing.T) {
 	r := newChangeRig(t, "xray")
-	pass := standingFetchPass(t)
+	pass, pings := standingFetchPass(t), untilNextStart.Load()
 	atStep(t, "asked", func() {
-		if pass.Err() == nil {
-			t.Error("the change began beside a pass")
+		if pass.Err() == nil || pings.Err() == nil {
+			t.Error("the change began beside a pass or a ping")
 		}
 	})
 	r.change(t, "xray", "B")

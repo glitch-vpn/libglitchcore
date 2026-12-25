@@ -319,6 +319,8 @@ type pipeResponse struct {
 	keepsSession bool
 	// pass takes the connection over from the command loop, and answers itself.
 	pass *fetchPass
+	// pings do too.
+	pings *servicePings
 }
 
 type glitchService struct {
@@ -564,6 +566,7 @@ func (s *glitchService) onServedUserChange() {
 func (s *glitchService) onActiveUserUnreadable() {
 	s.hideTraffic()
 	endFetchPass()
+	endPings()
 }
 
 // beginShutdown disarms the app-pipe grace before the pipes close. The
@@ -972,6 +975,10 @@ func handleCommandConnection(ctx context.Context, conn net.Conn, access *pipeAcc
 			resp.pass.serve(connCtx, conn, func(resp pipeResponse) { emit(resp) })
 			return
 		}
+		if resp.pings != nil {
+			resp.pings.serve(connCtx, conn, emit)
+			return
+		}
 		if !emit(resp) || errors.Is(err, io.EOF) {
 			return
 		}
@@ -1147,6 +1154,8 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		return pipeResponse{OK: true}
 	case "fetch_pass":
 		return admitFetchPass(ctl, cmd.Payload)
+	case "measure_pings":
+		return admitPings(cmd.Payload)
 	case "sync_traffic_block":
 		// Repair asks for it, and is the way out of every block.
 		endReplaceHold("the traffic block was repaired")

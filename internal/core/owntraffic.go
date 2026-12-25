@@ -261,8 +261,16 @@ func MeasurePings(req pinger.Request) []pinger.Result {
 	return results
 }
 
+// pingServers measures from this process, which the Windows client replaces.
+var pingServers = func(ctx context.Context, req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
+	return measurePingLinks(ctx, req, nil, onResult)
+}
+
 func measurePings(ctx context.Context, req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
-	if !req.HasOwnTraffic() || !ownTrafficEnabled() {
+	if !req.HasOwnTraffic() {
+		return pingServers(ctx, req, onResult)
+	}
+	if !ownTrafficEnabled() {
 		return measurePingLinks(ctx, req, nil, onResult)
 	}
 	policy, err := owntraffic.DecodePolicy(req.OwnTraffic)

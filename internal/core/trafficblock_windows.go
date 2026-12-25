@@ -73,6 +73,7 @@ func commitTrafficBlockWFP(req trafficBlockRequest) error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
 	endFetchPass()
+	endPings() // it changes who is asked for a name
 	// The SID is in the token only after a restart, and a service that is
 	// not automatic gets its persistent filters disabled by BFE. Refuse a
 	// turn-on before opening the engine: a report of off must match filters

@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
@@ -52,6 +54,24 @@ var errSessionRuns = errors.New("a session is already running")
 // errEngineConflict ends a start that found the other engine running; the
 // start has said so already.
 var errEngineConflict = errors.New("another engine is already running")
+
+type pingsEnd struct {
+	context.Context
+	end context.CancelFunc
+}
+
+// untilNextStart is done, and replaced, as a session starts or changes. A ping
+// under way would go on into the new tunnel, or greet a server with its key.
+var untilNextStart atomic.Pointer[pingsEnd]
+
+func init() { endPings() }
+
+func endPings() {
+	ctx, end := context.WithCancel(context.Background())
+	if last := untilNextStart.Swap(&pingsEnd{ctx, end}); last != nil {
+		last.end()
+	}
+}
 
 func (s *engineStarts) begin(start engineStart) {
 	s.mu.Lock()
@@ -180,6 +200,7 @@ func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, t
 	x.turn.Unlock()
 	noteReplaceStart(mark)
 	endFetchPass()
+	endPings()
 	return mark, tun, func() {
 		tun.release()
 		x.turn.Lock()
