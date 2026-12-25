@@ -264,8 +264,8 @@ func TestNamedTargets_Refusals(t *testing.T) {
 		"a chain through a socks hop": mutate(func(p *routing.Profile) {
 			p.Targets.Servers[1].Link = "socks5://user:pw@192.0.2.20:1080#proxy"
 		}),
-		"a chain through a hysteria2 hop": mutate(func(p *routing.Profile) {
-			p.Targets.Servers[2].Link = "hysteria2://pw@192.0.2.21:443#h"
+		"a chain through a tuic hop": mutate(func(p *routing.Profile) {
+			p.Targets.Servers[2].Link = "tuic://pw@192.0.2.21:443#h"
 		}),
 		"a server xray cannot build": mutate(func(p *routing.Profile) {
 			p.Tiers[0].Routes[0].To = "s2"

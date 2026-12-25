@@ -307,12 +307,19 @@ func TestSmoke_XrayMaskedLaterHop(t *testing.T) {
 	core.Initialize()
 	target := echoBodyOn(t, "127.0.0.1", "through both")
 	mkcp := maskedServer{name: "mKCP", stream: `"network":"kcp"`, query: "type=kcp&security=none", mask: `{"udp":[` + legacySeedMask + `,` + legacyWeChatMask + `]}`}
-	for _, server := range append(maskedServers(t), mkcp) {
-		if !slices.Contains([]string{"header-custom raw", "header-custom H3", "salamander H3", "mKCP"}, server.name) {
+	hysteria2 := maskedServer{name: "Hysteria2", mask: "{}"}
+	for _, server := range append(maskedServers(t), mkcp, hysteria2) {
+		if !slices.Contains([]string{"header-custom raw", "header-custom H3", "salamander H3", "mKCP", "Hysteria2"}, server.name) {
 			continue
 		}
 		t.Run(server.name, func(t *testing.T) {
-			masked, err := url.Parse(server.start(t))
+			var link string
+			if server.name == "Hysteria2" {
+				link = startHysteria2Server(t, "")
+			} else {
+				link = server.start(t)
+			}
+			masked, err := url.Parse(link)
 			if err != nil {
 				t.Fatal(err)
 			}

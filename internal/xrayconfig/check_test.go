@@ -48,6 +48,8 @@ func TestCheckLink(t *testing.T) {
 		{name: "ECH lookup of an address", link: testLocalVLESS + "security=tls&ech=https://" + secret, code: linkverdict.Invalid},
 		{name: "ECH lookup of no name", link: testTrojanLink + "sni=name.test&ech=%2Bhttps://" + secret, code: linkverdict.Invalid},
 		{name: "ECH lookup by another scheme", link: testTrojanLink + "ech=front.test%2Bsdns://" + secret, code: linkverdict.Unsupported},
+		{name: "Hysteria2", link: testHysteria2 + "ech=" + url.QueryEscape(testECHList), laterHop: true},
+		{name: "Hysteria2 ECH lookup", link: testHysteria2 + "ech=front.test%2Budp://" + secret},
 		{name: "ECH switch", link: testTrojanLink + "ech=true", code: linkverdict.Unsupported},
 		{name: "ECH switched off", link: testTrojanLink + "ech=0", laterHop: true},
 		{name: "ECH of none", link: testTrojanLink + "ech=none", laterHop: true},
