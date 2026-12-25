@@ -193,6 +193,9 @@ func TestWireGuardLinks_CarryEveryAmneziaWGKey(t *testing.T) {
 					lowerINI += strings.ToUpper(c.query[:1]) + string(n) + " = <r 4>\n"
 				}
 			}
+			if c.query == "headerprotectionkey" { // needs all four paddings
+				lowerQuery, lowerINI = "&s1=12&s2=12&s3=12&s4=12", "S1 = 12\nS2 = 12\nS3 = 12\nS4 = 12\n"
+			}
 			link := "wg://203.0.113.7:51820?pk=" + wgPrivateKey + "&pub=" + wgPublicKey + "&ip=10.8.0.2" + lowerQuery + "&" +
 				c.query + "=" + strings.ReplaceAll(c.value, " ", "+")
 			ini := "[Interface]\nPrivateKey = " + wgPrivateKey + "\nAddress = 10.8.0.2/32\n" + lowerINI + c.ini + " = " + c.value + peer
