@@ -104,7 +104,7 @@ func TestProbeBeingBuiltLeavesTheSessionItsResolver(t *testing.T) {
 	}
 	_, _ = NewProbe(&xrayCore.Config{App: apps(), Outbound: []*xrayCore.OutboundHandlerConfig{{
 		Tag: "probe", ProxySettings: serial.ToTypedMessage(wrapperspb.String("")),
-	}}})
+	}}}, nil)
 	if !asked {
 		t.Fatal("the probe's outbound was not constructed")
 	}

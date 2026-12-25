@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -124,7 +125,9 @@ func resolveTestHop(t *testing.T, raw *config.RawConfig, resolver string) error 
 	defer prev.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	return resolveLaterHop(ctx, exit, proxydialer.New(prev, false), resolver)
+	return resolveUDPServers(exit, func(host string) (netip.Addr, error) {
+		return lookupThrough(ctx, proxydialer.New(prev, false), resolver, host)
+	})
 }
 
 // A UDP hop after the first is looked up by mihomo's own resolver unless the

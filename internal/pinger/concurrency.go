@@ -4,7 +4,8 @@ const mib = 1 << 20
 
 var readPhysicalMemory = physicalMemoryBytes
 
-func pingConcurrency(requested, links int) int {
+// Concurrency is how many of links are measured at a time.
+func Concurrency(requested, links int) int {
 	if requested > 0 {
 		return requested
 	}

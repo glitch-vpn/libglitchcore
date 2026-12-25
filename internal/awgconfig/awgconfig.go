@@ -122,6 +122,17 @@ func KeyBytes(s string) ([]byte, error) {
 	return b, nil
 }
 
+// KeyPair names a tunnel's two ends, the same however the keys are written.
+func KeyPair(private, public string) string {
+	plain := func(key string) string {
+		if raw, err := KeyBytes(key); err == nil {
+			return string(raw)
+		}
+		return key
+	}
+	return plain(private) + " " + plain(public)
+}
+
 // normalizeKeyToHex gives a key as the lowercase 64-char hex UAPI expects.
 func normalizeKeyToHex(s string) (string, error) {
 	b, err := KeyBytes(s)

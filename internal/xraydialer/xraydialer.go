@@ -13,6 +13,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/dns"
 )
 
 var probeSockets sync.Map
@@ -32,11 +33,17 @@ func EndSession(inst *xrayCore.Instance) {
 // up what its outbounds would ask that dialer for. Every socket it dials is
 // closed by Close.
 func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
-	sockets, err := bindProbeSockets(cfg)
+	return NewProbeBy(cfg, nil, nil)
+}
+
+// NewProbeBy is NewProbe with the way each socket to a server is dialed, and with
+// the DNS client of the instance. Nil is xray's own for either.
+func NewProbeBy(cfg *xrayCore.Config, route SocketRoute, client dns.Client) (*xrayCore.Instance, error) {
+	sockets, err := bindProbeSockets(cfg, route)
 	if err != nil {
 		return nil, err
 	}
-	inst, err := instance.NewProbe(cfg)
+	inst, err := instance.NewProbe(cfg, client)
 	if err != nil {
 		sockets.Close()
 		return nil, err

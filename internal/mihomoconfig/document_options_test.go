@@ -58,7 +58,7 @@ func TestDocumentPlugins(t *testing.T) {
 	if _, err := CheckLink(link, ""); err == nil || !strings.Contains(linkverdict.From(false, err).Detail, "kcptun") {
 		t.Error("missing kcptun refusal")
 	}
-	if p, err := OpenProxy(link); err == nil {
+	if p, err := OpenProxy(link, ""); err == nil {
 		p.Close()
 		t.Error("ping opened kcptun")
 	}

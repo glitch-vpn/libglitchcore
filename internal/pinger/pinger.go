@@ -48,11 +48,13 @@ type Request struct {
 	ThroughTunnel func() bool `json:"-"`
 }
 
-// SessionSettings are the session's options that change how a server is dialled,
-// under the names EngineStart takes them by.
+// SessionSettings are what changes how a server is dialled: the session's
+// options, under the names EngineStart takes them by, and the way out.
 type SessionSettings struct {
 	Fingerprint    string `json:"fingerprint,omitempty"`
 	MuxConcurrency int    `json:"muxConcurrency,omitempty"`
+	// Way is nil where the process's own sockets reach a server directly.
+	Way *Way `json:"-"`
 }
 
 // HasOwnTraffic treats JSON null and whitespace as absent.
@@ -216,7 +218,7 @@ func MeasureWithResults(parent context.Context, req Request, open managedLinkOpe
 	}
 	results := make([]Result, len(req.Links))
 	measured := make([]bool, len(req.Links))
-	sem := make(chan struct{}, min(pingConcurrency(req.Concurrency, len(req.Links)), len(req.Links)))
+	sem := make(chan struct{}, min(Concurrency(req.Concurrency, len(req.Links)), len(req.Links)))
 	var wg sync.WaitGroup
 
 schedule:
@@ -262,6 +264,9 @@ schedule:
 func measureLink(parent context.Context, timeout time.Duration, req Request, index int, link, probeURL string, open managedLinkOpener) Result {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	if req.Way != nil && req.Way.InUse(link) {
+		return Result{Index: index, Error: ErrNotMeasured.Error()}
+	}
 	var engine string
 	var dial dialFunc
 	var release func()
@@ -302,6 +307,10 @@ func measureLink(parent context.Context, timeout time.Duration, req Request, ind
 		if checkCarry(parent, again, probeURL, carrySilence) == carryCut && !req.throughTunnel() {
 			err = ErrCut
 		}
+	}
+	if errors.Is(err, ErrNotMeasured) || err != nil && errors.Is(context.Cause(parent), ErrNotMeasured) {
+		result.Error = ErrNotMeasured.Error()
+		return result
 	}
 	if err != nil {
 		// A parse error quotes the link it rejected.

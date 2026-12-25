@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
@@ -16,6 +18,9 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
+	xrayNet "github.com/xtls/xray-core/common/net"
+	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/dns"
 )
 
 func init() {
@@ -44,9 +49,22 @@ func init() {
 func openXrayDialer(ctx context.Context, link string, settings SessionSettings, resolveAtDial bool) (dialFunc, func(), error) {
 	var res *xrayconfig.BuildResult
 	var err error
-	if resolveAtDial {
+	var way *serverWay
+	switch {
+	case resolveAtDial:
 		res, err = xrayconfig.BuildConfigResolvingAtDial(link)
-	} else {
+	case settings.Way != nil:
+		way = settings.Way.forLink()
+		var unreachable error
+		res, err = xrayconfig.BuildProbeConfigBy(link, func(host string) (string, error) {
+			var address netip.Addr
+			address, _, unreachable = way.server(ctx, host)
+			return address.String(), unreachable
+		})
+		if unreachable != nil {
+			return nil, nil, unreachable
+		}
+	default:
 		res, err = xrayconfig.BuildProbeConfig(ctx, link)
 	}
 	if err != nil {
@@ -59,7 +77,50 @@ func openXrayDialer(ctx context.Context, link string, settings SessionSettings, 
 	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, settings.MuxConcurrency, 0); err != nil {
 		return nil, nil, fmt.Errorf("mux settings: %w", err)
 	}
-	return openXrayConfig(ctx, res, settings.Fingerprint)
+	return openXrayConfig(ctx, res, settings.Fingerprint, way)
+}
+
+func newXrayProbe(cfg *xrayCore.Config, way *serverWay) (*xrayCore.Instance, error) {
+	if way == nil {
+		return xraydialer.NewProbe(cfg)
+	}
+	return xraydialer.NewProbeBy(cfg, way.xrayRoute, wayDNS{way})
+}
+
+// wayDNS is the DNS client of a ping's instance: WireGuard has the ping address
+// looked up here, and the system's resolver can be the session's tunnel.
+type wayDNS struct{ *serverWay }
+
+func (wayDNS) Type() any    { return dns.ClientType() }
+func (wayDNS) Start() error { return nil }
+func (wayDNS) Close() error { return nil }
+
+func (d wayDNS) LookupIP(host string, option dns.IPOption) ([]net.IP, uint32, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeoutMs*time.Millisecond)
+	defer cancel()
+	address, err := d.address(ctx, host)
+	if err != nil {
+		return nil, 0, err
+	}
+	if address.Is4() && !option.IPv4Enable || address.Is6() && !option.IPv6Enable {
+		return nil, 0, dns.ErrEmptyResponse
+	}
+	return []net.IP{address.AsSlice()}, dns.DefaultTTL, nil
+}
+
+func (w *serverWay) xrayRoute(ctx context.Context, server xrayNet.Destination) (xrayNet.Destination, string, error) {
+	host := ""
+	if server.Address.Family().IsDomain() {
+		host = server.Address.Domain()
+	} else {
+		host = server.Address.IP().String()
+	}
+	address, interfaceName, err := w.server(ctx, host)
+	if err != nil {
+		return server, "", err
+	}
+	server.Address = xrayNet.IPAddress(address.AsSlice())
+	return server, interfaceName, nil
 }
 
 func XrayCandidateHost(candidate owntraffic.Candidate) (string, error) {
@@ -95,7 +156,7 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 			}
 		}
 	}
-	dial, release, err := openXrayConfig(context.Background(), res, "")
+	dial, release, err := openXrayConfig(context.Background(), res, "", nil)
 	if err != nil {
 		releaseSocket()
 		return nil, owntraffic.Unsupported
@@ -106,13 +167,13 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 	}}, nil
 }
 
-func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult, fingerprint string) (dialFunc, func(), error) {
+func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult, fingerprint string, way *serverWay) (dialFunc, func(), error) {
 	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, fingerprint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build core config: %w", err)
 	}
 	instance.StripLogApp(built)
-	inst, err := xraydialer.NewProbe(built)
+	inst, err := newXrayProbe(built, way)
 	if err != nil {
 		return nil, nil, fmt.Errorf("new instance: %w", err)
 	}

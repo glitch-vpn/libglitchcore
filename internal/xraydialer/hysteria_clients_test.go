@@ -116,7 +116,7 @@ func hysteriaSession(t *testing.T, link string) (*xrayCore.Instance, *InstanceSo
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := instance.NewProbe(built)
+	inst, err := instance.NewProbe(built, nil)
 	if err != nil {
 		sockets.Close()
 		t.Fatal(err)

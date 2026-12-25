@@ -73,17 +73,20 @@ func EndSession(inst *xrayCore.Instance) {
 // NewProbe builds an instance next to the running session's. The system dialer
 // reads its DNS client under no lock, so the constructor that sets it cannot be
 // used here even to set it back: a site the session dials directly would
-// meanwhile be asked of the probe's resolver.
-func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
+// meanwhile be asked of the probe's resolver. A nil client is the system's.
+func NewProbe(cfg *xrayCore.Config, client dns.Client) (*xrayCore.Instance, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	return construct(func() (*xrayCore.Instance, error) { return newBesideSystemDialer(cfg) })
+	return construct(func() (*xrayCore.Instance, error) { return newBesideSystemDialer(cfg, client) })
 }
 
 // newBesideSystemDialer is xray's own constructor without what that one sets for
 // the whole process: the system dialer and what xray reads from the environment.
 // TestAProbesInstanceIsXraysOwn fails when the two come apart.
-func newBesideSystemDialer(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
+func newBesideSystemDialer(cfg *xrayCore.Config, client dns.Client) (*xrayCore.Instance, error) {
+	if client == nil {
+		client = localdns.New()
+	}
 	inst := &xrayCore.Instance{}
 	field := reflect.ValueOf(inst).Elem().FieldByName("ctx")
 	*(*context.Context)(field.Addr().UnsafePointer()) = context.Background()
@@ -102,7 +105,7 @@ func newBesideSystemDialer(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 			}
 		}
 	}
-	for _, fallback := range []features.Feature{localdns.New(), policy.DefaultManager{}, routing.DefaultRouter{}, stats.NoopManager{}} {
+	for _, fallback := range []features.Feature{client, policy.DefaultManager{}, routing.DefaultRouter{}, stats.NoopManager{}} {
 		if inst.GetFeature(fallback.Type()) != nil {
 			continue
 		}

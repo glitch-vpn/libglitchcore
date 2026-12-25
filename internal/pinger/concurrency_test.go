@@ -36,7 +36,7 @@ func TestPingConcurrency(t *testing.T) {
 				}
 				return tc.available, tc.total, tc.known, tc.totalKnown
 			}
-			if got := pingConcurrency(tc.requested, tc.links); got != tc.want {
+			if got := Concurrency(tc.requested, tc.links); got != tc.want {
 				t.Errorf("concurrency = %d, want %d", got, tc.want)
 			}
 		})

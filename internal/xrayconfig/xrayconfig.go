@@ -132,9 +132,17 @@ func BuildConfigPreResolvedBy(links []string, opts BalancerOptions, routing Rout
 }
 
 func BuildProbeConfig(ctx context.Context, link string) (*BuildResult, error) {
-	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(host string, _ bool) (string, error) {
+	return BuildProbeConfigBy(link, func(host string) (string, error) {
 		address, _ := resolveServerIPv4(ctx, host, lookupIPv4)
 		return address, ctx.Err()
+	})
+}
+
+// BuildProbeConfigBy is BuildProbeConfig with the caller's resolver, which is
+// given an address as it is given a name. Its error refuses the link.
+func BuildProbeConfigBy(link string, resolve func(host string) (string, error)) (*BuildResult, error) {
+	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(host string, _ bool) (string, error) {
+		return resolve(host)
 	})
 }
 

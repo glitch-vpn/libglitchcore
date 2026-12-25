@@ -4,7 +4,6 @@ package xrayconfig
 
 import (
 	"cmp"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -189,7 +188,7 @@ func TestDocumentChainsInPoolAndNamedHops(t *testing.T) {
 	profile := namedProfile(routing.Route{To: "c1", Match: []string{"full:test.example"}}, routing.Route{To: "g1", Match: []string{"full:group.example"}})
 	profile.Targets.Servers[1].Link = link
 	var asked []string
-	res, err := BuildConfigPreResolvedBy([]string{link, poolLink}, BalancerOptions{}, profile, "none", func(_ context.Context, host string) ([]net.IP, error) { asked = append(asked, host); return nil, nil })
+	res, err := BuildConfigPreResolvedBy([]string{link, poolLink}, BalancerOptions{}, profile, "none", func(host string, _ bool) (net.IP, error) { asked = append(asked, host); return nil, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +350,7 @@ func TestDocumentNamesTheServerToREALITY(t *testing.T) {
 	const reality = `"security":"reality","realitySettings":{"publicKey":"Vl19HfL05ZncotJbmutyz3Pq3OnDgD8NFaoeTP4L4NQ"%s}}}`
 	server := strings.Replace(documentVLESS, "127.0.0.1", "s.example", 1) + `,"targetStrategy":"ForceIPv6","streamSettings":{`
 	for given, want := range map[string]string{"": "s.example", `,"serverName":"site.example"`: "site.example"} {
-		res, err := buildConfig([]string{storedXray(server + fmt.Sprintf(reality, given))}, BalancerOptions{}, RoutingProfile{}, "none", func(string) (string, error) { return "203.0.113.7", nil })
+		res, err := buildConfig([]string{storedXray(server + fmt.Sprintf(reality, given))}, BalancerOptions{}, RoutingProfile{}, "none", func(string, bool) (string, error) { return "203.0.113.7", nil })
 		if err != nil {
 			t.Fatal(err)
 		}

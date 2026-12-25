@@ -1,10 +1,12 @@
 package mihomoconfig
 
 import (
-	"maps"
-	"testing"
-
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
 )
 
 func TestServerNames_WhichProveThemselves(t *testing.T) {
@@ -40,5 +42,21 @@ func TestServerNames_OneProxyInTheClearSpeaksForItsName(t *testing.T) {
 	got := ServerNames([]map[string]any{proven, clear, proven, wireguard})
 	if want := map[string]bool{"one.example": false, "peer.example": true}; !maps.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
+	}
+}
+
+func TestTunnelKeysAreTheSameHoweverTheLinkIsWritten(t *testing.T) {
+	const private, public = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+	ini := "[Interface]\nPrivateKey = " + private + "\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = " + public + "\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.1:51820\n"
+	link := "wireguard://" + url.QueryEscape(private) + "@home.test:51820?publickey=" + url.QueryEscape(public) + "&address=10.0.0.2/32#home"
+	fromINI, fromLink := TunnelKeys(ini), TunnelKeys(link)
+	if len(fromINI) != 1 || !slices.Equal(fromINI, fromLink) {
+		t.Errorf("%q and %q", fromINI, fromLink)
+	}
+	if other := TunnelKeys(strings.Replace(ini, public, private, 1)); slices.Equal(other, fromINI) {
+		t.Error("another server's tunnel has the same keys")
+	}
+	if keys := TunnelKeys("trojan://pw@home.test:443"); keys != nil {
+		t.Errorf("trojan has %q", keys)
 	}
 }

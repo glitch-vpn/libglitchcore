@@ -3,6 +3,8 @@ package mihomoconfig
 import (
 	"net/netip"
 	"strings"
+
+	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 )
 
 // ServerNames are the names mihomo looks up to dial these proxies, with whether
@@ -30,6 +32,30 @@ func ServerNames(proxies []map[string]any) map[string]bool {
 		}
 	}
 	return names
+}
+
+// TunnelKeys are the pairs of keys a WireGuard link opens a tunnel with, one for
+// each of its servers. A server answers one tunnel of a pair: the last to greet
+// it.
+func TunnelKeys(link string) []string {
+	path, err := pingPath(link, "")
+	if err != nil {
+		return nil
+	}
+	var pairs []string
+	for _, proxy := range path {
+		if proxy["type"] != "wireguard" {
+			continue
+		}
+		private, _ := proxy["private-key"].(string)
+		peers, _ := proxy["peers"].([]map[string]any)
+		for _, entry := range append([]map[string]any{proxy}, peers...) {
+			if public, _ := entry["public-key"].(string); public != "" {
+				pairs = append(pairs, awgconfig.KeyPair(private, public))
+			}
+		}
+	}
+	return pairs
 }
 
 func provesServer(proxy map[string]any) bool {
