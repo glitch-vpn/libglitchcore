@@ -22,10 +22,12 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/internal/activation"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/internal/managedstate"
+	"github.com/xtls/xray-core/app/proxyman"
 	xrayCtx "github.com/xtls/xray-core/common/ctx"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xraySession "github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/features/outbound"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
@@ -649,6 +651,9 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 	return nil, owntraffic.Unavailable
 }
 
+// Dial opens a flow through the outbound, the first one for no tag. A name that
+// the outbound has this side look up is asked of inst's own DNS client: xray
+// would ask the session's.
 func Dial(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, addr string) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -667,13 +672,60 @@ func Dial(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, ad
 	default:
 		return nil, owntraffic.Unsupported
 	}
+	manager := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	handler := manager.GetDefaultHandler()
+	if outboundTag != "" {
+		handler = manager.GetHandler(outboundTag)
+	}
+	if dest, err = lookUpTarget(ctx, inst, handler, dest); err != nil {
+		return nil, err
+	}
 	if outboundTag != "" {
 		ctx = xraySession.ContextWithOutbounds(ctx, nil)
-		manager := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
-		ctx = xraySession.ContextWithContent(ctx, dialContent(manager.GetHandler(outboundTag)))
+		ctx = xraySession.ContextWithContent(ctx, dialContent(handler))
 		ctx = xraySession.SetForcedOutboundTagToContext(ctx, outboundTag)
 	}
 	return xrayCore.Dial(ctx, inst, dest)
+}
+
+func lookUpTarget(ctx context.Context, inst *xrayCore.Instance, handler outbound.Handler, dest xrayNet.Destination) (xrayNet.Destination, error) {
+	if handler == nil || handler.SenderSettings() == nil || !dest.Address.Family().IsDomain() {
+		return dest, nil
+	}
+	settings, err := handler.SenderSettings().GetInstance()
+	if err != nil {
+		return dest, err
+	}
+	sender, ok := settings.(*proxyman.SenderConfig)
+	if !ok || !sender.TargetStrategy.HasStrategy() {
+		return dest, nil
+	}
+	strategy, client := sender.TargetStrategy, inst.GetFeature(dns.ClientType()).(dns.Client)
+	type answer struct {
+		ips []net.IP
+		err error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		ips, _, err := client.LookupIP(dest.Address.Domain(), dns.IPOption{IPv4Enable: strategy.PreferIP4(), IPv6Enable: strategy.PreferIP6()})
+		if (err != nil || len(ips) == 0) && strategy.HasFallback() {
+			ips, _, err = client.LookupIP(dest.Address.Domain(), dns.IPOption{IPv4Enable: strategy.FallbackIP4(), IPv6Enable: strategy.FallbackIP6()})
+		}
+		if err == nil && len(ips) == 0 {
+			err = dns.ErrEmptyResponse
+		}
+		answers <- answer{ips, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return dest, ctx.Err()
+	case found := <-answers:
+		if found.err != nil {
+			return dest, found.err
+		}
+		dest.Address = xrayNet.IPAddress(found.ips[0])
+		return dest, nil
+	}
 }
 
 func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr string) (net.Conn, error) {
