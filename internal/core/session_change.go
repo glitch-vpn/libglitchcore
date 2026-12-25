@@ -281,6 +281,7 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 	x.starts.begin(start)
 	noteReplaceStart(start.mark)
 	endFetchPass()
+	endPings()
 	go func() {
 		defer x.starts.end(start)
 		x.runChange(change, next, engine)

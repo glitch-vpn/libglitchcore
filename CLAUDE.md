@@ -211,6 +211,37 @@ and reports `engine`, `alive`, `delayMs` and `error` when present. Use a unique
 probes. The original run's reply includes results from probes that started,
 including any canceled in flight. An unknown or finished ID is a no-op.
 
+On Windows a ping measures this computer's own way to each server, connected or
+not and with the traffic block on or off:
+
+- The client asks the service (`measure_pings`), whose sockets the block lets
+  out: a result a line as it comes, over the command's own pipe, whose close ends
+  the run. The caller gets a time, `not_measured` or `unreachable`, and nothing
+  a server wrote. The service also limits the ping address and the timeout. Two
+  runs go at a time and the next waits. An unreadable active user ends them
+  all. The client's process measures by itself beside a
+  session of its own, and with no service to ask or one that does not know the
+  command.
+- While a tunnel stands, a session starts or the block is on, `wayOutside` leads
+  the sockets: each is bound to the adapter `interfaceOutside` names, and a
+  server's name is looked for in the hosts file, then asked of the device's
+  resolvers alone. A name without a dot is not asked. Otherwise nothing is
+  bound and pings are what they are elsewhere. Mihomo looks up by itself the
+  names it dials over UDP, so those are resolved first (`resolveUDPServers`).
+- The error `not_measured` says nothing about the server, and a caller keeps what
+  it knew: there is no network, the server's name was not found (Windows knows
+  more ways to find one), the engine panicked, the block holds a process with no
+  service, mihomo would ask public resolvers for an ECH list, xray's WireGuard
+  would look the ping address up in the tunnel, a start or a change of the block
+  ended the run, or the link has the keys of the session's WireGuard tunnel. A
+  second greeting with a pair of keys turns its server's answers away from the
+  session.
+
+A ping follows no redirect: the first answer is the measurement. A panic costs
+its own link (`catchPanic`), except in a goroutine the engine began itself or as
+a fatal error of the runtime: those end the process, on Windows the service and
+the session with it.
+
 ### The tunnel
 
 `tunnel` (`tunnel.go`) is the device, or the start's copy of the platform's fd,
@@ -428,7 +459,7 @@ gives real answers a 60-second TTL. An empty result must be an error so
 the public clients can still answer. Return on cancellation even if the
 device read is blocked. Mihomo waits for every client to return.
 
-`MeasurePings` and `OpenLinkRelay` carry no DNS selection. A mihomo dial
+`MeasurePings`, but past a tunnel on Windows, and `OpenLinkRelay` carry no DNS selection. A mihomo dial
 uses the running config's server resolver in the same process. Before a
 config is applied and after teardown it can reach `resolver.SystemResolver`,
 as can an ECH lookup or a resolver hostname inside WireGuard. Install it
