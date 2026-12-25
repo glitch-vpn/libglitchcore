@@ -3,6 +3,7 @@
 package core
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,9 +17,12 @@ import (
 
 	"github.com/metacubex/gvisor/pkg/tcpip/link/pipe"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
+	C "github.com/metacubex/mihomo/constant"
 	tun "github.com/metacubex/sing-tun"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 // scannedServer is a server whose connections are left hanging as an app's scan
@@ -92,6 +96,49 @@ func TestXrayStart_FollowsAMihomoStopOverACloggedConnection(t *testing.T) {
 		t.Error("the start still waits after 20s")
 		server.release()
 		<-started
+	}
+}
+
+// A flow whose dial failed is dialled again over the outbound it began with,
+// which a reset may have closed since.
+func TestMihomoReset_LeavesNoConnectionOfAnOutboundItClosed(t *testing.T) {
+	skipWhereMihomoRaces(t)
+	mihomoTestHome(t)
+	t.Cleanup(mihomoTeardown)
+	var opened atomic.Int32
+	server := newHTTP2Server(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.Copy(io.Discard, r.Body)
+	})
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	server.Start()
+	t.Cleanup(func() { server.CloseClientConnections(); server.Close() })
+	links := []string{scannedServerUser + server.Listener.Addr().String() + "?security=none&type=grpc&serviceName=up#t"}
+	run := runningMihomo(t, mihomoTeardownConfig)
+	var err error
+	run.raw, err = mihomoconfig.BuildRawConfig(links, mihomoconfig.Inbound{MixedPort: 7890}, mihomoconfig.Options{}, routing.Profile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.exit = mihomoconfig.ProxyNames(links)
+	if run.config, err = run.parse(); err != nil {
+		t.Fatal(err)
+	}
+	closed := run.config.Proxies[run.exit[0]]
+
+	run.resetConnections()
+	_, err = closed.DialContext(t.Context(), &C.Metadata{NetWork: C.TCP, Type: C.TUN, SrcIP: netip.MustParseAddr("198.18.0.1"), Host: "target.test", DstPort: 80})
+
+	if !errors.Is(err, errSessionEnded) {
+		t.Errorf("the dial = %v, want it refused", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := opened.Load(); n != 0 {
+		t.Errorf("%d connections opened to the server", n)
 	}
 }
 
