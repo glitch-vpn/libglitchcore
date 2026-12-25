@@ -148,7 +148,7 @@ func startMieruServer(t *testing.T, transport pb.TransportProtocol) *mieruServer
 
 func openMieru(t *testing.T, port int, transport string) C.Proxy {
 	t.Helper()
-	proxy, err := OpenProxy(fmt.Sprintf("mierus://alice:pw@127.0.0.1?profile=test&multiplexing=MULTIPLEXING_HIGH&port=%d&protocol=%s", port, transport))
+	proxy, err := OpenProxy(fmt.Sprintf("mierus://alice:pw@127.0.0.1?profile=test&multiplexing=MULTIPLEXING_HIGH&port=%d&protocol=%s", port, transport), "")
 	if err != nil {
 		t.Fatal(err)
 	}

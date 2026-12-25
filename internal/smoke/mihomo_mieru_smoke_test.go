@@ -43,7 +43,7 @@ func TestSmoke_MihomoMieru(t *testing.T) {
 			if len(got) != 1 || !got[0].Alive || got[0].Engine != "mihomo" {
 				t.Errorf("standard link: %+v", got)
 			}
-			proxy, err := mihomoconfig.OpenProxy(link)
+			proxy, err := mihomoconfig.OpenProxy(link, "")
 			if err != nil {
 				t.Fatal(err)
 			}

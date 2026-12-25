@@ -86,6 +86,21 @@ func TestPingsAreTheServicesWhereItIsThere(t *testing.T) {
 	}
 }
 
+func TestTheServiceHearsWhetherAPingChecksForACut(t *testing.T) {
+	for _, asked := range []bool{true, false} {
+		blocked(t, true)
+		var command string
+		standInForFetchPasses(t, 7, 7, func(line string, pipe net.Conn) {
+			command = line
+			_, _ = io.WriteString(pipe, `{"ok":true}`+"\n"+`{"index":0,"alive":true}`+"\n")
+		})
+		measurePings(context.Background(), pinger.Request{Links: []string{"a"}, CheckCut: asked}, nil)
+		if strings.Contains(command, `"checkCut":true`) != asked {
+			t.Errorf("asked %v: %s", asked, command)
+		}
+	}
+}
+
 func TestABlockWhoseServiceIsNotThereCallsNoServerDead(t *testing.T) {
 	here := measuredHere(t)
 	blocked(t, true)
