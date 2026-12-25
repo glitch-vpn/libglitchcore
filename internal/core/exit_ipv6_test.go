@@ -935,13 +935,14 @@ func TestStopIPResolve_ADialThatIgnoresItsContextDoesNotHoldTheStop(t *testing.T
 }
 
 // fetchGoroutinesLeft counts fetch frames still on a stack. The dial wrapper
-// blocked inside an engine dial is fetchIPEcho.func1 and is not one of them.
+// blocked inside an engine dial is fetchIPEcho.func1 and is not one of them,
+// nor is triggerIPResolve.func1: the stop waits for its Done, which it calls
+// before its own frame is gone.
 func fetchGoroutinesLeft() int {
 	buf := make([]byte, 4<<20)
 	n := runtime.Stack(buf, true)
 	s := string(buf[:n])
-	return strings.Count(s, "triggerIPResolve.func1") +
-		strings.Count(s, "fetchIPEchoHost(") +
+	return strings.Count(s, "fetchIPEchoHost(") +
 		strings.Count(s, "fetchIPEchoRetrying(") +
 		strings.Count(s, "fetchExternalIPs(") +
 		strings.Count(s, "fetchIPEcho(")
