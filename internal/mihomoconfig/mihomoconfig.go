@@ -1761,9 +1761,6 @@ func ssProxy(link, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := server.WithoutPlugin(); err != nil {
-		return nil, err
-	}
 	// mihomo's Shadowsocks runs over plain TCP alone.
 	for key, plain := range map[string]string{"type": "tcp", "security": "none", "headerType": "none"} {
 		value := strings.ToLower(strings.TrimSpace(server.Params.Get(key)))
@@ -1771,7 +1768,7 @@ func ssProxy(link, name string) (map[string]any, error) {
 			return nil, linkverdict.New(linkverdict.Unsupported, "a Shadowsocks transport is not supported on mihomo")
 		}
 	}
-	return map[string]any{
+	p := map[string]any{
 		"name":     name,
 		"type":     "ss",
 		"server":   server.Host,
@@ -1779,5 +1776,9 @@ func ssProxy(link, name string) (map[string]any, error) {
 		"cipher":   server.Method,
 		"password": server.Password,
 		"udp":      true,
-	}, nil
+	}
+	if err := addSSPlugin(p, server); err != nil {
+		return nil, err
+	}
+	return p, nil
 }

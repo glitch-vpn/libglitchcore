@@ -86,10 +86,6 @@ func documentPath(link, name, fingerprint string) (path []map[string]any, err er
 	return path, nil
 }
 
-func unsupportedOption(key string) error {
-	return linkverdict.New(linkverdict.Unsupported, "unsupported mihomo "+key)
-}
-
 func textOption(raw any) string {
 	switch n := raw.(type) {
 	case nil:

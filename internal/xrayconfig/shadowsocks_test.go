@@ -36,7 +36,7 @@ func TestShadowsocks_CarriesItsStream(t *testing.T) {
 func TestShadowsocks_PlainLinkKeepsItsOutbound(t *testing.T) {
 	const server = "ss://aes-256-gcm:fixture@192.0.2.1:443"
 	want, _ := json.Marshal(buildLink(t, server).Config.OutboundConfigs)
-	for _, query := range []string{"/?outline=1", "?type=tcp", "?type=raw&security=none&headerType=none", "?plugin=", "?uot=1&tfo=1", "?group=x&udp=1"} {
+	for _, query := range []string{"/?outline=1", "?type=tcp", "?type=raw&security=none&headerType=none", "?plugin=", "?v2ray-plugin=&gost=", "?uot=1&tfo=1", "?group=x&udp=1"} {
 		if got, _ := json.Marshal(buildLink(t, server+query).Config.OutboundConfigs); string(got) != string(want) {
 			t.Errorf("%s: %s, want %s", query, got, want)
 		}
@@ -48,6 +48,7 @@ func TestShadowsocks_RefusesWhatXrayCannotRun(t *testing.T) {
 	for query, another := range map[string]bool{
 		"plugin=obfs-local%3Bobfs%3Dhttp":   true,
 		"type=ws&plugin=v2ray-plugin%3Btls": true,
+		"shadow-tls=e30":                    true,
 		"type=h2":                           true,
 		"type=meek":                         true,
 		"security=xtls":                     false,
