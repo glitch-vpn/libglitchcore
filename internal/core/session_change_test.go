@@ -668,7 +668,7 @@ func TestSessionChange_MihomoServerResolvers(t *testing.T) {
 	}
 	want := []string{"1.1.1.1"}
 	if runtime.GOOS == "android" || runtime.GOOS == "windows" {
-		want = append(want, "8.8.8.8", "easytier://device")
+		want = mihomoconfig.DefaultServerResolvers(runtime.GOOS)
 	}
 	for _, run := range []*mihomoRun{automatic, restored} {
 		if got := run.session.opts.dns.Servers; len(got) != 0 {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -259,4 +260,37 @@ func TestMihomoDeviceDNSRace(t *testing.T) {
 	check("silent.test", "192.0.2.2", time.Second, 1)
 	check("silent.test", "192.0.2.2", 0, 1)
 	check("late.test", "192.0.2.1", time.Second, 2)
+}
+
+// A network that lies answers plain questions. mihomo's servers are asked for
+// over HTTPS, and the device only where that brings nothing within a second.
+func TestMihomoServer_AFalseAnswerLosesToHTTPS(t *testing.T) {
+	stubDeviceDNS(t, func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("188.0.2.66")}, nil })
+	open, _ := aDNSOverHTTPSServer(t)
+	closed, _ := aDNSOverHTTPSServer(t)
+	closed.Close()
+	for _, test := range []struct{ name, server, want string }{
+		{"HTTPS open", open.URL, "203.0.113.7"},
+		{"HTTPS closed", closed.URL, "188.0.2.66"},
+	} {
+		var asked []string
+		for _, resolver := range mihomoconfig.DefaultServerResolvers("android") {
+			for _, public := range []string{"https://1.1.1.1", "https://8.8.8.8"} {
+				if path, ok := strings.CutPrefix(resolver, public); ok {
+					resolver = test.server + path + "#skip-cert-verify=true"
+				}
+			}
+			asked = append(asked, resolver)
+		}
+		servers, err := dns.ParseNameServer(asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		ips, err := dns.NewResolver(dns.Config{Main: servers}).LookupIPv4(ctx, "server.test")
+		cancel()
+		if err != nil || len(ips) != 1 || ips[0].String() != test.want {
+			t.Errorf("%s: %v, %v, want %s", test.name, ips, err, test.want)
+		}
+	}
 }

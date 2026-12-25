@@ -406,11 +406,15 @@ rollback can distinguish it from an explicit choice of Cloudflare.
 `routeQueries` sends a server's own name to the general resolvers outside
 the tunnel in all three modes. When the list is empty, even if the caller
 set `directServers`, `DefaultServerResolvers` supplies the list. On Android
-and Windows mihomo asks Cloudflare and Google in parallel. Both can see
+and Windows mihomo asks Cloudflare and Google over HTTPS in parallel, since
+some networks answer plain questions falsely. Both can see
 the server's name. If an A query is still open one second later, the
-device's DNS joins it. Either public answer can still win. A negative
-or incorrect reply can win too. Linux keeps Cloudflare alone. Keep these
-server defaults separate from app, direct and bootstrap DNS.
+device's DNS joins it. Either public answer can still win. A denial can win
+too, and so can the device's false answer where HTTPS takes longer than that
+second or is closed. Linux keeps Cloudflare alone, in plain. Keep these
+server defaults separate from app, direct and bootstrap DNS. Resolvers that
+somebody chose are asked alone here, and never the device's, where xray asks the
+device first.
 
 `easytier://device` in a debug log means the device resolver. Mihomo logs
 the client when the race starts, before the delay. The core registers it

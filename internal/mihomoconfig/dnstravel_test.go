@@ -39,14 +39,14 @@ func wantDefaultServerDials(t *testing.T, servers []mihomoDNS.NameServer) {
 
 func wantDeviceServerDials(t *testing.T, servers []mihomoDNS.NameServer) {
 	t.Helper()
-	wantDials(t, "server resolvers", servers, []string{"1.1.1.1:53", "8.8.8.8:53", "device"}, "")
+	wantDials(t, "server resolvers", servers, []string{"https://1.1.1.1:443/dns-query", "https://8.8.8.8:443/dns-query", "device"}, "")
 	if servers[2].Net != "easytier" {
 		t.Errorf("device transport = %q", servers[2].Net)
 	}
 }
 
 func TestPlatformServerResolvers(t *testing.T) {
-	automatic := []string{"1.1.1.1", "8.8.8.8", "easytier://device"}
+	automatic := []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "easytier://device"}
 	cloudflare := []string{"1.1.1.1"}
 	for _, tc := range []struct {
 		platform string
