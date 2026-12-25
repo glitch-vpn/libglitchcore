@@ -1,10 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"slices"
@@ -523,12 +525,36 @@ func loopbackProxyPort(t *testing.T) (port, addr string) {
 	return port, net.JoinHostPort("127.0.0.1", port)
 }
 
-func listens(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, time.Second)
+// The login of every proxy session the tests start.
+const (
+	proxyTestUser = "session-test-user"
+	proxyTestPass = "session-test-pass"
+)
+
+// proxyAnswers reports whether a test's session serves addr. Only a session
+// takes the login: a port one has let go of may be another process's by now,
+// the packages' tests running side by side.
+func proxyAnswers(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
 	if err != nil {
 		return false
 	}
-	_ = c.Close()
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	login := append([]byte{1, byte(len(proxyTestUser))}, proxyTestUser...)
+	login = append(append(login, byte(len(proxyTestPass))), proxyTestPass...)
+	for _, step := range []struct{ request, reply []byte }{
+		{[]byte{5, 1, 2}, []byte{5, 2}},
+		{login, []byte{1, 0}},
+	} {
+		if _, err := conn.Write(step.request); err != nil {
+			return false
+		}
+		reply := make([]byte, len(step.reply))
+		if _, err := io.ReadFull(conn, reply); err != nil || !bytes.Equal(reply, step.reply) {
+			return false
+		}
+	}
 	return true
 }
 

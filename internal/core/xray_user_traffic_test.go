@@ -310,6 +310,8 @@ func startXrayOnExit(t *testing.T, exitPort int, opts map[string]string) (*CoreC
 	x := newXraySessionController(t)
 	request, addr := xrayProxyStart(t)
 	request.Config = "socks://127.0.0.1:" + strconv.Itoa(exitPort) + "#exit"
+	delete(request.Opts, "proxyUser")
+	delete(request.Opts, "proxyPass")
 	delete(request.Opts, "livenessSec")
 	for key, value := range opts {
 		request.Opts[key] = value

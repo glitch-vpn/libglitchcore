@@ -15,6 +15,8 @@ func mihomoProxyStart(t *testing.T, home string) (EngineStartRequest, string) {
 		Config: mihomoSessionTestLink,
 		Opts: map[string]string{
 			"proxyPort":         port,
+			"proxyUser":         proxyTestUser,
+			"proxyPass":         proxyTestPass,
 			"geoAssetsDir":      home,
 			"resolveExternalIp": "0",
 			"livenessSec":       "300",
@@ -90,10 +92,10 @@ func TestMihomoStart_ReplacesTheInstanceOfAStoppedSession(t *testing.T) {
 
 	replaceScenario(t, x, "mihomo", x.HandleMihomoStart, x.HandleMihomoStop, reqA, reqB)
 
-	if !listens(addrB) {
+	if !proxyAnswers(addrB) {
 		t.Fatal("B's proxy is not up")
 	}
-	if listens(addrA) {
+	if proxyAnswers(addrA) {
 		t.Fatal("A's proxy still answers")
 	}
 }
