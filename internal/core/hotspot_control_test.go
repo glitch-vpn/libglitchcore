@@ -165,6 +165,7 @@ func TestSetHotspotSharingKnowsAProxySession(t *testing.T) {
 			useFakeHotspotOS(t, x)
 			events := captureHotspotEvents(t)
 
+			t.Cleanup(x.endProxySession)
 			x.beginProxySession(engineOpts{proxyPort: proxyPortFromOpts(tc.opts)})
 			x.emitStatus(EngineConnected, "connected")
 
