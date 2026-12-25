@@ -148,6 +148,7 @@ func relayPublicly(ctx context.Context, q *D.Msg, proves bool) (reply *D.Msg, er
 	if proves {
 		servers = slices.Concat(publicEncryptedResolvers, publicPlainResolvers)
 	}
+	ctx = askingThrough(ctx, dialLikeMihomo)
 	err = errResolverSilent
 	for _, server := range servers {
 		if reply, err = askForAnswer(ctx, time.Second, server, q); err == nil && reply.Rcode != D.RcodeServerFailure && reply.Rcode != D.RcodeRefused {

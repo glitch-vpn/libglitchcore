@@ -1,10 +1,15 @@
+//go:build !no_mihomo
+
 package core
 
 import (
 	"context"
 	"errors"
+	"net"
 	"time"
 
+	"github.com/metacubex/mihomo/component/dialer"
+	mihomoDNS "github.com/metacubex/mihomo/dns"
 	"github.com/miekg/dns"
 )
 
@@ -13,16 +18,27 @@ const (
 	// resolvers, or in the clear, before the device's resolver joins.
 	deviceHeadStart = time.Second
 
-	// deviceHeadStartDown is the same while the link reads down: the answer the
-	// device gave may be the false one.
-	deviceHeadStartDown = 3 * time.Second
+	// deviceHeadStartLong is the same while the link reads down, when the answer
+	// the device gave may be the false one, and where an encrypted resolver took a
+	// connection, so that its answer is only slow.
+	deviceHeadStartLong = 3 * time.Second
 
 	// plainLead is how much sooner than the device's the plain questions go out
-	// where the encrypted ones get no answer.
+	// where the encrypted resolvers cannot be reached.
 	plainLead = 250 * time.Millisecond
 
 	mihomoLookupLimit = 5 * time.Second
 )
+
+// encryptedReached is replaced by tests that stand in for the resolvers.
+var encryptedReached = func() bool { return encryptedDNS.reached(publicEncryptedResolvers) }
+
+// dialLikeMihomo leaves the machine the way mihomo's servers are dialed: beside
+// the core's tunnel by the interface that leads out, and in proxy mode wherever the
+// system's routes go, inside another program's VPN too.
+func dialLikeMihomo(ctx context.Context, network, address string) (net.Conn, error) {
+	return dialer.DialContext(ctx, network, address, dialer.WithResolver(new(mihomoDNS.Resolver)))
+}
 
 // mihomoServer is where a server of a mihomo session that names no resolver is
 // dialed. A network can answer the plain questions itself, so they are asked only
@@ -43,7 +59,7 @@ func (n *serverNames) mihomoServer(ctx context.Context, host string, record uint
 }
 
 func (n *serverNames) askForMihomo(ctx context.Context, host string, record uint16, proves bool) (nameAnswer, error) {
-	ctx, cancel := context.WithTimeout(ctx, mihomoLookupLimit)
+	ctx, cancel := context.WithTimeout(askingThrough(ctx, dialLikeMihomo), mihomoLookupLimit)
 	defer cancel()
 	type reply struct {
 		encrypted bool
@@ -65,11 +81,12 @@ func (n *serverNames) askForMihomo(ctx context.Context, host string, record uint
 		})
 	}
 
+	began := time.Now()
 	var plainDue, deviceDue <-chan time.Time
 	headStart := deviceHeadStart
 	if proves {
 		if n.linkIsDown() {
-			headStart = deviceHeadStartDown
+			headStart = deviceHeadStartLong
 		}
 		start(true, func(ctx context.Context) (nameAnswer, error) {
 			return askInTurn(ctx, nextResolverWait, publicEncryptedResolvers, host, record)
@@ -88,6 +105,13 @@ func (n *serverNames) askForMihomo(ctx context.Context, host string, record uint
 		case <-ctx.Done():
 			return nameAnswer{}, err
 		case <-plainDue:
+			if left := deviceHeadStartLong - time.Since(began); left > plainLead && encryptedReached() {
+				plainDue = time.After(left - plainLead)
+				if deviceDue != nil {
+					deviceDue = time.After(left)
+				}
+				continue
+			}
 			plainDue = nil
 			askPlain()
 		case <-deviceDue:
@@ -108,7 +132,7 @@ func (n *serverNames) askForMihomo(ctx context.Context, host string, record uint
 				return got.answer, nil
 			}
 			refused := errors.Is(got.err, errNameRefused)
-			if refused || !errors.Is(err, errNameRefused) {
+			if !errors.Is(err, errNameDenied) && (refused || !errors.Is(err, errNameRefused)) {
 				err = got.err
 			}
 			// Whoever was to be heard first has nothing to say.

@@ -205,8 +205,11 @@ func TestDNSExchangeEndsWithItsCaller(t *testing.T) {
 		cancel()
 	}()
 	began := time.Now()
-	client := dns.Client{Net: "udp4", Dialer: &net.Dialer{}, Timeout: 10 * time.Second}
-	if _, err := exchangeDNS(ctx, &client, silent.LocalAddr().String(), new(dns.Msg).SetQuestion("panel.test.", dns.TypeA)); err == nil {
+	conn, err := net.Dial("udp4", silent.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exchangeDNS(ctx, conn, new(dns.Msg).SetQuestion("panel.test.", dns.TypeA)); err == nil {
 		t.Fatal("a silent server answered")
 	}
 	if passed := time.Since(began); passed > time.Second {
@@ -266,6 +269,9 @@ func TestDNSOverHTTPS_OneConnectionToTheAddressWhateverTheURLNames(t *testing.T)
 		})
 	}
 	names.Wait()
+	if !encryptedDNS.reached([]nameServer{server}) {
+		t.Error("a connection that was taken is not known")
+	}
 	if connections.Load() != 1 {
 		t.Errorf("20 names took %d connections", connections.Load())
 	}
@@ -273,6 +279,9 @@ func TestDNSOverHTTPS_OneConnectionToTheAddressWhateverTheURLNames(t *testing.T)
 	encryptedDNS.trust = nil
 	if _, err := askNameServer(t.Context(), server, "server.test", dns.TypeA); !errors.Is(err, errResolverSilent) {
 		t.Fatalf("an unknown certificate was trusted: %v", err)
+	}
+	if encryptedDNS.reached([]nameServer{server}) {
+		t.Error("a server that failed counts as reached")
 	}
 }
 
@@ -349,7 +358,9 @@ func TestSessionNameServers(t *testing.T) {
 		}
 		return answerWith(query, dns.RcodeSuccess, "192.0.2.6"), nil
 	})
-	got := sessionNameServers(t.Context(), dnsconfig.Config{
+	var names serverNames
+	defer names.forget()
+	got, _ := names.sessionNameServers(t.Context(), dnsconfig.Config{
 		Servers: []string{"192.0.2.1:5353", "2001:db8::53", "tcp://192.0.2.2", "tls://192.0.2.7", "https://192.0.2.3/dns-query", "https+local://dns.test:8443/q",
 			"https://found.test/q", "tls://blocked.test", "tcp://found.test", "quic://192.0.2.8", "localhost"},
 		Hosts: map[string][]string{"dns.test": {"192.0.2.4"}},
