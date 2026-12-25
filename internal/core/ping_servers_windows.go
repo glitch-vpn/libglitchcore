@@ -37,7 +37,7 @@ func pingByService(caller context.Context, req pinger.Request, onResult func(pin
 			}
 		}
 	}
-	if !askServicePings(caller, req, take) && !blockHoldsThisProcess() {
+	if !askServicePings(caller, req, take) && !blockHoldsThisProcess(caller) {
 		measurePingsHere(caller, req, take)
 	}
 	for i := 0; i < len(req.Links) && caller.Err() == nil; i++ {
@@ -82,20 +82,38 @@ func askServicePings(caller context.Context, req pinger.Request, onResult func(p
 	return true
 }
 
-// blockHoldsThisProcess asks Windows' filters, which outlive a service that
-// stopped: connecting a UDP socket sends nothing. Tests replace both.
-var blockHoldsThisProcess = func() bool {
-	for _, far := range []string{"192.0.2.1:443", "[2001:db8::1]:443"} { // a machine may have one family alone
-		conn, err := farDialer.Dial("udp", far)
-		if err == nil {
-			_ = conn.Close()
+// blockHoldsThisProcess says that Windows refuses this process a way out, as it
+// does under a block that outlives its service. The addresses are nobody's, one a
+// family, since a machine may have one alone. A family that is let out answers
+// for both: a firewall may close the other, and the servers are still reached.
+// Tests replace both.
+var blockHoldsThisProcess = func(caller context.Context) bool {
+	ctx, end := context.WithTimeout(caller, refusalWait)
+	defer end()
+	errs := make(chan error, 2)
+	for _, far := range []string{"192.0.2.1:443", "[2001:db8::1]:443"} {
+		go func() {
+			conn, err := dialFar(ctx, "tcp", far) // a UDP socket connects without asking for a way out
+			if err == nil {
+				_ = conn.Close()
+			}
+			errs <- err
+		}()
+	}
+	refused := false
+	for range 2 {
+		err := <-errs
+		var unanswered net.Error
+		if err == nil || errors.As(err, &unanswered) && unanswered.Timeout() {
 			return false
 		}
-		if errors.Is(err, windows.WSAEACCES) {
-			return true
-		}
+		refused = refused || errors.Is(err, windows.WSAEACCES)
 	}
-	return false
+	return refused
 }
 
-var farDialer net.Dialer
+// refusalWait is how long an address that is let out holds up the ping. Windows
+// refuses at once.
+const refusalWait = 300 * time.Millisecond
+
+var dialFar = new(net.Dialer).DialContext
