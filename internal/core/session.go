@@ -109,8 +109,28 @@ func (s *engineSession) overtaken() bool {
 // setOver also ends the inspector's recording of the session: what is still on
 // its way to the listener would be read against the next one.
 func (s *engineSession) setOver() {
+	s.names.close()
 	if !s.over.Swap(true) {
 		connInspectEnabled.sessionEnded()
+	}
+}
+
+// prepare is told as the session's servers are looked for, and done when they
+// are. A stop that came before it ends the lookups as one that comes later does.
+func (s *engineSession) prepare() (done func()) {
+	if s.x == nil {
+		return func() {}
+	}
+	s.x.preparing.Store(s)
+	if s.mark != 0 && s.x.sessionGen.Load() != s.mark {
+		s.names.close()
+	}
+	return func() { s.x.preparing.CompareAndSwap(s, nil) }
+}
+
+func (x *CoreController) giveUpPreparing() {
+	if s := x.preparing.Load(); s != nil {
+		s.names.close()
 	}
 }
 
@@ -118,7 +138,6 @@ func (s *engineSession) setOver() {
 // outlives it. Its engine runs on until the second half closes it.
 func (s *engineSession) end() {
 	s.setOver()
-	s.names.forget()
 	s.stopLiveness()
 	s.stopSelectionWatch()
 	s.stopIPResolve()

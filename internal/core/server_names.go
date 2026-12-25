@@ -39,6 +39,10 @@ const (
 	// deviceSecondChance is what the device's resolvers get for a pool's next name
 	// after they were silent for one: the silence can be that name's own servers'.
 	deviceSecondChance = time.Second
+
+	// oldAddressLife is how long an address serves on while its name brings
+	// nothing. A machine that slept may have woken on another network untold.
+	oldAddressLife = 10 * time.Minute
 )
 
 // nameAnswer is where a name leads.
@@ -47,6 +51,7 @@ type nameAnswer struct {
 	life   time.Duration
 	second bool // the device's own resolver did not give it
 	proven bool // the network could not have made it up
+	keep   bool // it may serve on while its name brings nothing
 }
 
 // serverNames are the names of one session's servers: what each led to, and when
@@ -59,16 +64,18 @@ type serverNames struct {
 	linkDown bool
 	lookups  context.Context // of the network the machine is on
 	leave    context.CancelFunc
+	closed   bool
 }
 
 type serverNameEntry struct {
 	underWay chan struct{} // closed with the answer, nil when nobody asks
 	answer   nameAnswer
 	err      error
-	asked    time.Time
-	missed   bool // the last question brought nothing, and answer is an older one
-	proven   bool // the network could not have made up what the last one brought
-	rounds   int  // questions in a row that led to no working server
+	asked    time.Time // by the wall clock, as is found, which runs on in a sleep
+	found    time.Time // when answer came
+	missed   bool      // the last question brought nothing, and answer is an older one
+	proven   bool      // the network could not have made up what the last one brought
+	rounds   int       // questions in a row that led to no working server
 }
 
 // note records whether every link that names host has its server prove who it is,
@@ -95,8 +102,16 @@ func (n *serverNames) proves(host string) (proves, known bool) {
 
 func canonicalHost(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
 
+// close ends the lookups for good, with the session or with a start given up.
+func (n *serverNames) close() {
+	n.mu.Lock()
+	n.closed = true
+	n.mu.Unlock()
+	n.forget()
+}
+
 // forget ends the lookups under way and drops what earlier ones brought: the
-// machine is on another network, or the session is over.
+// machine is on another network.
 func (n *serverNames) forget() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -133,6 +148,10 @@ func (n *serverNames) linkIsDown() bool {
 // comes while it is asked for waits for the same answer.
 func (n *serverNames) answer(ctx context.Context, key string, look func(context.Context) (nameAnswer, error)) (nameAnswer, error) {
 	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return nameAnswer{}, errSessionEnded
+	}
 	entry := n.entries[key]
 	if entry == nil {
 		if n.entries == nil {
@@ -159,7 +178,7 @@ func (n *serverNames) answer(ctx context.Context, key string, look func(context.
 	}
 	defer n.mu.Unlock()
 	answer := entry.answer
-	answer.life = max(time.Second, answer.life-time.Since(entry.asked))
+	answer.life = max(time.Second, answer.life-time.Since(entry.found))
 	return answer, entry.err
 }
 
@@ -169,14 +188,14 @@ func (n *serverNames) ask(ctx context.Context, entry *serverNameEntry, look func
 	defer n.mu.Unlock()
 	close(entry.underWay)
 	entry.underWay = nil
-	entry.asked = time.Now()
+	entry.asked = time.Now().Round(0)
 	entry.missed = err != nil
 	entry.proven = answer.proven || errors.Is(err, errNameDenied)
 	switch {
 	case err == nil:
-		entry.answer, entry.err = answer, nil
-	case len(entry.answer.ips) == 0:
-		entry.err = err
+		entry.answer, entry.err, entry.found = answer, nil, entry.asked
+	case len(entry.answer.ips) == 0 || !entry.answer.keep || time.Since(entry.found) > oldAddressLife:
+		entry.answer, entry.err = nameAnswer{}, err
 	}
 	if err != nil || n.linkDown {
 		entry.rounds++
@@ -197,7 +216,8 @@ func (e *serverNameEntry) serves(linkDown bool) bool {
 		}
 		wait = nameWait(e.rounds-1, longest)
 	}
-	return time.Since(e.asked) < wait
+	age := time.Since(e.asked)
+	return age >= 0 && age < wait
 }
 
 // nameWait is one second, doubled that many times.
@@ -235,28 +255,31 @@ func (n *serverNames) xrayServer(ctx context.Context, host string, session dnsco
 		key = canonicalHost(host)
 	}
 	return n.answer(ctx, key, func(ctx context.Context) (nameAnswer, error) {
-		err := errResolverSilent
+		var err error = errResolverSilent
 		var given []net.IP
 		if silences := silent.device.Load(); silences < 2 {
 			limit := deviceLookupLimit
 			if silences > 0 {
 				limit = deviceSecondChance
 			}
-			given, err = askDeviceForServer(ctx, host, limit)
+			given, err = askDeviceForServer(ctx, host, proves, limit)
 			if errors.Is(err, errResolverSilent) {
 				silent.device.Add(1)
 			} else {
 				silent.device.Store(0)
 			}
 			if err == nil {
-				return nameAnswer{ips: given, life: serverNameLife}, nil
+				return nameAnswer{ips: given, life: serverNameLife, keep: proves}, nil
 			}
+		}
+		if ctx.Err() != nil {
+			return nameAnswer{}, ctx.Err()
 		}
 		if proves && !silent.second.Load() {
 			answer, secondErr := n.askSecondResolver(ctx, host, session)
 			if secondErr == nil {
 				log.Println("[DNS] the device's resolvers gave no address for a server's name, the second resolver did")
-				answer.life, answer.second = serverNameLife, true
+				answer.life, answer.second, answer.keep = serverNameLife, true, true
 				return answer, nil
 			}
 			if errors.Is(secondErr, errNameRefused) {
@@ -272,22 +295,32 @@ func (n *serverNames) xrayServer(ctx context.Context, host string, session dnsco
 	})
 }
 
-// askDeviceForServer asks for the name's IPv4 addresses, then for its IPv6 ones.
-// Beside an error the addresses are those of no server, such as 127.0.0.1.
-func askDeviceForServer(ctx context.Context, host string, limit time.Duration) ([]net.IP, error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
+// askDeviceForServer asks for the name's IPv4 addresses, then for its IPv6 ones,
+// which get a second though a resolver that stayed silent used the time up.
+// Beside an error the addresses are those of no server, such as 127.0.0.1: a
+// server that does not prove who it is stays at one, wherever its name leads
+// elsewhere.
+func askDeviceForServer(ctx context.Context, host string, proves bool, limit time.Duration) ([]net.IP, error) {
+	deadline := time.Now().Add(limit)
 	var nowhere []net.IP
 	var err error
 	for _, record := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		if least := time.Now().Add(deviceSecondChance); record == dns.TypeAAAA && deadline.Before(least) {
+			deadline = least
+		}
+		asking, cancel := context.WithDeadline(ctx, deadline)
 		var ips []net.IP
-		ips, err = lookupDevice(ctx, host, record)
+		ips, err = lookupDevice(asking, host, record)
+		cancel()
 		if err == nil {
 			usable, rest := serverAddresses(ips)
 			if len(usable) != 0 {
 				return usable, nil
 			}
 			nowhere = append(nowhere, rest...)
+			if len(rest) != 0 && !proves {
+				return nowhere, nil
+			}
 			err = errNameRefused
 		}
 		if err = lookupVerdict(err); !errors.Is(err, errNameRefused) {

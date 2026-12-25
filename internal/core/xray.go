@@ -171,6 +171,7 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 	if s.opts.managedServerDNS {
 		res, err = xrayconfig.BuildConfigWithManagedServerDials(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
 	} else {
+		defer s.prepare()()
 		var silent silentResolvers
 		var unresolved error
 		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, func(host string, proves bool) (net.IP, error) {

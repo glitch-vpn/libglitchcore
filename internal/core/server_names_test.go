@@ -151,10 +151,12 @@ func TestXrayServer_WhoIsAsked(t *testing.T) {
 		{"Cloudflare is silent too", false, dnsconfig.Config{}, map[string]string{device: denies, cloudflare: silent, google: truth}, truth, []string{device, device, cloudflare, google}, 500 * time.Millisecond},
 		{"Cloudflare is closed", false, dnsconfig.Config{}, map[string]string{device: denies, cloudflare: "closed", google: truth}, truth, []string{device, device, cloudflare, google}, 0},
 		{"nobody answers", false, dnsconfig.Config{}, map[string]string{device: silent, cloudflare: silent, google: silent}, "", []string{device, cloudflare, google}, 5 * time.Second},
-		{"a server on this computer", false, dnsconfig.Config{}, map[string]string{device: "127.0.0.1", cloudflare: denies}, "127.0.0.1", []string{device, device, cloudflare, cloudflare}, 0},
+		{"a server on this computer", false, dnsconfig.Config{}, map[string]string{device: "127.0.0.1", cloudflare: denies}, "127.0.0.1", []string{device, device, cloudflare}, 0},
 		{"a resolver is chosen", false, chosen, map[string]string{device: denies, quad9: truth}, truth, []string{device, device, quad9}, 0},
-		{"the chosen one does not know it", false, chosen, map[string]string{device: denies, quad9: denies}, "", []string{device, device, quad9, quad9}, 0},
+		{"the chosen one does not know it", false, chosen, map[string]string{device: denies, quad9: denies}, "", []string{device, device, quad9}, 0},
+		{"the second chosen one does", false, dnsconfig.Config{Servers: []string{"9.9.9.9", "192.0.2.9"}}, map[string]string{device: denies, quad9: denies, "plain 192.0.2.9": truth}, truth, []string{device, device, quad9, "plain 192.0.2.9"}, 0},
 		{"the chosen one cannot be asked", false, dnsconfig.Config{Servers: []string{"quic://192.0.2.1"}}, map[string]string{device: denies}, "", []string{device, device}, 0},
+		{"in the clear, on this computer", true, dnsconfig.Config{}, map[string]string{device: "127.0.0.1"}, "127.0.0.1", []string{device}, 0},
 		{"in the clear", true, dnsconfig.Config{}, map[string]string{device: denies}, "", []string{device, device}, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -249,18 +251,27 @@ func TestServerNames_ANightOfADeadServer(t *testing.T) {
 					var names serverNames
 					names.note("server.test", true)
 					names.linkReads(true)
-					rounds := 0
+					rounds, public := 0, 0
 					for range 8 * 3600 * 2 { // two dials a second
 						if _, err := ask(&names); (err == nil) != (test.says[device] == truth) {
 							t.Fatal(err)
 						}
-						if len(network.take()) != 0 {
+						asked := network.take()
+						if len(asked) != 0 {
 							rounds++
+						}
+						for _, resolver := range asked {
+							if resolver != device {
+								public++
+							}
 						}
 						time.Sleep(time.Second / 2)
 					}
 					if rounds > test.most[engine] || rounds < 30 {
 						t.Errorf("asked for %d times in eight hours, want at most %d", rounds, test.most[engine])
+					}
+					if public > 42 {
+						t.Errorf("the public resolvers were asked %d questions", public)
 					}
 					// Another network owes nothing to this one.
 					names.forget()
@@ -409,6 +420,58 @@ func TestXrayServer_APoolWithAChosenResolverGivenByName(t *testing.T) {
 	}
 }
 
+// An address serves on while its name brings nothing, but not for good: a machine
+// can wake on another network untold. A server in the clear is not dialed at one.
+func TestServerNames_AnOldAddressIsLetGo(t *testing.T) {
+	for _, proves := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			network := (&aNetwork{says: map[string]string{device: "192.168.1.7", cloudflare: silent, google: silent}}).use(t)
+			var names serverNames
+			names.note("server.test", proves)
+			ask := func() string {
+				answer, _ := names.xrayServer(t.Context(), "server.test", dnsconfig.Config{}, &silentResolvers{})
+				return addressOf(answer)
+			}
+			ask()
+			network.say(device, denies)
+			time.Sleep(2 * time.Minute)
+			if got := ask(); (got != "") != proves {
+				t.Errorf("proves itself %v: %q after two minutes", proves, got)
+			}
+			time.Sleep(oldAddressLife)
+			if got := ask(); got != "" {
+				t.Errorf("%q long after its network", got)
+			}
+			names.forget()
+		})
+	}
+}
+
+// A resolver of the interface that is silent beside one that answers does not use
+// up the time of the question for IPv6 addresses.
+func TestXrayServer_IPv6AfterASilentNeighbour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		deviceSays(t, func(ctx context.Context, _ string, record uint16) ([]net.IP, error) {
+			if record == dns.TypeA {
+				<-ctx.Done()
+				return nil, errNameRefused
+			}
+			select {
+			case <-ctx.Done():
+				return nil, errResolverSilent
+			case <-time.After(300 * time.Millisecond):
+				return []net.IP{net.ParseIP("2001:db8::7")}, nil
+			}
+		})
+		var names serverNames
+		names.note("six.test", false)
+		if answer, err := names.xrayServer(t.Context(), "six.test", dnsconfig.Config{}, &silentResolvers{}); err != nil || addressOf(answer) != "2001:db8::7" {
+			t.Errorf("%v, %v", answer, err)
+		}
+		names.forget()
+	})
+}
+
 func TestServerNames_TheWaitsGrowTwofold(t *testing.T) {
 	for _, test := range []struct {
 		says error
@@ -438,8 +501,9 @@ func TestServerNames_TheWaitsGrowTwofold(t *testing.T) {
 
 func TestServerNames_AnAddressOutlivesAFailureAndTheLinksReturn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		network := (&aNetwork{says: map[string]string{device: truth}}).use(t)
+		network := (&aNetwork{says: map[string]string{device: truth, cloudflare: denies}}).use(t)
 		var names serverNames
+		names.note("server.test", true)
 		ask := func() string {
 			answer, err := names.xrayServer(t.Context(), "server.test", dnsconfig.Config{}, &silentResolvers{})
 			if err != nil {
@@ -534,6 +598,15 @@ func TestSessionForgetsItsNamesWithTheNetwork(t *testing.T) {
 		look := func(context.Context) (nameAnswer, error) { return nameAnswer{}, errNameRefused }
 		_, _ = s.names.answer(t.Context(), "server.test", look)
 		happen(x, s)
+		if what != "the session's end" {
+			if _, err := s.names.answer(t.Context(), "server.test", look); !errors.Is(err, errNameRefused) {
+				t.Errorf("%s: no more lookups: %v", what, err)
+			}
+			continue
+		}
+		if _, err := s.names.answer(t.Context(), "server.test", look); !errors.Is(err, errSessionEnded) {
+			t.Errorf("%s: a lookup after it: %v", what, err)
+		}
 		if len(s.names.entries) != 0 {
 			t.Errorf("%s: names kept", what)
 		}

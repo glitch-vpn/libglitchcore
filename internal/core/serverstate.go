@@ -109,6 +109,7 @@ var errSessionEnded = errors.New("session ended")
 func (x *CoreController) endCurrentSession() int64 {
 	gen := x.sessionGen.Add(1)
 	InvalidateOwnTraffic()
+	x.giveUpPreparing()
 	if s := x.current.Load(); s != nil {
 		s.end()
 	}

@@ -37,6 +37,9 @@ var (
 	// make up.
 	errNameDenied = fmt.Errorf("%w, says an encrypted resolver", errNameRefused)
 
+	// errNoSuchRecord: the name is there, with no address of the family asked for.
+	errNoSuchRecord = fmt.Errorf("%w of this family", errNameRefused)
+
 	errNoSecondResolver = errors.New("no other DNS server may be asked")
 )
 
@@ -76,27 +79,29 @@ const nextResolverWait = 500 * time.Millisecond
 func (n *serverNames) askSecondResolver(ctx context.Context, host string, session dnsconfig.Config) (nameAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, secondLookupLimit)
 	defer cancel()
-	servers := publicEncryptedResolvers
+	servers, all := publicEncryptedResolvers, false
 	if len(session.NormalizedServers("")) != 0 {
+		all = true
 		var err error
 		if servers, err = n.sessionNameServers(ctx, session); len(servers) == 0 {
 			return nameAnswer{}, err
 		}
 	}
-	return askForEitherFamily(ctx, servers, host)
+	return askForEitherFamily(ctx, all, servers, host)
 }
 
-func askForEitherFamily(ctx context.Context, servers []nameServer, host string) (nameAnswer, error) {
-	answer, err := askInTurn(ctx, nextResolverWait, servers, host, dns.TypeA)
-	if errors.Is(err, errNameRefused) {
-		answer, err = askInTurn(ctx, nextResolverWait, servers, host, dns.TypeAAAA)
+func askForEitherFamily(ctx context.Context, all bool, servers []nameServer, host string) (nameAnswer, error) {
+	answer, err := askInTurn(ctx, nextResolverWait, all, servers, host, dns.TypeA)
+	if errors.Is(err, errNoSuchRecord) || errors.Is(err, errServerFailure) {
+		answer, err = askInTurn(ctx, nextResolverWait, all, servers, host, dns.TypeAAAA)
 	}
 	return answer, err
 }
 
 // askInTurn asks each server when the one before it failed, or has been silent
-// for wait. The first to give an address, or to say there is none, decides.
-func askInTurn(ctx context.Context, wait time.Duration, servers []nameServer, host string, record uint16) (nameAnswer, error) {
+// for wait. The first to give an address decides, or, unless all are to be asked,
+// to say there is none.
+func askInTurn(ctx context.Context, wait time.Duration, all bool, servers []nameServer, host string, record uint16) (nameAnswer, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type reply struct {
@@ -109,6 +114,9 @@ func askInTurn(ctx context.Context, wait time.Duration, servers []nameServer, ho
 	for next, running := 0, 0; next < len(servers) || running > 0; {
 		if next == len(servers) {
 			due = nil
+		}
+		if ctx.Err() != nil {
+			return nameAnswer{}, last
 		}
 		select {
 		case <-ctx.Done():
@@ -123,10 +131,11 @@ func askInTurn(ctx context.Context, wait time.Duration, servers []nameServer, ho
 			due = time.After(wait)
 		case got := <-replies:
 			running--
-			if got.err == nil || errors.Is(got.err, errNameRefused) && !errors.Is(got.err, errServerFailure) {
+			denied := errors.Is(got.err, errNameRefused) && !errors.Is(got.err, errServerFailure)
+			if got.err == nil || denied && !all {
 				return got.answer, got.err
 			}
-			if !errors.Is(last, errServerFailure) {
+			if denied || !errors.Is(last, errNameRefused) {
 				last = got.err
 			}
 			due = time.After(0)
@@ -140,7 +149,14 @@ func askInTurn(ctx context.Context, wait time.Duration, servers []nameServer, ho
 func askNameServer(ctx context.Context, server nameServer, host string, record uint16) (nameAnswer, error) {
 	if server.url == "" && server.tlsName == "" {
 		ips, err := queryNameServers(ctx, host, record, []nameServer{server})
-		return nameAnswer{ips: ips, life: serverNameLife}, err
+		if err != nil {
+			return nameAnswer{}, err
+		}
+		usable, nowhere := serverAddresses(ips)
+		if len(usable) == 0 {
+			return nameAnswer{ips: nowhere}, errNameRefused
+		}
+		return nameAnswer{ips: usable, life: serverNameLife}, nil
 	}
 	query, err := addressQuestion(host, record)
 	if err != nil {
@@ -151,6 +167,11 @@ func askNameServer(ctx context.Context, server nameServer, host string, record u
 		return nameAnswer{}, fmt.Errorf("%w: %w", errResolverSilent, err)
 	}
 	ips, err := addressesIn(query, answer)
+	if err == nil {
+		if ips, _ = serverAddresses(ips); len(ips) == 0 {
+			err = errNameRefused
+		}
+	}
 	if errors.Is(err, errNameRefused) && !errors.Is(err, errServerFailure) {
 		err = joinedError{errNameDenied, err}
 	}
@@ -165,14 +186,17 @@ func addressQuestion(host string, record uint16) (*dns.Msg, error) {
 	return new(dns.Msg).SetQuestion(name, record), nil
 }
 
+// addressesIn leaves out what a tunnel made up for the name.
 func addressesIn(query, answer *dns.Msg) ([]net.IP, error) {
 	question := query.Question[0]
 	refusal := errNameRefused
 	switch {
 	case answer.Response && answer.Rcode == dns.RcodeSuccess:
-		if ips, _ := serverAddresses(dnsconfig.AnswerIPs(question.Name, answer.Answer)); len(ips) != 0 {
+		usable, nowhere := serverAddresses(dnsconfig.AnswerIPs(question.Name, answer.Answer))
+		if ips := append(usable, nowhere...); len(ips) != 0 {
 			return ips, nil
 		}
+		refusal = errNoSuchRecord
 	case answer.Rcode != dns.RcodeNameError:
 		refusal = errServerFailure
 	}
@@ -500,12 +524,12 @@ func (n *serverNames) sessionNameServers(ctx context.Context, session dnsconfig.
 // of the public pair where they give no address. Neither hears the server's name.
 func (n *serverNames) findNameServer(ctx context.Context, host string) (netip.Addr, error) {
 	answer, err := n.answer(ctx, "resolver "+canonicalHost(host), func(ctx context.Context) (nameAnswer, error) {
-		if ips, err := askDeviceForServer(ctx, host, nextResolverWait); err == nil {
+		if ips, err := askDeviceForServer(ctx, host, true, nextResolverWait); err == nil {
 			return nameAnswer{ips: ips, life: serverNameLife}, nil
 		}
 		ctx, cancel := context.WithTimeout(ctx, secondLookupLimit)
 		defer cancel()
-		return askForEitherFamily(ctx, publicEncryptedResolvers, host)
+		return askForEitherFamily(ctx, false, publicEncryptedResolvers, host)
 	})
 	if err != nil {
 		return netip.Addr{}, err

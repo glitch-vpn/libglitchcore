@@ -43,6 +43,8 @@ func TestMihomoServer_WhoIsAsked(t *testing.T) {
 		{"the name is nowhere", false, false, dns.TypeA, map[string]string{cloudflare: denies, device: denies}, nil, "", []string{cloudflare, device}, 0},
 		{"no IPv6", false, false, dns.TypeAAAA, map[string]string{cloudflare: noneOfA}, nil, "", []string{cloudflare}, 0},
 		{"IPv6", false, false, dns.TypeAAAA, map[string]string{cloudflare: "2001:db8::7"}, nil, "2001:db8::7", []string{cloudflare}, 0},
+		{"IPv6 that only the device knows", false, false, dns.TypeAAAA, map[string]string{cloudflare: denies, device: "fd00::7"}, nil, "fd00::7", []string{cloudflare, device}, 0},
+		{"in the clear, a server on this computer", true, false, dns.TypeA, map[string]string{plainCloudflare: "127.0.0.1", plainGoogle: "127.0.0.1"}, map[string]time.Duration{plainCloudflare: ms(30), plainGoogle: ms(30)}, "127.0.0.1", []string{plainCloudflare, plainGoogle}, ms(30)},
 		{"in the clear, a router answers with the home address", true, false, dns.TypeA, map[string]string{plainCloudflare: "192.168.1.7", plainGoogle: "192.168.1.7"}, map[string]time.Duration{plainCloudflare: ms(30), plainGoogle: ms(30)}, "192.168.1.7", []string{plainCloudflare, plainGoogle}, ms(30)},
 		{"in the clear, the device alone answers", true, true, dns.TypeA, map[string]string{plainCloudflare: silent, plainGoogle: silent, device: truth}, nil, truth, []string{plainCloudflare, plainGoogle, device}, time.Second},
 	} {

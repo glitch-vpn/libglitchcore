@@ -110,6 +110,9 @@ type CoreController struct {
 	// current is the session whose engine is up, nil for none; written under
 	// coreMutex.
 	current atomic.Pointer[engineSession]
+	// preparing is the session whose servers a start or a change looks for. A stop
+	// does not wait for that.
+	preparing atomic.Pointer[engineSession]
 	starts  engineStarts
 	// sessionGen invalidates a start that raced a stop: the stop bumps it, and
 	// the start's tail ends the session it made.

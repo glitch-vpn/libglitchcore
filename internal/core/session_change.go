@@ -120,6 +120,7 @@ func (x *CoreController) mayChange(of *string) bool {
 func (x *CoreController) clearSessionChanges() {
 	if x.change != nil {
 		close(x.change.done)
+		x.giveUpPreparing()
 		if x.change.closing != nil {
 			close(x.change.closing)
 		}
@@ -239,6 +240,7 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 	change.from = s.engine
 	if x.change != nil {
 		close(x.change.done)
+		x.giveUpPreparing()
 		x.emitSessionSwap(x.change.event(swapFailed, swapSuperseded, ""))
 	}
 	change.done = make(chan struct{})
