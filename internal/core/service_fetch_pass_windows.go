@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/metacubex/sing/common/control"
@@ -55,7 +56,7 @@ func admitFetchPass(ctl *CoreController, payload json.RawMessage) pipeResponse {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
 	ctx, end := context.WithTimeout(context.Background(), fetchPassLimit)
-	pass := &fetchPass{host: target.Host, port: target.Port, ctx: ctx, end: end}
+	pass := &fetchPass{fetchPassTarget: target, ctx: ctx, end: end}
 	// Registered before the check: what comes in during it ends the pass.
 	if !currentFetchPass.CompareAndSwap(nil, pass) || !mayFetchPastBlockLocked(ctl) {
 		pass.release()
@@ -87,7 +88,13 @@ func (p *fetchPass) serve(service context.Context, client net.Conn, answer func(
 	defer p.release()
 	defer context.AfterFunc(service, p.end)()
 	linkrelay.Carry(p.ctx, client, func(ctx context.Context) (net.Conn, error) {
-		return outsideTunnel.dial(ctx, p.host, p.port)
+		outside := outsideTunnel
+		if p.Servers != nil {
+			outside.second = func(ctx context.Context, host string) (net.IP, error) {
+				return askSecondResolver(ctx, host, dnsconfig.Config{Servers: p.Servers})
+			}
+		}
+		return outside.dial(ctx, p.Host, p.Port)
 	}, func(err error) {
 		if err != nil {
 			answer(pipeResponse{OK: false, Error: string(owntraffic.Reason(err))})

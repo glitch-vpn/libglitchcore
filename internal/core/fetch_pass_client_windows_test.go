@@ -91,6 +91,31 @@ func TestFetchPassKeepsTheBytesBehindTheServicesAnswer(t *testing.T) {
 	}
 }
 
+// No choice of a resolver and nothing said of one are told apart.
+func TestFetchPassTellsTheServiceWhichResolversAreChosen(t *testing.T) {
+	for _, request := range []string{
+		`{"host":"panel.test","port":443}`,
+		`{"host":"panel.test","port":443,"servers":[]}`,
+		`{"host":"panel.test","port":443,"servers":["9.9.9.9"]}`,
+	} {
+		target, err := readFetchPassTarget([]byte(request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		service, client := net.Pipe()
+		asked := make(chan string, 1)
+		go func() {
+			command, _ := bufio.NewReader(service).ReadString('\n')
+			asked <- command
+			service.Close()
+		}()
+		_, _ = askFetchPass(client, time.Now().Add(5*time.Second), target)
+		if want, got := `{"action":"fetch_pass","payload":`+request+"}\n", <-asked; got != want {
+			t.Errorf("asked %s, want %s", got, want)
+		}
+	}
+}
+
 func TestFetchPassNamesWhatTheServiceRefused(t *testing.T) {
 	for name, test := range map[string]struct {
 		servedBy uint32

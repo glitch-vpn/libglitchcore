@@ -468,7 +468,7 @@ func serviceReplayTrafficBlock() error {
 // serviceFetchPass opens a command pipe that becomes the connection the service
 // made. A service that restarted since is another one, which the caller did not
 // ask.
-func serviceFetchPass(host string, port uint16) (func(context.Context) (net.Conn, error), error) {
+func serviceFetchPass(target fetchPassTarget) (func(context.Context) (net.Conn, error), error) {
 	servedBy, err := lookUpServiceProcessID()
 	if err != nil {
 		return nil, owntraffic.Unavailable
@@ -484,7 +484,7 @@ func serviceFetchPass(host string, port uint16) (func(context.Context) (net.Conn
 			return nil, owntraffic.Stale
 		}
 		defer context.AfterFunc(ctx, func() { conn.Close() })()
-		reader, err := askFetchPass(conn, deadline, host, port)
+		reader, err := askFetchPass(conn, deadline, target)
 		if err != nil {
 			conn.Close()
 			return nil, err
@@ -493,9 +493,9 @@ func serviceFetchPass(host string, port uint16) (func(context.Context) (net.Conn
 	}, nil
 }
 
-func askFetchPass(conn net.Conn, deadline time.Time, host string, port uint16) (*bufio.Reader, error) {
+func askFetchPass(conn net.Conn, deadline time.Time, target fetchPassTarget) (*bufio.Reader, error) {
 	_ = conn.SetDeadline(deadline)
-	command := map[string]any{"action": "fetch_pass", "payload": map[string]any{"host": host, "port": port}}
+	command := map[string]any{"action": "fetch_pass", "payload": target}
 	if json.NewEncoder(conn).Encode(command) != nil {
 		return nil, owntraffic.Unavailable
 	}
