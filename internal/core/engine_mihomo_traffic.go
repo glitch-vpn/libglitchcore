@@ -115,6 +115,16 @@ func (r *mihomoRun) dialContext(ctx context.Context) (context.Context, func()) {
 }
 
 func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
+	conn, err := o.dial(ctx, metadata)
+	// mihomo retries a failed dial for up to five seconds, and the stop waits
+	// for the flow that long.
+	if err != nil && o.run.life.Err() != nil && !ofNoUser(metadata) {
+		return outbound.NewReject().DialContext(ctx, metadata)
+	}
+	return conn, err
+}
+
+func (o *followedOutbound) dial(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
 	if o.run.life.Err() != nil {
 		return nil, errSessionEnded
 	}
