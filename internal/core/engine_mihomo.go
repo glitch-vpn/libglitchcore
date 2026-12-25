@@ -379,9 +379,14 @@ func (r *mihomoRun) close() {
 	r.leave.Do(func() {
 		r.udp.seal()
 		r.endLife()
+		mihomoConfigMu.Lock()
+		config, resolvers := r.config, r.resolvers
+		mihomoConfigMu.Unlock()
+		outboundsClosed := closeBeside(config)
 		r.dns.pause()
 		r.ingress.end(everyFlow)
 		r.flows.end(everyFlow)
+		<-outboundsClosed
 		r.ingress.waitClosed()
 		r.udp.wait()
 		if r.restoreDNS != nil {
@@ -394,11 +399,7 @@ func (r *mihomoRun) close() {
 		case nil: // the session never began
 			stopMihomoLogBridge()
 		}
-		config, resolvers := r.config, r.resolvers
 		mihomoConfigMu.Unlock()
-		if config != nil {
-			closeMihomoOutbounds(config.Proxies, config.Providers)
-		}
 		resetResolvers(resolvers)
 	})
 }
@@ -423,7 +424,7 @@ func (r *mihomoRun) watches() sessionWatches {
 			engine:  "mihomo",
 			timings: o.liveness,
 			traffic: counted(r.carried.byExit),
-			probe:   tunnelProber(r.session.mihomoProbeDial(r.inbound), o.probeURL),
+			probe:   abandonable(tunnelProber(r.session.mihomoProbeDial(r.inbound), o.probeURL)),
 			reset:   r.resetConnections,
 		},
 	}
@@ -456,6 +457,29 @@ func (s *engineSession) mihomoTunnelDial(proxy string) tunnelDialFunc {
 			return nil, err
 		}
 		return pinned.DialContext(ctx, metadata)
+	}
+}
+
+// abandonable leaves a probe behind once ctx is done. Over a server connection
+// that takes nothing more a stream neither writes nor closes until its outbound
+// is closed, and what closes that, a reset or a stop, waits for the probe.
+func abandonable(probe func(context.Context) (time.Duration, error)) func(context.Context) (time.Duration, error) {
+	type outcome struct {
+		elapsed time.Duration
+		err     error
+	}
+	return func(ctx context.Context) (time.Duration, error) {
+		answered := make(chan outcome, 1)
+		go func() {
+			elapsed, err := probe(ctx)
+			answered <- outcome{elapsed, err}
+		}()
+		select {
+		case o := <-answered:
+			return o.elapsed, o.err
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
 	}
 }
 

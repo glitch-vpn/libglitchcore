@@ -122,7 +122,6 @@ func (s *engineSession) configureIPResolve(cfg ipResolveConfig) {
 	s.ipFetchMu.Unlock()
 }
 
-// stopIPResolve returns once every fetch has ended.
 func (s *engineSession) stopIPResolve() {
 	s.pauseIPResolve()
 	s.ipFetchMu.Lock()
@@ -131,6 +130,12 @@ func (s *engineSession) stopIPResolve() {
 	s.storeExitIPv6Locked(exitIPv6Unknown)
 	s.ipFetchMu.Unlock()
 }
+
+// abandonedFetchWait is how long a pause waits for the fetches it cancelled. One
+// over a server connection that takes nothing more ends only with its outbound,
+// which the end of the session closes after the pause. What it brings then is
+// of an old generation.
+const abandonedFetchWait = time.Second
 
 func (s *engineSession) pauseIPResolve() {
 	s.ipFetchMu.Lock()
@@ -146,7 +151,15 @@ func (s *engineSession) pauseIPResolve() {
 	}
 	s.ipFetchMu.Unlock()
 	// Outside the lock, which a fetch takes to leave.
-	s.ipFetchWG.Wait()
+	fetchesEnded := make(chan struct{})
+	go func() {
+		s.ipFetchWG.Wait()
+		close(fetchesEnded)
+	}()
+	select {
+	case <-fetchesEnded:
+	case <-time.After(abandonedFetchWait):
+	}
 }
 
 func (s *engineSession) restoreIPResolveState(previous *engineSession) {
