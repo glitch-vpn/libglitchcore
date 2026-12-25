@@ -22,7 +22,7 @@ import (
 
 const (
 	// carriedBytes is how much one connection through a server has to bring back
-	// to be past the cut.
+	// to be past the cut. cmd/cutcount counts where a cut falls.
 	carriedBytes = 20 << 10
 
 	// askedAtOnce requests go out before their answers are read. One at a time,

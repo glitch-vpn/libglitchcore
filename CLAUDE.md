@@ -103,6 +103,7 @@ internal/
   smoke/                   # end-to-end self-verification (integration tag)
   loopbackport/            # loopback ports free on TCP and UDP, for the tests
   routing/ dnsconfig/ logfmt/ conninspect/ procname/
+cmd/cutcount/              # counts where a network cuts connections to servers; part of no release
 tools/gonotices/           # writes THIRD_PARTY_GO_MODULES.txt (make notices)
 third_party/nolzo/         # stub for github.com/rasky/go-lzo (GPL-2.0 only): refuses LZO
 Makefile, Dockerfile       # deploy builds (Docker)
@@ -257,6 +258,7 @@ close or go silent by its own rule: any other ping address has no check. Links
 that open a WireGuard tunnel, pings with `ownTraffic`, and pings whose sockets
 enter a standing tunnel, which on Windows are led round it, are measured for the
 delay alone. A check that cannot be finished keeps the ping's answer too.
+`cmd/cutcount` counts where a cut falls, to set `carriedBytes`.
 
 ### The tunnel
 
