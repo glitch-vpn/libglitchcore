@@ -48,7 +48,7 @@ func TestServiceDispatchesASessionChange(t *testing.T) {
 		}
 		return data["result"]
 	}
-	if pong, _ := dispatchCommand(pipeCommand{Action: "ping"}).Data.(map[string]any); pong["sessionSwapId"] != true || pong["sessionSwapOf"] != true {
+	if pong, _ := dispatchCommand(pipeCommand{Action: "ping"}).Data.(map[string]any); pong["sessionSwapId"] != true || pong["sessionSwapOf"] != true || pong["sessionSwapMayLack"] != true {
 		t.Errorf("the service says %v of itself", pong)
 	}
 

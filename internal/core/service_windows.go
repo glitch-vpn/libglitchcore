@@ -1070,7 +1070,7 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 	action := strings.ToLower(strings.TrimSpace(cmd.Action))
 	switch action {
 	case "ping":
-		return pipeResponse{OK: true, Data: map[string]any{"message": "pong", "sessionSwap": sessionSwapSupported, "sessionSwapId": sessionSwapSupported, "sessionSwapOf": sessionSwapSupported}}
+		return pipeResponse{OK: true, Data: map[string]any{"message": "pong", "sessionSwap": sessionSwapSupported, "sessionSwapId": sessionSwapSupported, "sessionSwapOf": sessionSwapSupported, "sessionSwapMayLack": sessionSwapSupported}}
 	case "engine_start":
 		response := startEngine(ctl, cmd.Payload)
 		if !response.OK {

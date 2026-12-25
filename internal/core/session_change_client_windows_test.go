@@ -426,10 +426,13 @@ func TestSessionChange_AsksAServiceThatKnowsIt(t *testing.T) {
 			return client, 1, nil
 		}
 	}
-	change := func(named bool) int32 {
+	change := func(named, bound bool) int32 {
 		opts := map[string]string{sessionSwapOption: "1", sessionSwapIDOption: "ask"}
 		if named {
 			opts[sessionSwapOfOption] = mark
+		}
+		if bound {
+			opts[sessionSwapMayLackOption] = ""
 		}
 		return globalController.Load().engineStart(linked, EngineStartRequest{Opts: opts})
 	}
@@ -456,7 +459,7 @@ func TestSessionChange_AsksAServiceThatKnowsIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer(t, tc.pong, tc.start)
-			if got := change(tc.named); got != tc.want || !slices.Equal(commands, tc.asked) {
+			if got := change(tc.named, false); got != tc.want || !slices.Equal(commands, tc.asked) {
 				t.Errorf("the answer is %d over %v, want %d over %v", got, commands, tc.want, tc.asked)
 			}
 			of, named := forwarded.Opts[sessionSwapOfOption]
@@ -465,6 +468,16 @@ func TestSessionChange_AsksAServiceThatKnowsIt(t *testing.T) {
 			}
 		})
 	}
+	t.Run("bound to lists", func(t *testing.T) {
+		answer(t, knowsNames, `{"ok":true,"data":{"result":0}}`)
+		if got := change(true, true); got != glitchCoreResultReplace || !slices.Equal(commands, []string{"ping"}) {
+			t.Errorf("a service that would not see it: %d over %v", got, commands)
+		}
+		answer(t, `{"ok":true,"data":{"message":"pong","sessionSwapId":true,"sessionSwapOf":true,"sessionSwapMayLack":true}}`, `{"ok":true,"data":{"result":0}}`)
+		if got := change(true, true); got != glitchCoreResultSuccess {
+			t.Errorf("one that knows it: %d over %v", got, commands)
+		}
+	})
 	if got := codes(); len(got) != 0 {
 		t.Errorf("the client said %v itself", fmt.Sprint(got))
 	}

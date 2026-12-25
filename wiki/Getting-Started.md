@@ -284,6 +284,14 @@ to start. The engine may be the other one.
 | 2 | The service did not answer, as for any start |
 | 3 | The tunnel cannot stand through this change: no session is up, one of the two is a proxy session, or IPv6, the MTU, `localNetworksDirect` or the `tunFd` differ. Nothing was touched; stop the session and start the new one |
 
+A change nobody asked for should not cost the user a rule. Where
+`CoreCapabilities` lists `sessionSwapMayLack`, the opt `swapMayLack` names the
+geo lists the new session may go without, as `leftOut` names them and with
+commas between them, empty for none. The core then reads the new lists before it
+touches the running engine, and where another would be left out the change ends
+with 510 `failed`, reason `rules` and the text `[<engine>] Fewer rules: <lists>`.
+The session and its connections go on. Send `swapOf` with it.
+
 Where `CoreCapabilities` lists `sessionSwapOf`, the opt `swapOf` makes the
 change only of the session it names. Events 511 and 510 carry `swapOf` while
 the running session can be changed: give that string back as it is. Keep the one

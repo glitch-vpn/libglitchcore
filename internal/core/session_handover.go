@@ -3,10 +3,14 @@
 package core
 
 import (
+	"fmt"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 const sessionSwapSupported = true
@@ -35,6 +39,21 @@ func (x *CoreController) runChange(change *sessionChange, next *engineSession, e
 	}
 	current := x.current.Load()
 	stopping := current.parkedTraffic.Load() == nil
+	if stopping && change.mayLack != nil && next != nil {
+		x.turn.Unlock()
+		lost := geoListsLost(change, current, next, engine)
+		x.turn.Lock()
+		if x.change != change {
+			x.turn.Unlock()
+			return
+		}
+		if len(lost) > 0 {
+			x.failChange(change, swapFailedRules, fmt.Sprintf("[%s] Fewer rules: %s", engineDisplayName(next.engine), strings.Join(lost, ", ")))
+			finishReplaceStart(current.mark, "the change of session would lose rules")
+			x.turn.Unlock()
+			return
+		}
+	}
 	if stopping {
 		x.statsMu.Lock()
 		rx, tx := current.traffic()
@@ -86,6 +105,17 @@ func (x *CoreController) runChange(change *sessionChange, next *engineSession, e
 	}
 	restored.run = run
 	x.completeChange(change, current, restored, failure)
+}
+
+// geoListsLost are the lists next would go without and may not. The caller holds
+// coreMutex.
+func geoListsLost(change *sessionChange, current, next *engineSession, engine changingEngine) []string {
+	applyGeoAssetsDir(next.opts.geoAssetsDir)
+	defer applyGeoAssetsDir(current.opts.geoAssetsDir)
+	_, leftOut := next.opts.routing.WithoutGeoLists(func(kind routing.MatchKind, value string) bool {
+		return engine.readGeoListBeside(kind, value) == nil
+	})
+	return slices.DeleteFunc(leftOut, func(list string) bool { return slices.Contains(change.mayLack, list) })
 }
 
 func (x *CoreController) completeChange(change *sessionChange, current, next *engineSession, failure string) bool {
@@ -244,7 +274,7 @@ func (x *CoreController) finishChange(change *sessionChange, current, next *engi
 		next.reemitServer()
 		x.emitSessionSwap(change.event(swapSwitched, "", ""))
 	} else {
-		x.failChange(change, failure)
+		x.failChange(change, swapFailedStart, failure)
 	}
 	x.statsMu.Unlock()
 

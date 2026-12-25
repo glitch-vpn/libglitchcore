@@ -367,6 +367,15 @@ of the session it brings back. A name holds the attributes (`geosite:mix@ads`),
 since on mihomo a list can be broken outside the part a rule reads; `geoip:!cn`
 reads the list `geoip:cn` and is named so.
 
+mihomo's rules ask its loader for their list at every flow, and the loader knows
+one folder, so nothing may move mihomo's home under a running session.
+`swapMayLack` therefore reads the new lists with `readGeoListBeside`, before the
+running engine is touched. Its value is the lists the new session may go without:
+a count says nothing of which rule is lost, and only the client can tell the
+lists of a new file from those of the one before. Another list refuses the change
+with the reason `rules`. The service says in its ping that it knows the option,
+and the library answers 3 for one that does not.
+
 mihomo's marks of a verified file (`initGeoSite`, `initGeoIP`) are set by hand,
 by linkname: its own verification loads `cn`, and deletes the file without one.
 

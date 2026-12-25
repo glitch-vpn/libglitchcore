@@ -14,3 +14,7 @@ func readXrayGeoList(kind routing.MatchKind, value string) error {
 	}
 	return instance.ReadGeoIP(value)
 }
+
+func (xrayEngine) readGeoListBeside(kind routing.MatchKind, value string) error {
+	return readXrayGeoList(kind, value)
+}
