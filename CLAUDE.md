@@ -429,7 +429,10 @@ it. A new row also bounds in `withinLimits` what its numbers and lists cost, on
 32 bits too, and a verdict builds nothing that stays in the process.
 `xraydialer.Close` drops from Xray's own cache of sudoku tables
 (`sudoku.tableSetCache`, by name, which an Xray update can rename: the tests
-fail then) those no open instance uses. The core chooses the socket on
+fail then) those no open instance uses. A ping's instance is assembled by
+`instance.newBesideSystemDialer`, a copy of Xray's constructor that fills the
+private `ctx` by name: read the two side by side at an Xray update
+(`TestAProbesInstanceIsXraysOwn`). The core chooses the socket on
 both XHTTP legs. What a stream does not run, or its server never sees, is left
 out instead of refused: `leaveOutUnused`, and `resolveXHTTPExtra` for a download.
 mKCP (`xrayconfig/mkcp.go`) wears the masks that `seed` and `headerType` stand

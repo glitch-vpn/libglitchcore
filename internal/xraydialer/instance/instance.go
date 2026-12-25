@@ -4,14 +4,20 @@ package instance
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	_ "unsafe" // go:linkname
 
 	dnsApp "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/common/geodata"
 	xrayCore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features"
 	"github.com/xtls/xray-core/features/dns"
+	"github.com/xtls/xray-core/features/dns/localdns"
 	"github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/features/policy"
+	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/features/stats"
 	_ "github.com/xtls/xray-core/main/distro/all"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -20,7 +26,7 @@ var (
 	mu      sync.Mutex
 	session *xrayCore.Instance
 	// system is what the system dialer works through now. The last session's
-	// stays in it, and a probe's when no session has been.
+	// stays in it.
 	system dialerSource
 )
 
@@ -64,16 +70,60 @@ func EndSession(inst *xrayCore.Instance) {
 	}
 }
 
+// NewProbe builds an instance next to the running session's. The system dialer
+// reads its DNS client under no lock, so the constructor that sets it cannot be
+// used here even to set it back: a site the session dials directly would
+// meanwhile be asked of the probe's resolver.
 func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	inst, err := construct(func() (*xrayCore.Instance, error) { return xrayCore.New(cfg) })
-	if session != nil || err != nil {
-		restoreSystemDialer()
-	} else {
-		system = dialerSourceOf(inst)
+	return construct(func() (*xrayCore.Instance, error) { return newBesideSystemDialer(cfg) })
+}
+
+// newBesideSystemDialer is xray's own constructor without what that one sets for
+// the whole process: the system dialer and what xray reads from the environment.
+// TestAProbesInstanceIsXraysOwn fails when the two come apart.
+func newBesideSystemDialer(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
+	inst := &xrayCore.Instance{}
+	field := reflect.ValueOf(inst).Elem().FieldByName("ctx")
+	*(*context.Context)(field.Addr().UnsafePointer()) = context.Background()
+	for _, app := range cfg.App {
+		settings, err := app.GetInstance()
+		if err != nil {
+			return nil, err
+		}
+		built, err := xrayCore.CreateObject(inst, settings)
+		if err != nil {
+			return nil, err
+		}
+		if feature, ok := built.(features.Feature); ok {
+			if err := inst.AddFeature(feature); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return inst, err
+	for _, fallback := range []features.Feature{localdns.New(), policy.DefaultManager{}, routing.DefaultRouter{}, stats.NoopManager{}} {
+		if inst.GetFeature(fallback.Type()) != nil {
+			continue
+		}
+		if err := inst.AddFeature(fallback); err != nil {
+			return nil, err
+		}
+	}
+	if reflect.ValueOf(inst).Elem().FieldByName("pendingResolutions").Len() > 0 {
+		return nil, errors.New("not every dependency of the config is there")
+	}
+	for _, in := range cfg.Inbound {
+		if err := xrayCore.AddInboundHandler(inst, in); err != nil {
+			return nil, err
+		}
+	}
+	for _, ob := range cfg.Outbound {
+		if err := xrayCore.AddOutboundHandler(inst, ob); err != nil {
+			return nil, err
+		}
+	}
+	return inst, nil
 }
 
 func construct(newInstance func() (*xrayCore.Instance, error)) (inst *xrayCore.Instance, err error) {

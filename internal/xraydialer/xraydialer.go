@@ -2,9 +2,9 @@
 
 // Package xraydialer keeps xray's system dialer on the running session's
 // instance. The dialer, the DNS client it resolves through and the outbound
-// manager it hands a dialer proxy to are process globals, which every xray
-// instance overwrites with its own when it is built and leaves behind when it
-// closes; a session's direct outbounds resolve names through them.
+// manager it hands a dialer proxy to are process globals, which xray's own
+// constructor overwrites with the new instance's and which stay when it closes;
+// a session's direct outbounds resolve names through them.
 package xraydialer
 
 import (
@@ -27,7 +27,10 @@ func EndSession(inst *xrayCore.Instance) {
 	instance.EndSession(inst)
 }
 
-// A probe resolves chain tags in its own instance even while a session runs.
+// NewProbe builds an instance beside the running session's, which keeps the
+// system dialer: chain tags are resolved in the instance itself, and Dial looks
+// up what its outbounds would ask that dialer for. Every socket it dials is
+// closed by Close.
 func NewProbe(cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	sockets, err := bindProbeSockets(cfg)
 	if err != nil {
