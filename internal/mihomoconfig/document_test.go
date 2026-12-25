@@ -189,6 +189,18 @@ func TestDocumentOptions(t *testing.T) {
 	}
 }
 
+func TestDocumentRequestTimeout(t *testing.T) {
+	for asked, want := range map[string]string{"5000": "5000", "8000": "8000", "86400000": "8000"} {
+		p, err := ProxyMapFromLink(stored(`{"type":"tuic","token":"pw",` + docServer + `,"request-timeout":` + asked + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(p["request-timeout"]); got != want {
+			t.Errorf("a request timeout of %s = %s, want %s", asked, got, want)
+		}
+	}
+}
+
 func TestDocumentScalars(t *testing.T) {
 	link := stored(`{"type":"vless",` + docUser + `,"server":"example.test","port":443.0,"tls":1,"network":"ws","ws-headers":{"X_Client_ID":7},"n":18446744073709551615,"big":18446744073709551616,"inert":{"notes":"ok"}}`)
 	p, err := ProxyMapFromLink(link)
