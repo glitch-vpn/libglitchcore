@@ -98,6 +98,10 @@ func dialMieru[T io.Closer](ctx context.Context, m *mieruAdapter, md *C.Metadata
 	select {
 	case r := <-results:
 		md.DstIP = own.DstIP
+		if r.err != nil && m.life.Err() != nil {
+			// The client reports a socket closed under it as the server's EOF.
+			r.err = net.ErrClosed
+		}
 		return r.conn, r.err
 	case <-ctx.Done():
 		if m.life.Err() != nil {
