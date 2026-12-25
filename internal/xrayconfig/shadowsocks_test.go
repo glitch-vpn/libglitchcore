@@ -36,9 +36,21 @@ func TestShadowsocks_CarriesItsStream(t *testing.T) {
 func TestShadowsocks_PlainLinkKeepsItsOutbound(t *testing.T) {
 	const server = "ss://aes-256-gcm:fixture@192.0.2.1:443"
 	want, _ := json.Marshal(buildLink(t, server).Config.OutboundConfigs)
-	for _, query := range []string{"/?outline=1", "?type=tcp", "?type=raw&security=none&headerType=none", "?plugin=", "?v2ray-plugin=&gost=", "?uot=1&tfo=1", "?group=x&udp=1"} {
+	for _, query := range []string{"/?outline=1", "?type=tcp", "?type=raw&security=none&headerType=none", "?plugin=", "?v2ray-plugin=&shadow-tls=", "?uot=1&tfo=1", "?group=x&udp=1"} {
 		if got, _ := json.Marshal(buildLink(t, server+query).Config.OutboundConfigs); string(got) != string(want) {
 			t.Errorf("%s: %s, want %s", query, got, want)
+		}
+	}
+}
+
+func TestShadowsocks_NamesGost(t *testing.T) {
+	for _, link := range []string{
+		"ss://aes-256-gcm:pw@192.0.2.1:443?plugin=gost-plugin%3Bmode%3Dwebsocket",
+		"ss://aes-256-gcm:pw@192.0.2.1:443?gost=",
+		storedXray(`{"protocol":"shadowsocks","settings":{"address":"192.0.2.1","port":443,"method":"aes-256-gcm","password":"pw","plugin":"gost-plugin"}}`),
+	} {
+		if _, err := BuildConfigResolvingAtDial(link); err == nil || !strings.Contains(err.Error(), "gost") {
+			t.Errorf("%s: %v", link, err)
 		}
 	}
 }

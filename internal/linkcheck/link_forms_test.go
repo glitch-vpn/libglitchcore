@@ -75,7 +75,7 @@ func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {
 		{"slash and name", "ss://" + userInfo + "@192.0.2.1:8388/#name", ""},
 		{"outline", "ss://" + userInfo + "@192.0.2.1:8388/?outline=1", ""},
 		{"empty plugin", "ss://" + userInfo + "@192.0.2.1:8388/?plugin=", ""},
-		{"empty separate plugins", "ss://" + userInfo + "@192.0.2.1:8388/?v2ray-plugin=&gost=&shadow-tls=", ""},
+		{"empty separate plugins", "ss://" + userInfo + "@192.0.2.1:8388/?v2ray-plugin=&shadow-tls=", ""},
 		{"legacy", "ss://" + legacy + "#n", ""},
 		{"2022 percent-encoded", "ss://2022-blake3-aes-256-gcm:" + key + "@192.0.2.1:8888#Example3", ""},
 		{"IPv6", "ss://" + userInfo + "@[2001:db8::1]:8388/", ""},
@@ -153,17 +153,15 @@ func TestSSSeparatePlugins(t *testing.T) {
 		carry     bool
 	}{
 		{"v2ray-plugin", `{"mode":"websocket","path":"/ws","tls":true}`, true},
-		{"gost", `{"route":"ws","host":"h.test"}`, true},
+		{"gost", `{"route":"ws","port":1,"headers":{}}`, false},
+		{"gost", "", false},
 		{"shadow-tls", `{"address":"192.0.2.1","port":8388,"version":"3","password":"SECRET","host":"h.test"}`, true},
 		{"shadow-tls", `{"address":"192.0.2.2","version":3,"password":"SECRET","host":"h.test"}`, false},
-		{"gost", `{"route":"wss","port":"123"}`, false},
-		{"gost", `{"route":"SECRET"}`, false},
 		{"v2ray-plugin", "SECRET", false},
-		{"gost", "SECRET", false},
 	} {
 		link := base + tc.key + "=" + base64.StdEncoding.EncodeToString([]byte(tc.data))
 		got := Check(Request{Links: []string{link}}).Results[0]
-		if got.Xray.Code != linkverdict.Unsupported || !strings.Contains(got.Xray.Detail, tc.key) || got.Mihomo.Carried != tc.carry || strings.Contains(got.Mihomo.Detail+got.Xray.Detail, "SECRET") {
+		if got.Xray.Code != linkverdict.Unsupported || !strings.Contains(got.Xray.Detail, tc.key) || tc.key == "gost" && !strings.Contains(got.Mihomo.Detail, "gost") || got.Mihomo.Carried != tc.carry || strings.Contains(got.Mihomo.Detail+got.Xray.Detail, "SECRET") {
 			t.Errorf("%s: expected named Xray refusal and mihomo carried=%t", tc.key, tc.carry)
 		}
 	}

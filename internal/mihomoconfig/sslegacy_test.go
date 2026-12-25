@@ -32,7 +32,7 @@ func TestSSProxy_RefusesATransport(t *testing.T) {
 			t.Errorf("%s: %v, %v", query, p["type"], err)
 		}
 	}
-	for _, query := range []string{"", "type=tcp", "type=RAW&security=none&headerType=none", "outline=1", "plugin=", "v2ray-plugin=", "gost="} {
+	for _, query := range []string{"", "type=tcp", "type=RAW&security=none&headerType=none", "outline=1", "plugin=", "v2ray-plugin="} {
 		if _, err := ssProxy(server+query, "n"); err != nil {
 			t.Errorf("%s: %v", query, err)
 		}

@@ -24,7 +24,6 @@ func TestSSPlugins(t *testing.T) {
 		{"v2ray-plugin;tls", "v2ray-plugin", "websocket", "cloudfront.com", "/", true, true},
 		{"v2ray-plugin;mode=websocket;host=edge.test;path=%2Fa%5C%3Bb%3Fx%5C%3D1%5C%2C2;tls;mux=0;", "v2ray-plugin", "websocket", "edge.test", "/a;b?x=1,2", true, false},
 		{"v2ray-plugin;obfs=websocket;obfs-host=edge.test;path=/;tls=false;mux=8", "v2ray-plugin", "websocket", "edge.test", "/", false, true},
-		{"gost;mode=websocket;host=edge.test;path=/ws;tls=false;mux=true", "gost-plugin", "websocket", "edge.test", "/ws", false, true},
 		{"shadow-tls;host=edge.test;password=pw;version=3", "shadow-tls", "", "edge.test", "", false, false},
 	} {
 		p, err := ProxyMapFromLink(base + tt.arg + "#node")
@@ -41,7 +40,7 @@ func TestSSPlugins(t *testing.T) {
 		{"obfs-local;obfs=http;path=/other", "path"}, {"obfs;obfs=tls;path=/", "path"}, {"gost-plugin", "gost-plugin"},
 		{"kcptun", "kcptun"}, {"v2ray-plugin;mode=quic", "mode"}, {"v2ray-plugin;mux=bad", "mux"}, {"obfs-local;obfs=bad", "obfs"},
 		{"v2ray-plugin;certRaw=SECRET", "certRaw"}, {"v2ray-plugin;tls;key=SECRET", "key"}, {"shadow-tls;host=edge.test;password=SECRET;version=9", "version"},
-		{"gost;path=/;unsupported-flag=SECRET", "unsupported-flag"}, {"obfs-local;obfs=http;obfs=tls", "obfs"},
+		{"v2ray-plugin;path=/;unsupported-flag=SECRET", "unsupported-flag"}, {"gost;mode=websocket", "gost"}, {"obfs-local;obfs=http;obfs=tls", "obfs"},
 	} {
 		_, err := CheckLink(base+tt[0], "")
 		v := linkverdict.From(false, err)
