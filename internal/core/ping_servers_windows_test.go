@@ -4,12 +4,12 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"slices"
-	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -33,7 +33,7 @@ func blocked(t *testing.T, by bool) {
 	t.Helper()
 	previous := blockHoldsThisProcess
 	t.Cleanup(func() { blockHoldsThisProcess = previous })
-	blockHoldsThisProcess = func() bool { return by }
+	blockHoldsThisProcess = func(context.Context) bool { return by }
 }
 
 func resultErrors(results []pinger.Result) []string {
@@ -133,25 +133,55 @@ func TestAStartHereEndsTheServicesRun(t *testing.T) {
 	}
 }
 
-func TestABlockIsKnownByTheRefusalOfASocket(t *testing.T) {
-	previous := farDialer
-	t.Cleanup(func() { farDialer = previous })
-	for _, c := range []struct {
+// The refusals are simulated. TestWFPABlockIsKnownByItsRefusal has Windows
+// itself refuse, by a filter for the two addresses; a machine under the whole
+// block with its service stopped is walked by hand.
+func TestABlockIsKnownByTheRefusalOfAConnection(t *testing.T) {
+	previous := dialFar
+	t.Cleanup(func() { dialFar = previous })
+	silent, connected := errors.New("silent"), error(nil)
+	refused, noRoute, noFamily := error(windows.WSAEACCES), error(windows.WSAENETUNREACH), error(windows.WSAEAFNOSUPPORT)
+	for name, c := range map[string]struct {
 		ipv4, ipv6 error
 		held       bool
 	}{
-		{windows.WSAEACCES, windows.WSAENETUNREACH, true},
-		{windows.WSAENETUNREACH, windows.WSAEACCES, true},
-		{windows.WSAENETUNREACH, windows.WSAENETUNREACH, false},
+		"a block":                       {refused, refused, true},
+		"a block, IPv4 only":            {refused, noRoute, true},
+		"a block, IPv6 off":             {refused, noFamily, true},
+		"a block, IPv6 only":            {noRoute, refused, true},
+		"no block":                      {silent, silent, false},
+		"no block, IPv4 only":           {silent, noRoute, false},
+		"no block, IPv6 only":           {noRoute, silent, false},
+		"a tunnel that takes any":       {connected, noRoute, false},
+		"a firewall that closes IPv6":   {silent, refused, false},
+		"a firewall that closes IPv4":   {refused, connected, false},
+		"a machine without any network": {noRoute, noRoute, false},
 	} {
-		farDialer.Control = func(network, _ string, _ syscall.RawConn) error {
-			if network == "udp4" {
-				return os.NewSyscallError("connect", c.ipv4)
+		t.Run(name, func(t *testing.T) {
+			dialFar = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if network != "tcp" {
+					t.Errorf("asked over %s", network)
+				}
+				err := c.ipv4
+				if address == "[2001:db8::1]:443" {
+					err = c.ipv6
+				}
+				switch err {
+				case connected:
+					here, there := net.Pipe()
+					_ = there.Close()
+					return here, nil
+				case silent:
+					<-ctx.Done()
+					err = ctx.Err()
+				default:
+					err = os.NewSyscallError("connectex", err)
+				}
+				return nil, &net.OpError{Op: "dial", Net: network, Err: err}
 			}
-			return os.NewSyscallError("connect", c.ipv6)
-		}
-		if blockHoldsThisProcess() != c.held {
-			t.Errorf("%v, %v: held %v", c.ipv4, c.ipv6, !c.held)
-		}
+			if held := blockHoldsThisProcess(context.Background()); held != c.held {
+				t.Errorf("held %v", held)
+			}
+		})
 	}
 }
