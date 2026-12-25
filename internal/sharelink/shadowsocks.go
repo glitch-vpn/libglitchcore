@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -105,12 +104,30 @@ func ParseShadowsocks(link string) (Shadowsocks, error) {
 	return s, nil
 }
 
-// WithoutPlugin refuses a server behind a SIP003 plugin.
-func (s Shadowsocks) WithoutPlugin() error {
-	if slices.ContainsFunc(s.Params["plugin"], func(v string) bool { return v != "" }) {
-		return linkverdict.New(linkverdict.Unsupported, "Shadowsocks plugins are not supported")
+// Plugin is the parameter that puts the server behind a plugin, and its
+// settings. SIP002 has one parameter for all; Shadowrocket names some apart.
+func (s Shadowsocks) Plugin() (key, settings string, err error) {
+	for _, k := range []string{"plugin", "shadow-tls", "v2ray-plugin", "gost"} {
+		for _, v := range s.Params[k] {
+			if v == "" {
+				continue
+			}
+			if key != "" {
+				return "", "", linkverdict.New(linkverdict.Unsupported, "more than one Shadowsocks plugin")
+			}
+			key, settings = k, v
+		}
 	}
-	return nil
+	return key, settings, nil
+}
+
+// WithoutPlugin refuses a server behind a plugin.
+func (s Shadowsocks) WithoutPlugin() error {
+	key, _, err := s.Plugin()
+	if err == nil && key != "" {
+		err = linkverdict.New(linkverdict.Unsupported, "unsupported Shadowsocks "+key)
+	}
+	return err
 }
 
 func decodeShadowsocksBase64(s string) (string, error) {
