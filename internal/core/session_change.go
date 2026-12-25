@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"regexp"
 	"runtime"
+	"strings"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
+	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
 // sessionSwapOption asks EngineStart to put the session in the place of the
@@ -20,6 +22,13 @@ const sessionSwapIDOption = "swapId"
 // A change with it is made of that session alone and never takes the place of
 // another change.
 const sessionSwapOfOption = "swapOf"
+
+// sessionSwapMayLackOption is for a change nobody asked for, which must not cost
+// the user a rule: the geo lists the new session may go without, by
+// routing.GeoListName and with commas between them. Where it would go without
+// another one the change fails and the running session is not touched. Only the
+// client knows which list of a new file is one that is out already.
+const sessionSwapMayLackOption = "swapMayLack"
 
 var validSwapID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 
@@ -36,7 +45,9 @@ const (
 	swapFailed    = "failed"
 
 	// swapFailedStart: the new session did not start; text says why.
-	swapFailedStart     = "start"
+	swapFailedStart = "start"
+	// swapFailedRules: refused by sessionSwapMayLackOption.
+	swapFailedRules     = "rules"
 	swapFailedRestore   = "restore"
 	swapFailedInterface = "interface"
 	// swapSuperseded: another change was asked for.
@@ -65,13 +76,18 @@ type sessionChange struct {
 	geoAssetsDir     string
 	ownTraffic       *owntraffic.Policy
 	invalid          string
+	mayLack          []string // nil for a change that may lack any list
 	// of is the mark of the only session the change is for, nil for whichever
 	// runs.
 	of *string
 }
 
 func newSessionChange(engine string, opts map[string]string) *sessionChange {
-	return &sessionChange{id: opts[sessionSwapIDOption], engine: engine, of: sessionSwapOf(opts)}
+	change := &sessionChange{id: opts[sessionSwapIDOption], engine: engine, of: sessionSwapOf(opts)}
+	if lists, given := opts[sessionSwapMayLackOption]; given {
+		change.mayLack = strings.Split(lists, ",")
+	}
+	return change
 }
 
 func sessionSwapOf(opts map[string]string) *string {
@@ -186,6 +202,9 @@ func (x *CoreController) emitSessionSwap(event sessionSwapEvent) {
 type changingEngine interface {
 	links(config string) ([]string, error)
 	startOnTunnel(x *CoreController, s *engineSession) (engineRun, error)
+	// readGeoListBeside reads a list of the folder in xray.location.asset and
+	// leaves alone what the running session of either engine reads.
+	readGeoListBeside(kind routing.MatchKind, value string) error
 }
 
 // changeSession answers a start with sessionSwapOption. glitchCoreResultReplace
@@ -253,7 +272,7 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 	x.change = change
 	x.emitSessionSwap(change.event(swapSwitching, "", ""))
 	if change.invalid != "" && s.parkedTraffic.Load() == nil {
-		x.failChange(change, change.invalid)
+		x.failChange(change, swapFailedStart, change.invalid)
 		endReplaceHold("the change was refused")
 		return glitchCoreResultError
 	}
@@ -273,10 +292,10 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 }
 
 // Caller holds turn.
-func (x *CoreController) failChange(change *sessionChange, message string) {
+func (x *CoreController) failChange(change *sessionChange, reason, message string) {
 	logfmt.Errorf("%s", message)
 	x.change = nil
-	x.emitSessionSwap(change.event(swapFailed, swapFailedStart, message))
+	x.emitSessionSwap(change.event(swapFailed, reason, message))
 }
 
 // Tests can hold a change at each step.

@@ -260,7 +260,8 @@ func callEngineStart(id string, request EngineStartRequest, expectedProcess uint
 // serviceSessionChange is a start with sessionSwapOption, and its result. A
 // service that does not know the option would answer it as a start over a
 // running session, "already running", so it is asked first. One that does not
-// know sessionSwapOfOption would change whichever session runs.
+// know sessionSwapOfOption would change whichever session runs, and one that
+// does not know sessionSwapMayLackOption could cost the user a rule.
 func serviceSessionChange(id string, request EngineStartRequest) (int32, error) {
 	pong, err := callServiceWithin(serviceAnswerLimit, "ping", nil)
 	if err != nil {
@@ -269,11 +270,15 @@ func serviceSessionChange(id string, request EngineStartRequest) (int32, error) 
 	var service struct {
 		SessionSwapID bool `json:"sessionSwapId"`
 		SessionSwapOf bool `json:"sessionSwapOf"`
+		MayLack       bool `json:"sessionSwapMayLack"`
 	}
 	if err := json.Unmarshal(pong.Data, &service); err != nil || !service.SessionSwapID {
 		return glitchCoreResultReplace, nil
 	}
 	if _, named := request.Opts[sessionSwapOfOption]; named && !service.SessionSwapOf {
+		return glitchCoreResultReplace, nil
+	}
+	if _, bound := request.Opts[sessionSwapMayLackOption]; bound && !service.MayLack {
 		return glitchCoreResultReplace, nil
 	}
 	resp, err := callEngineStart(id, request, pong.processID)

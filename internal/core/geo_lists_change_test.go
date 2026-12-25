@@ -3,6 +3,7 @@
 package core
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -96,6 +97,67 @@ func TestSessionChange_SaysWhichGeoListsAreLeftOut(t *testing.T) {
 			if got := heard.last(); got != "[]" {
 				t.Errorf("a change onto readable files says %s", got)
 			}
+		})
+	}
+}
+
+// A change nobody asked for does not cost the running session a rule, nor its
+// connections, where as many lists are out of the new one too. A list the client
+// says may be out does not hold it up, nor what is broken in a list outside the
+// part a rule reads.
+func TestSessionChange_ThatMayLackOnlyGivenListsKeepsTheOthers(t *testing.T) {
+	for _, pair := range changePairs {
+		t.Run(pair[0]+" to "+pair[1], func(t *testing.T) {
+			folder := brokenGeoFolder(t)
+			r := newChangeRig(t, pair[0], pair[1])
+			heard := listenForLeftOut(t, r)
+			ask := func(engine, server, tiers string, mayLack ...string) {
+				t.Helper()
+				request := r.request(server)
+				request.Opts["geoAssetsDir"] = folder
+				request.Opts["routingTiers"] = tiers
+				if mayLack != nil {
+					request.Opts[sessionSwapMayLackOption] = strings.Join(mayLack, ",")
+				}
+				if result := r.x.engineStart(engine, request); result != glitchCoreResultSuccess {
+					t.Fatalf("change = %d", result)
+				}
+			}
+			before := r.events.checkpoint()
+			ask(pair[0], "A", `[{"direct":["203.0.113.20/32","geosite:good","geosite:text"]}]`)
+			r.waitForChange(t, before, pair[0])
+			r.waitForLink(t)
+			session := r.x.current.Load()
+			open, err := r.dial(netip.AddrPortFrom(changeTestProxied, r.nextPort()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer open.Close()
+			if _, _, err := askAnswering(open, "first"); err != nil {
+				t.Fatal(err)
+			}
+
+			r.events.forget()
+			ask(pair[1], "B", `[{"direct":["203.0.113.20/32","geosite:good","geoip:cut"]}]`, "geosite:text")
+			r.events.waitFor(t, swapFailed, 1)
+			way := pair[0] + ">" + pair[1]
+			r.requireEvents(t, "switching "+way, "failed "+way+" "+swapFailedRules)
+			if r.x.current.Load() != session || session.over.Load() {
+				t.Fatal("the session was exchanged")
+			}
+			if got := heard.last(); got != "[geosite:text]" {
+				t.Errorf("the session that goes on says %s", got)
+			}
+			if _, _, err := askAnswering(open, "second"); err != nil {
+				t.Errorf("the open connection did not go on: %v", err)
+			}
+			r.requireCarries(t, "A")
+
+			before = r.events.checkpoint()
+			ask(pair[1], "B", `[{"direct":["203.0.113.20/32","geosite:mixed@whole","geosite:zero@whole","geosite:text"]}]`, "geosite:text")
+			r.waitForChange(t, before, pair[1])
+			r.waitForLink(t)
+			r.requireCarries(t, "B")
 		})
 	}
 }
