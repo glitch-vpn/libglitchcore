@@ -49,7 +49,7 @@ func TestAProbesInstanceIsXraysOwn(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer theirs.Close()
-			ours, err := NewProbe(config(t))
+			ours, err := NewProbe(config(t), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +78,7 @@ func TestAProbesInstanceIsXraysOwn(t *testing.T) {
 func TestAProbeLacksNoDependency(t *testing.T) {
 	config := pingConfig(t)
 	config.App = append(config.App, serial.ToTypedMessage(&router.Config{BalancingRule: []*router.BalancingRule{{Tag: "b", OutboundSelector: []string{"proxy"}, Strategy: "leastping"}}}))
-	if inst, err := NewProbe(config); err == nil {
+	if inst, err := NewProbe(config, nil); err == nil {
 		_ = Close(inst)
 		t.Error("a balancer with no observatory was built")
 	}

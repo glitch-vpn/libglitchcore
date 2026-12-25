@@ -147,7 +147,7 @@ func TestCheckLinkLaterHopMatchesChainBuild(t *testing.T) {
 			prof.Targets.Servers[1].Link = tt.link
 			cfg, err := BuildConfig([]string{namedPoolLink}, Inbound{MixedPort: 17890}, Options{}, prof)
 			if !tt.later {
-				if !errors.Is(err, errEchLookup) {
+				if !errors.Is(err, ErrECHLookup) {
 					t.Fatalf("chain build error = %v, want ECH refusal", err)
 				}
 				return

@@ -49,7 +49,7 @@ func TestSudokuTablesGoWithTheInstanceThatBuiltThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance.StripLogApp(built)
-	inst, err := NewProbe(built)
+	inst, err := NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestSudokuTablesOfARunningSessionOutliveAPing(t *testing.T) {
 	}
 
 	closeAsPing := func(sockets *InstanceSockets) {
-		inst, err := NewProbe(&xrayCore.Config{})
+		inst, err := NewProbe(&xrayCore.Config{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

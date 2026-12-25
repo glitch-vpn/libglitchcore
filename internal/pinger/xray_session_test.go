@@ -92,7 +92,7 @@ func TestPingKeepsTheSessionsDirectDials(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	dial, release, err := openXrayDialer(ctx, "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:1?type=tcp&security=none#ping", false)
+	dial, release, err := openXrayDialer(ctx, "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:1?type=tcp&security=none#ping", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -44,7 +44,7 @@ func TestProbeHTTPChainDoesNotShareTheDestinationCache(t *testing.T) {
 	proxy := &xrayHTTP.ClientConfig{Server: &protocol.ServerEndpoint{Address: xrayNet.NewIPOrDomain(server), Port: 443}}
 	stream := &internet.StreamConfig{SocketSettings: &internet.SocketConfig{DialerProxy: "relay"}}
 	ob := &xrayCore.OutboundHandlerConfig{ProxySettings: serial.ToTypedMessage(proxy), SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{StreamSettings: stream})}
-	sockets, err := bindProbeSockets(&xrayCore.Config{Outbound: []*xrayCore.OutboundHandlerConfig{ob}})
+	sockets, err := bindProbeSockets(&xrayCore.Config{Outbound: []*xrayCore.OutboundHandlerConfig{ob}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

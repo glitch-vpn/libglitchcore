@@ -30,18 +30,18 @@ var udpProxyTypes = []any{"hysteria2", "tuic", "wireguard", "ssr", "mieru"}
 // asked of, through the hop before it, when the caller names none.
 const DefaultHopResolver = "1.1.1.1:53"
 
-var errEchLookup = linkverdict.New(linkverdict.Unsafe, "a later hop must provide its ECH config list so the lookup does not bypass the preceding hop")
+var ErrECHLookup = linkverdict.New(linkverdict.Unsafe, "a later hop must provide its ECH config list so the lookup does not bypass the preceding hop")
 
 // refuseEchLookup: ech=1 with no config list makes mihomo look the name up
 // with its own resolver.
 func refuseEchLookup(proxy map[string]any) error {
 	for _, key := range []string{"xhttp-opts", "download-settings", "plugin-opts"} {
 		if nested, ok := proxy[key].(map[string]any); ok && refuseEchLookup(nested) != nil {
-			return errEchLookup
+			return ErrECHLookup
 		}
 	}
 	if ech, ok := proxy["ech-opts"].(map[string]any); ok && ech["enable"] == true && (ech["config"] == nil || ech["config"] == "") {
-		return errEchLookup
+		return ErrECHLookup
 	}
 	return nil
 }
@@ -150,7 +150,9 @@ func (h *resolvingHop) open(ctx context.Context) (C.Proxy, error) {
 	stop := context.AfterFunc(h.life, cancel)
 	defer stop()
 	settings := maps.Clone(h.settings)
-	if err := resolveLaterHop(ctx, settings, h.via, h.resolver); err != nil {
+	if err := resolveUDPServers(settings, func(host string) (netip.Addr, error) {
+		return lookupThrough(ctx, h.via, h.resolver, host)
+	}); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -186,7 +188,10 @@ func hopLookups(proxy map[string]any) (server, upload, download bool) {
 	return server, xhttp != nil && isXHTTPH3(proxy["alpn"]) && namesAHost(proxy), isXHTTPH3(ds["alpn"]) && namesAHost(ds)
 }
 
-func resolveLaterHop(ctx context.Context, proxy map[string]any, via C.Dialer, resolver string) error {
+// resolveUDPServers gives a proxy the addresses lookup finds in place of the
+// names it would dial over UDP, which mihomo looks up with its own resolver. A
+// name TLS verifies stays.
+func resolveUDPServers(proxy map[string]any, lookup func(host string) (netip.Addr, error)) error {
 	udpHop, udpUpload, udpDownload := hopLookups(proxy)
 	// Nested maps also belong to the settings saved for the next network reset.
 	var download map[string]any
@@ -208,9 +213,9 @@ func resolveLaterHop(ctx context.Context, proxy map[string]any, via C.Dialer, re
 			return nil
 		}
 		if _, ok := answers[host]; !ok {
-			addr, err := lookupThrough(ctx, via, resolver, host)
+			addr, err := lookup(host)
 			if err != nil {
-				return fmt.Errorf("resolve the hop's host through the hop before it: %w", err)
+				return fmt.Errorf("resolve the server's name: %w", err)
 			}
 			answers[host] = addr.String()
 		}
@@ -341,8 +346,8 @@ func queryThrough(ctx context.Context, via C.Dialer, resolver, host string, qtyp
 	return netip.Addr{}, errors.New("no address in the answer")
 }
 
-func buildHops(hops []map[string]any) (C.Proxy, func() error, error) {
-	var via C.Dialer
+// buildHops chains the hops. The first one dials by via, mihomo's own way for nil.
+func buildHops(hops []map[string]any, via C.Dialer) (C.Proxy, func() error, error) {
 	var built []C.Proxy
 	closeAll := func() error {
 		var err error
@@ -351,13 +356,13 @@ func buildHops(hops []map[string]any) (C.Proxy, func() error, error) {
 		}
 		return err
 	}
-	for _, hop := range hops {
+	for i, hop := range hops {
 		proxy, err := parseAdapter(hop, via)
 		if err != nil {
 			closeAll()
 			return nil, nil, err
 		}
-		if via != nil {
+		if i > 0 {
 			bindHop(proxy, hop, via, DefaultHopResolver)
 		}
 		built = append(built, proxy)

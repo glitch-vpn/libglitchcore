@@ -92,9 +92,9 @@ func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, serve
 }
 
 // bindProbeSockets marks every outbound's sockets as the instance's own.
-func bindProbeSockets(cfg *xrayCore.Config) (*InstanceSockets, error) {
+func bindProbeSockets(cfg *xrayCore.Config, route SocketRoute) (*InstanceSockets, error) {
 	s := newInstanceSockets()
-	if err := s.markOutbounds(cfg, instanceSocketDial{sockets: s}, nil, func(string) bool { return true }); err != nil {
+	if err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: route}, nil, func(string) bool { return true }); err != nil {
 		s.Close()
 		return nil, err
 	}

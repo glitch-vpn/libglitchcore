@@ -74,7 +74,7 @@ func startedInstance(t *testing.T, linkFormat string) (*xrayCore.Instance, *inte
 		t.Fatal(err)
 	}
 	instance.StripLogApp(built)
-	inst, err := NewProbe(built)
+	inst, err := NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

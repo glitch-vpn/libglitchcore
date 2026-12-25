@@ -114,7 +114,7 @@ func TestXrayManagedChainSendsNamedAndNumericSecondHopThroughTheFirst(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xraydialer.NewProbe(built)
+	inst, err := xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestXrayManagedChainCarriesUDPThroughPreviousHop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xraydialer.NewProbe(built)
+	inst, err := xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestXrayManagedUnmanageableOutboundFailsAloneAndSessionStarts(t *testing.T)
 	if err != nil {
 		t.Fatalf("xray Build = %v", err)
 	}
-	inst, err := xraydialer.NewProbe(built)
+	inst, err := xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +599,7 @@ func TestXrayManagedSocks5UDPRelaySurvivesQuietOneWayTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xraydialer.NewProbe(built)
+	inst, err := xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

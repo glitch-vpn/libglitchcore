@@ -4,11 +4,14 @@ package pinger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
+	"github.com/metacubex/mihomo/component/dialer"
 	C "github.com/metacubex/mihomo/constant"
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
@@ -18,8 +21,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 )
 
-func openMihomoDialer(_ context.Context, link string, _ bool) (dialFunc, func(), error) {
-	proxy, err := mihomoconfig.OpenProxy(link)
+func openMihomoDialer(ctx context.Context, link string, way Way, _ bool) (dialFunc, func(), error) {
+	proxy, err := openMihomoProxy(ctx, link, way)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -39,6 +42,51 @@ func openMihomoDialer(_ context.Context, link string, _ bool) (dialFunc, func(),
 		return proxy.DialContext(dialCtx, md)
 	}
 	return dial, func() { _ = proxy.Close() }, nil
+}
+
+func openMihomoProxy(ctx context.Context, link string, way Way) (C.Proxy, error) {
+	if way == nil {
+		return mihomoconfig.OpenProxy(link)
+	}
+	proxy, err := mihomoconfig.OpenProxyBy(link, mihomoWay{way}, func(host string) (netip.Addr, error) {
+		address, _, err := way(ctx, host)
+		return address, err
+	})
+	if errors.Is(err, mihomoconfig.ErrECHLookup) {
+		return nil, ErrNotMeasured // public resolvers would be asked for its ECH list
+	}
+	return proxy, err
+}
+
+// mihomoWay opens the sockets of a proxy the way its Way says.
+type mihomoWay struct{ way Way }
+
+func (w mihomoWay) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	server, interfaceName, err := w.way(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	address = net.JoinHostPort(server.String(), port)
+	if interfaceName == "" {
+		// Mihomo's dialer would bind it to the interface of the session's.
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	return dialer.DialContext(ctx, network, address, dialer.WithInterface(interfaceName))
+}
+
+func (w mihomoWay) ListenPacket(ctx context.Context, network, address string, server netip.AddrPort) (net.PacketConn, error) {
+	_, interfaceName, err := w.way(ctx, server.Addr().Unmap().String())
+	if err != nil {
+		return nil, err
+	}
+	if interfaceName == "" {
+		return (&net.ListenConfig{}).ListenPacket(ctx, network, address)
+	}
+	return dialer.ListenPacket(ctx, network, address, server, dialer.WithInterface(interfaceName))
 }
 
 func init() {

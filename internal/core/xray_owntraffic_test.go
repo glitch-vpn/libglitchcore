@@ -898,7 +898,7 @@ func TestXrayManagedActiveServerSelfRecursionFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err = xraydialer.NewProbe(built)
+	inst, err = xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -976,7 +976,7 @@ func TestXrayManagedActiveServerMuxSelfRecursionFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err = xraydialer.NewProbe(built)
+	inst, err = xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1051,7 +1051,7 @@ func TestXrayManagedActiveServerGRPCSelfRecursionFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err = xraydialer.NewProbe(built)
+	inst, err = xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1149,7 +1149,7 @@ func TestXrayManagedLegitimateMuxWorkerJoinsInFlightResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xraydialer.NewProbe(built)
+	inst, err := xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1608,7 +1608,7 @@ func TestXrayManagedFirstHopAnswerKeptAcrossZeroTTLAndDialRetries(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := xraydialer.NewProbe(built)
+	inst, err := xraydialer.NewProbe(built, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
