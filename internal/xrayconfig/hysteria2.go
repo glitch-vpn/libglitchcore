@@ -30,7 +30,7 @@ func outboundFromHysteria2(link, tag string, resolve dialResolver) (*xrayConf.Ou
 	if err != nil {
 		return nil, "", NotCarriedError{err}
 	}
-	address, err := resolve(l.Host)
+	address, err := resolve(l.Host, false)
 	if err != nil {
 		return nil, "", err
 	}

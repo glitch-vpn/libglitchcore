@@ -306,7 +306,7 @@ func documentOutbound(item fields, tag string, resolve dialResolver) (*xrayConf.
 			return nil, "", false, err
 		}
 	}
-	addr, err := resolve(host)
+	addr, err := resolve(host, false)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -395,7 +395,7 @@ func wireGuardDocument(settings fields, tag string, s *xrayConf.StreamConfig, re
 	if err != nil || host == "" || perr != nil || p == 0 {
 		return nil, "", false, errDocumentSettings
 	}
-	addr, err := resolve(host)
+	addr, err := resolve(host, true)
 	if err != nil {
 		return nil, "", false, err
 	}

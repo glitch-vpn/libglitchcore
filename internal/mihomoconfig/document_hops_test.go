@@ -146,7 +146,7 @@ func TestDocumentCancelDNSRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	first, err := OpenProxy(startFirstHop(t))
+	first, err := OpenProxy(startFirstHop(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
