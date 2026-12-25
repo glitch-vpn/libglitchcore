@@ -11,7 +11,7 @@ import (
 // Check before weak decoding narrows numbers. Some values size buffers or
 // worker pools in constructors, others only on the first dial.
 var documentLimits = map[string]int{
-	"alterid": 4096, "max-early-data": 1 << 20, "max-connections": 256, "max-streams": 65535, "min-streams": 65535,
+	"alterid": maxAlterID, "max-early-data": 1 << 20, "max-connections": 256, "max-streams": 65535, "min-streams": 65535,
 	"ping-interval": 86400, "min-idle-session": 256, "idle-session-timeout": 86400, "idle-session-check-interval": 86400,
 	"recv-window": 256 << 20, "recv-window-conn": 256 << 20, "max-stream-receive-window": 256 << 20, "initial-stream-receive-window": 256 << 20,
 	"max-connection-receive-window": 256 << 20, "initial-connection-receive-window": 256 << 20,

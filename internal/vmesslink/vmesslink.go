@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 )
 
@@ -317,6 +318,20 @@ func skipsDownloadCheck(raw json.RawMessage) bool {
 	}
 	_ = json.Unmarshal(raw, &download)
 	return download.TLSSettings.AllowInsecure
+}
+
+// Cipher is what the engines encrypt with for the cipher a server names. The
+// client chooses it and tells the server, and Xray's server closes a connection
+// under none, zero or aes-128-cfb, which its own client sends as auto. A name
+// that promises another cipher is refused, never weakened.
+func Cipher(name string) (string, error) {
+	switch name = strings.ToLower(strings.TrimSpace(name)); name {
+	case "", "auto", "none", "zero", "aes-128-cfb":
+		return "auto", nil
+	case "aes-128-gcm", "chacha20-poly1305":
+		return name, nil
+	}
+	return "", linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
 }
 
 // normalizeNetwork puts the network under its one name and lowercases the

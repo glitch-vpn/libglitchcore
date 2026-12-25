@@ -20,6 +20,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/mierulink"
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
+	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
 
 var documentNetworks = map[string][]string{
@@ -386,6 +387,13 @@ func documentServer(p map[string]any, protocol, fp string) error {
 		}
 	}
 	if protocol == "vmess" || protocol == "vless" {
+	if protocol == "vmess" {
+		cipher, err := vmesslink.Cipher(textOption(p["cipher"]))
+		if err != nil {
+			return err
+		}
+		p["cipher"] = cipher
+	}
 		switch p["packet-encoding"] {
 		case nil, "", "none", "xudp", "packet", "packetaddr":
 		default:

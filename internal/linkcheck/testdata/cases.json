@@ -763,7 +763,7 @@
   {
     "name": "vmess-legacy-alter-id",
     "link": "vmess://eyJ2IjoiMiIsInBzIjoiZml4dHVyZSIsImFkZCI6InZwbi5leGFtcGxlLm9yZyIsInBvcnQiOiI0NDMiLCJpZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImFpZCI6IjEiLCJuZXQiOiJ0Y3AiLCJ0bHMiOiJ0bHMifQ",
-    "xrayCarried": false,
+    "xrayCarried": true,
     "mihomoCarried": true
   },
   {

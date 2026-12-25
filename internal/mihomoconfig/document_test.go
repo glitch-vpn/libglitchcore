@@ -125,6 +125,22 @@ func TestDocumentChain(t *testing.T) {
 	}
 }
 
+func TestVmess_LinkAndDocumentSendOneCipher(t *testing.T) {
+	for named, sent := range map[string]string{
+		"none": "auto", "zero": "auto", "aes-128-cfb": "auto", "aes-128-gcm": "aes-128-gcm", " ChaCha20-Poly1305 ": "chacha20-poly1305",
+	} {
+		for _, link := range []string{
+			vmessShared(t, map[string]any{"scy": named, "aid": maxAlterID}),
+			stored(`{` + docServer + `,"type":"vmess",` + docUser + `,"alterId":4096,"cipher":"` + named + `"}`),
+		} {
+			p, err := ProxyMapFromLink(link)
+			if err != nil || p["cipher"] != sent {
+				t.Errorf("%q is sent as %v, want %s: %v", named, p["cipher"], sent, err)
+			}
+		}
+	}
+}
+
 func TestDocumentOptions(t *testing.T) {
 	const vless = `"type":"vless",` + docUser
 	for _, tc := range []struct{ settings, key string }{
@@ -146,6 +162,8 @@ func TestDocumentOptions(t *testing.T) {
 		{`"type":"vmess","network":"mekya","mekya-opts":{"kcp":{"tti":1001}}`, "tti"},
 		{`"type":"vmess","network":"mkcp"`, "mKCP"},
 		{`"type":"vmess","network":"kcp"`, "mKCP"},
+		{`"type":"vmess","cipher":"aes-256-gcm"`, "cipher"},
+		{`"type":"vmess","alterId":4097`, "alterid"},
 		{`"type":"ss","password":1,"cipher":"aes-256-gcm","plugin":"gost-plugin","plugin-opts":{"mode":"websocket"}`, "gost-plugin"},
 		{vless + `,"tls":true,"ech-opts":{"enable":true,"config":"AAAA"}`, "ECH"},
 		{vless + `,"network":"xhttp","tls":true,"xhttp-opts":{"download-settings":{"ech-opts":{"enable":true,"config":"AAAA"}}}`, "ECH"},

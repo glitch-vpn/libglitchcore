@@ -18,6 +18,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
+	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 	"github.com/glitch-vpn/libglitchcore/internal/xhttplink"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
@@ -234,6 +235,11 @@ func documentOutbound(item fields, tag string, resolve dialResolver) (*xrayConf.
 						take(mux, key)
 					}
 				}
+			}
+		}
+		if protocol == "vmess" {
+			if settings["security"], err = vmesslink.Cipher(fmt.Sprint(cmp.Or(take(settings, "security"), any("")))); err != nil {
+				return nil, "", false, err
 			}
 		}
 		if protocol == "vless" {

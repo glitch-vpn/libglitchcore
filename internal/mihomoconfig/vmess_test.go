@@ -60,7 +60,7 @@ func TestVmessProxy(t *testing.T) {
 		{
 			name: "shared_json_legacy_alter_id",
 			link: vmessShared(t, map[string]any{"aid": "64", "scy": "aes-128-cfb"}),
-			want: map[string]any{"alterId": 64, "cipher": "aes-128-cfb", "network": "tcp", "tls": nil},
+			want: map[string]any{"alterId": 64, "cipher": "auto", "network": "tcp", "tls": nil},
 		},
 		{
 			name: "shared_json_tcp_http_header",
@@ -79,7 +79,7 @@ func TestVmessProxy(t *testing.T) {
 			name: "uri_grpc_pinned",
 			link: "vmess://" + testUUID + "@203.0.113.5:8443?type=grpc&serviceName=svc&security=tls&encryption=none&pcs=" + testCertPin + "&packetEncoding=packet#URI",
 			want: map[string]any{
-				"network": "grpc", "grpc-opts": map[string]any{"grpc-service-name": "svc"}, "cipher": "none",
+				"network": "grpc", "grpc-opts": map[string]any{"grpc-service-name": "svc"}, "cipher": "auto",
 				"fingerprint": testCertPin, "packet-addr": true, "xudp": nil, "port": 8443,
 			},
 		},
@@ -108,6 +108,7 @@ func TestVmessProxy(t *testing.T) {
 
 func TestVmessProxy_Refuses(t *testing.T) {
 	cases := map[string]string{
+		"alter_id":       vmessShared(t, map[string]any{"aid": maxAlterID + 1}),
 		"unknown_cipher": vmessShared(t, map[string]any{"scy": "aes-256-cfb"}),
 		"kcp":            vmessShared(t, map[string]any{"net": "kcp"}),
 		"quic":           vmessShared(t, map[string]any{"net": "quic"}),

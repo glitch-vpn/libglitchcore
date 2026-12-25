@@ -20,13 +20,13 @@ func TestMeasurePinnedXrayDoesNotFallBackToMihomo(t *testing.T) {
 	if fallback == nil || fallback.engine != "mihomo" || !hasLinkEngine("xray") {
 		t.Skip("needs xray and the mihomo fallback")
 	}
-	legacy := vmessLink(1, `"aid":"2","net":"tcp","type":"none","tls":""`)
+	h2Link := vmessLink(1, `"net":"h2","tls":"tls"`)
 
-	got := Measure(Request{Engine: "xray", Links: []string{legacy}, TimeoutMs: 1500})[0]
+	got := Measure(Request{Engine: "xray", Links: []string{h2Link}, TimeoutMs: 1500})[0]
 	if got.Engine != "xray" || got.Alive || got.Error == "" {
 		t.Fatalf("pinned xray result = %+v, want a failure reported on xray", got)
 	}
-	if unpinned := Measure(Request{Links: []string{legacy}, TimeoutMs: 1500})[0]; unpinned.Engine != "mihomo" {
+	if unpinned := Measure(Request{Links: []string{h2Link}, TimeoutMs: 1500})[0]; unpinned.Engine != "mihomo" {
 		t.Errorf("unpinned engine = %q, want mihomo", unpinned.Engine)
 	}
 }

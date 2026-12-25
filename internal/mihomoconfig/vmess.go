@@ -2,7 +2,6 @@ package mihomoconfig
 
 import (
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -11,8 +10,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
 
-// The ciphers mihomo's VMess client (sing-vmess) accepts.
-var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero", "aes-128-cfb"}
+// mihomo's client derives as many IDs as the alterId says.
+const maxAlterID = 4096
 
 // vmessProxy takes both link forms vmesslink reads. The transports are the
 // ones mihomo's own converter maps: tcp (with or without the HTTP header),
@@ -25,9 +24,12 @@ func vmessProxy(link, name string) (map[string]any, error) {
 	if l.ID == "" || l.Host == "" {
 		return nil, linkverdict.New(linkverdict.Malformed, "missing VMess user ID or server host")
 	}
-	cipher := strings.ToLower(l.Cipher)
-	if !slices.Contains(vmessCiphers, cipher) {
-		return nil, linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
+	if l.AlterID > maxAlterID {
+		return nil, linkverdict.New(linkverdict.Invalid, "invalid mihomo alterid")
+	}
+	cipher, err := vmesslink.Cipher(l.Cipher)
+	if err != nil {
+		return nil, err
 	}
 	q := l.Params
 	p := map[string]any{

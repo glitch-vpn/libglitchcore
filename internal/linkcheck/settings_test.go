@@ -164,7 +164,7 @@ func TestLinkSettingVerdicts(t *testing.T) {
 		{"fragment", true, true, tls + "fragment=10-20,10-20,tlshello"},
 		{"noises", true, true, tls + "noises=rand,10-20,1"},
 		{"scy", true, true, vmess(`"scy":"auto"`)},
-		{"aid", false, true, vmess(`"aid":4`)},
+		{"aid", true, true, vmess(`"aid":4`)},
 		{"add", true, true, vmess(`"net":"tcp"`)},
 		{"port", true, true, vmess(`"net":"tcp"`)},
 		{"id", true, true, vmess(`"net":"tcp"`)},
