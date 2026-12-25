@@ -75,6 +75,7 @@ func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {
 		{"slash and name", "ss://" + userInfo + "@192.0.2.1:8388/#name", ""},
 		{"outline", "ss://" + userInfo + "@192.0.2.1:8388/?outline=1", ""},
 		{"empty plugin", "ss://" + userInfo + "@192.0.2.1:8388/?plugin=", ""},
+		{"empty separate plugins", "ss://" + userInfo + "@192.0.2.1:8388/?v2ray-plugin=&gost=&shadow-tls=", ""},
 		{"legacy", "ss://" + legacy + "#n", ""},
 		{"2022 percent-encoded", "ss://2022-blake3-aes-256-gcm:" + key + "@192.0.2.1:8888#Example3", ""},
 		{"IPv6", "ss://" + userInfo + "@[2001:db8::1]:8388/", ""},
@@ -96,8 +97,7 @@ func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {
 		{"host with no port before an at sign", "ss://good.example.com/@192.0.2.9:80", linkverdict.Malformed},
 		{"two plugin parameters", "ss://" + userInfo + "@192.0.2.1:8388?plugin=&plugin=obfs-local", linkverdict.Unsupported},
 		{"legacy with escaped padding", "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pw@192.0.2.1:8388x"))[:39] + "%3D", linkverdict.Malformed},
-		{"plugin", "ss://" + userInfo + "@192.0.2.1:8388/?plugin=obfs-local%3Bobfs%3Dhttp#name", linkverdict.Unsupported},
-		{"plugin unescaped", "ss://" + userInfo + "@192.0.2.1:8388?plugin=v2ray-plugin;tls", linkverdict.Unsupported},
+		{"unknown plugin", "ss://" + userInfo + "@192.0.2.1:8388/?plugin=unknown-plugin", linkverdict.Unsupported},
 		{"at sign after the path", "ss://aes-256-gcm:pw@192.0.2.1:80/@192.0.2.9:80", linkverdict.Malformed},
 		{"no password", "ss://aes-256-gcm:@192.0.2.1:8388", linkverdict.Malformed},
 		{"no method", "ss://:pw@192.0.2.1:8388", linkverdict.Malformed},
@@ -142,6 +142,52 @@ func TestLinkFormsReadAlikeByBothEngines(t *testing.T) {
 		got := Check(Request{Links: []string{link}}).Results[0]
 		if got.Xray.Carried || got.Mihomo.Carried {
 			t.Errorf("%s: xray %+v, mihomo %+v, want both refused", link, got.Xray, got.Mihomo)
+		}
+	}
+}
+
+func TestSSSeparatePlugins(t *testing.T) {
+	const base = "ss://YWVzLTI1Ni1nY206cHc@192.0.2.1:8388/?"
+	for _, tc := range []struct {
+		key, data string
+		carry     bool
+	}{
+		{"v2ray-plugin", `{"mode":"websocket","path":"/ws","tls":true}`, true},
+		{"gost", `{"route":"ws","host":"h.test"}`, true},
+		{"shadow-tls", `{"address":"192.0.2.1","port":8388,"version":"3","password":"SECRET","host":"h.test"}`, true},
+		{"shadow-tls", `{"address":"192.0.2.2","version":3,"password":"SECRET","host":"h.test"}`, false},
+		{"gost", `{"route":"wss","port":"123"}`, false},
+		{"gost", `{"route":"SECRET"}`, false},
+		{"v2ray-plugin", "SECRET", false},
+		{"gost", "SECRET", false},
+	} {
+		link := base + tc.key + "=" + base64.StdEncoding.EncodeToString([]byte(tc.data))
+		got := Check(Request{Links: []string{link}}).Results[0]
+		if got.Xray.Code != linkverdict.Unsupported || !strings.Contains(got.Xray.Detail, tc.key) || got.Mihomo.Carried != tc.carry || strings.Contains(got.Mihomo.Detail+got.Xray.Detail, "SECRET") {
+			t.Errorf("%s: expected named Xray refusal and mihomo carried=%t", tc.key, tc.carry)
+		}
+	}
+}
+
+func TestSSPluginVerdicts(t *testing.T) {
+	const user = "ss://YWVzLTI1Ni1nY206cHc@192.0.2.1:8388/?"
+	legacy := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pw@192.0.2.1:8388")) + "?"
+	shadow := base64.StdEncoding.EncodeToString([]byte(`{"version":"3","host":"edge.test","password":"SECRET;="}`))
+	for _, tc := range []struct {
+		link    string
+		carried bool
+	}{
+		{user + "plugin=obfs-local%3Bobfs%3Dhttp#name", true},
+		{user + "plugin=v2ray-plugin;tls", true},
+		{legacy + "shadow-tls=" + shadow, true},
+		{user + "shadow-tls=SECRET", false},
+		{user + "shadow-tls=" + shadow + "&plugin=v2ray-plugin", false},
+		{user + "gost=" + shadow + "&plugin=v2ray-plugin", false},
+		{user + "v2ray-plugin=" + shadow + "&shadow-tls=" + shadow, false},
+	} {
+		got := Check(Request{Links: []string{tc.link}}).Results[0]
+		if got.Xray.Code != linkverdict.Unsupported || got.Mihomo.Carried != tc.carried || strings.Contains(got.Mihomo.Detail+got.Xray.Detail, "SECRET") {
+			t.Errorf("unexpected verdicts xray=%s mihomo=%s", got.Xray.Code, got.Mihomo.Code)
 		}
 	}
 }

@@ -147,7 +147,7 @@ func TestLinkSettingVerdicts(t *testing.T) {
 		{"obfs", false, false, hy + "obfs=other&obfs-password=fixture"},
 		{"obfs", false, false, hy + "obfs=salamander"},
 		{"fm/hy2", true, false, hy + "fm=" + url.QueryEscape(`{"udp":[{"type":"header-custom"}]}`)},
-		{"plugin", false, false, ss + "plugin=obfs-local%3Bobfs%3Dhttp"},
+		{"plugin", false, true, ss + "plugin=obfs-local%3Bobfs%3Dhttp"},
 		{"uot", true, true, ss + "uot=1"},
 		{"congestion_control", false, true, tuic + "congestion_control=bbr"},
 		{"udp_relay_mode", false, true, tuic + "udp_relay_mode=quic"},

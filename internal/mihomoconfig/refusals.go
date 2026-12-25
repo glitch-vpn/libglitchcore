@@ -81,3 +81,7 @@ func refuseStreamSettings(p map[string]any, q url.Values) error {
 	}
 	return nil
 }
+
+func unsupportedOption(key string) error {
+	return linkverdict.New(linkverdict.Unsupported, "unsupported mihomo "+key)
+}
