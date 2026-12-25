@@ -249,8 +249,8 @@ greets no sooner than 50 ms after: a server ignores a second greeting that comes
 within 20. On Windows both processes count: the client's pings end before it asks
 the service for a session, and the service's before a session of the client's own.
 
-A ping follows no redirect: the first answer is the measurement. A panic costs
-its own link (`catchPanic`), except in a goroutine the engine began itself or as
+A ping and the liveness probe follow no redirect: the first answer is the
+measurement. A panic costs a ping its own link (`catchPanic`), except in a goroutine the engine began itself or as
 a fatal error of the runtime: those end the process, on Windows the service and
 the session with it.
 

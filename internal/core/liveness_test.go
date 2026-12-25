@@ -35,6 +35,18 @@ func TestProbeOnce(t *testing.T) {
 	}
 }
 
+func TestProbeOnceKeepsToTheChosenAddress(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed a redirect") }))
+	defer other.Close()
+	chosen := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusFound)
+	}))
+	defer chosen.Close()
+	if _, err := probeOnce(t.Context(), chosen.URL, (&net.Dialer{}).DialContext); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
 	probing := make(chan struct{})
 	s := newTestSession()
