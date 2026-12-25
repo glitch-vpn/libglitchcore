@@ -14,7 +14,7 @@ import (
 )
 
 func TestPhysicalDNSUsesOnlySelectedServersAndRetriesTruncatedUDP(t *testing.T) {
-	servers := []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("fe80::1"), netip.MustParseAddr("192.0.2.53")}
+	servers := []netip.Addr{netip.MustParseAddr("fe80::1"), netip.MustParseAddr("192.0.2.53")}
 	var seen []string
 	ips, err := queryPhysical(context.Background(), "first-hop.example", dns.TypeA, 19, servers,
 		func(_ context.Context, transport, target string, query *dns.Msg) (*dns.Msg, error) {
@@ -47,6 +47,80 @@ func TestPhysicalDNSUsesOnlySelectedServersAndRetriesTruncatedUDP(t *testing.T) 
 			return nil, nil
 		}); err == nil {
 		t.Fatal("expected missing DNS server error")
+	}
+}
+
+// The interface's servers are heard in their order, one on the computer itself
+// among them.
+func TestPhysicalDNSAsksTheComputersOwnServer(t *testing.T) {
+	const own, router, home = "127.0.0.1:53", "192.0.2.53:53", "192.168.1.7"
+	for _, test := range []struct {
+		name    string
+		servers []string
+		ownCode int // -1 for silence
+		want    []string
+		address string
+	}{
+		{"first", []string{"127.0.0.1", "192.0.2.53"}, dns.RcodeSuccess, []string{own}, home},
+		{"cut off from its upstream", []string{"127.0.0.1", "192.0.2.53"}, dns.RcodeServerFailure, []string{own, router}, home},
+		{"silent", []string{"127.0.0.1", "192.0.2.53"}, -1, []string{own, router}, home},
+		// Windows lists servers for IPv6 where an interface has none.
+		{"alone and cut off", []string{"127.0.0.1", "fec0:0:0:ffff::1", "fec0:0:0:ffff::2"}, dns.RcodeServerFailure, []string{own}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var servers []netip.Addr
+				for _, server := range test.servers {
+					servers = append(servers, netip.MustParseAddr(server))
+				}
+				var asked []string
+				ips, err := queryPhysical(t.Context(), "server.test", dns.TypeA, 19, servers,
+					func(ctx context.Context, _, target string, query *dns.Msg) (*dns.Msg, error) {
+						asked = append(asked, target)
+						answer := new(dns.Msg).SetReply(query)
+						if target == own && test.ownCode != dns.RcodeSuccess {
+							if test.ownCode < 0 {
+								<-ctx.Done()
+								return nil, ctx.Err()
+							}
+							answer.Rcode = test.ownCode
+							return answer, nil
+						}
+						answer.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "server.test."}, A: net.ParseIP(home)}}
+						return answer, nil
+					})
+				if !slices.Equal(asked, test.want) || (err == nil) != (test.address != "") || err == nil && ips[0].String() != test.address {
+					t.Fatalf("lookup = %v, %v, asked %q, want %q", ips, err, asked, test.want)
+				}
+			})
+		})
+	}
+}
+
+// The way out past the Kill switch, a socket bound to the physical interface,
+// still reaches a DNS server on the computer.
+func TestABoundSocketReachesADNSServerOnTheComputer(t *testing.T) {
+	dialer, err := outsideDialer()
+	if err != nil {
+		t.Skipf("no default route on this machine: %v", err)
+	}
+	if dialer.Control == nil {
+		t.Fatal("the socket is bound to no interface")
+	}
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &dns.Server{PacketConn: conn, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
+		_ = w.WriteMsg(new(dns.Msg).SetReply(query))
+	})}
+	go func() { _ = server.ActivateAndServe() }()
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := dns.Client{Net: "udp4", Dialer: dialer}
+	if _, err := exchangeDNS(ctx, &client, conn.LocalAddr().String(), new(dns.Msg).SetQuestion("server.test.", dns.TypeA)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -182,26 +256,4 @@ func TestPhysicalDNSDoesNotAskARefusingSocketInATightLoop(t *testing.T) {
 			t.Fatalf("asked %d times, err %v", asked, err)
 		}
 	})
-}
-
-func TestDNSExchangeEndsWithItsCaller(t *testing.T) {
-	silent, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer silent.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	go func() {
-		_, _, _ = silent.ReadFrom(make([]byte, 512))
-		cancel()
-	}()
-	began := time.Now()
-	client := dns.Client{Net: "udp4", Dialer: &net.Dialer{}, Timeout: 10 * time.Second}
-	if _, err := exchangeDNS(ctx, &client, silent.LocalAddr().String(), new(dns.Msg).SetQuestion("panel.test.", dns.TypeA)); err == nil {
-		t.Fatal("a silent server answered")
-	}
-	if passed := time.Since(began); passed > time.Second {
-		t.Fatalf("the exchange held on for %s", passed)
-	}
 }

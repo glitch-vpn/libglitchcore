@@ -22,7 +22,7 @@ func TestBothBalancersKeepHysteria2(t *testing.T) {
 			t.Fatal("no common engine for the pool")
 		}
 	}
-	x, err := xrayconfig.BuildConfig(links, xrayconfig.BalancerOptions{}, routing.Profile{}, "none")
+	x, err := xrayconfig.BuildConfigPreResolvedBy(links, xrayconfig.BalancerOptions{}, routing.Profile{}, "none", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

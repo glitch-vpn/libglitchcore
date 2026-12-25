@@ -18,7 +18,7 @@ import (
 // The TUN path's config: no inbound, the app's traffic routed by tag.
 func startXrayInstance(t *testing.T, prof routing.Profile, dns dnsconfig.Config) *xrayCore.Instance {
 	t.Helper()
-	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none")
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none", nil)
 	if err != nil {
 		t.Fatalf("BuildConfig: %v", err)
 	}

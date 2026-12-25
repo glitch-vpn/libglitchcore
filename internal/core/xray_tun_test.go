@@ -73,7 +73,7 @@ func (i tunInstance) traffic() (rx, tx uint64) {
 // direct outbound redirected to redirect when that is set.
 func startTunInstance(t *testing.T, prof routing.Profile, dns dnsconfig.Config, socksPort int, redirect net.Addr) tunInstance {
 	t.Helper()
-	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none")
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none", nil)
 	if err != nil {
 		t.Fatalf("BuildConfig: %v", err)
 	}

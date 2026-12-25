@@ -502,6 +502,30 @@ the log counts them: VLESS in the clear to a public-looking name that did not
 resolve, since only its address can show it private. A name that is private
 as it stands (`.lan`, `.local`, one without a dot) is kept.
 
+### Xray server names
+
+The device's resolvers are asked first. A name they give no address for (a
+denial, silence, `0.0.0.0`, `127.*`, an address of a fake pool) is kept, and its
+dial asks the second resolver (`second_resolver.go`): the session's `servers`,
+those alone, each given by its address and plain or over HTTPS, or Cloudflare and
+then Google over HTTPS when it names none. An address serves for a minute. A
+failure is asked about again after 1, 2, 4 seconds and so on, up to a minute, or
+15 minutes after an encrypted resolver's denial, which no network can make up.
+A denial ends the search only where nobody chose a resolver.
+
+A false address can look like any other. So a session that has never been up
+(`addressTurns`) asks the second resolver before a scheduled reset and, where
+that gives another public address, dials the two by turns, one a reset, a pool's
+at least 70 s long. A probe's answer keeps the address until the session ends,
+and so do bytes, but for the first five seconds of a turn, when they can belong
+to the address before. The address changes below the stream's security, so the
+handshake is the same at both.
+
+Only a server that proves itself (`xrayconfig.ProvesItself`: TLS, REALITY, VLESS
+encryption, VMess, Shadowsocks) is asked about past the device or moved: a proxy
+or a server in the clear would hand its credentials to a stranger. One at a
+private, link-local or shared address takes no turns, and its name is not told.
+
 ### Traffic block (Windows)
 
 A kept block installs persistent and boot-time ALE and inbound Ethernet frame
@@ -526,8 +550,9 @@ When the block is on, xray resolves its servers' names on the physical default
 interface using that interface's DNS servers. It asks the servers that stayed
 silent again, as Windows' own client does, until the lookup's three seconds
 end, retries truncated UDP answers over TCP on the same interface and keeps
-an unresolved name for the dial. The interface's loopback DNS servers are not
-asked, so where it has no others such a name never resolves. Once every server
+an unresolved name for the dial. A DNS server on the computer itself is asked in
+its place in the list; the block can hold what it asks in its turn, and then the
+second resolver serves (*Xray server names*). Once every server
 stayed silent for one name of a pool, the pool's other names are not asked.
 Mihomo binds its own sockets and keeps its
 servers' addresses within the tunnel's route coverage, subject to the

@@ -64,6 +64,13 @@ set by the app process would not.
   named (logged); use `https://`, `tcp://` or a plain address for them. The
   limit: a lookup those resolvers leave unanswered can still go on to a direct
   one.
+* **A server's own name is asked outside the tunnel.** With no `servers`,
+  Cloudflare and Google hear it over HTTPS: under mihomo on Android and Windows
+  at every lookup, under xray only when the device's DNS gives no address or the
+  server has not answered since the start. With `servers`, mihomo asks those
+  alone. Under xray the device's DNS stays first, a chosen resolver is asked
+  only when `servers` gives its address, plain or `https://`, and a proxy or a
+  server in the clear is left to the device's DNS.
 * **A query travels as its flow would.** Through the proxy where the
   catch-all proxies, direct where it is direct, and a tier's direct names take
   `directServers`. With fake-ip off an app's query goes upstream that way, and

@@ -107,13 +107,8 @@ func linkHasVision(link string) bool {
 	return strings.Contains(strings.ToLower(sharelink.ParseQuery(u.RawQuery).Get("flow")), "vision")
 }
 
-// BuildConfig adds no inbound: the TUN path dials in process as AppTrafficTag, and proxy mode adds its own, ProxyInboundTag (ApplyProxyInbound).
-func BuildConfig(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string) (*BuildResult, error) {
-	return buildConfig(links, opts, routing, xrayLogLevel, preResolveIPv4)
-}
-
-// BuildConfigPreResolvedBy is BuildConfig with the caller's resolver: a name it
-// does not resolve is kept for the dial.
+// BuildConfigPreResolvedBy adds no inbound: the TUN path dials in process as AppTrafficTag, and proxy mode adds its own, ProxyInboundTag (ApplyProxyInbound).
+// A name that lookup does not resolve is kept for the dial.
 func BuildConfigPreResolvedBy(links []string, opts BalancerOptions, routing RoutingProfile, xrayLogLevel string, lookup func(context.Context, string) ([]net.IP, error)) (*BuildResult, error) {
 	return buildConfig(links, opts, routing, xrayLogLevel, func(host string) (string, error) {
 		address, _ := resolveServerIPv4(context.Background(), host, lookup)
@@ -135,8 +130,8 @@ func BuildConfigResolvingAtDial(link string) (*BuildResult, error) {
 	return buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", keepHost)
 }
 
-// BuildConfigWithManagedServerDials leaves server identities intact and omits
-// preResolveIPv4.
+// BuildConfigWithManagedServerDials leaves server identities intact and looks
+// no name up.
 func BuildConfigWithManagedServerDials(links []string, opts BalancerOptions, routing RoutingProfile, logLevel string) (*BuildResult, error) {
 	return buildConfigMode(links, opts, routing, logLevel, keepHost, true)
 }
@@ -658,19 +653,14 @@ func keepAlive(stream *xrayConf.StreamConfig) {
 	}
 }
 
-// lookupIPv4 is the resolver preResolveIPv4 asks; tests replace it.
+// lookupIPv4 is the resolver BuildProbeConfig asks; tests replace it.
 var lookupIPv4 = func(ctx context.Context, host string) ([]net.IP, error) {
 	return net.DefaultResolver.LookupIP(ctx, "ip4", host)
 }
 
-// preResolveIPv4 returns host's first IPv4 (short DNS timeout) for use as the
+// resolveServerIPv4 returns host's first IPv4 (short DNS timeout) for use as the
 // dial address, leaving TLS SNI / WS Host as the original domain. Returns host
 // unchanged if it is already an IP or resolution fails.
-func preResolveIPv4(host string) (string, error) {
-	address, _ := resolveServerIPv4(context.Background(), host, lookupIPv4)
-	return address, nil
-}
-
 func resolveServerIPv4(ctx context.Context, host string, lookup func(context.Context, string) ([]net.IP, error)) (string, error) {
 	if net.ParseIP(host) != nil {
 		return host, nil

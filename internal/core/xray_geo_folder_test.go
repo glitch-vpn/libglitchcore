@@ -41,7 +41,7 @@ func xraySessionRouting(t *testing.T, tiers string) *xrayCore.Instance {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none")
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

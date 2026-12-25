@@ -65,7 +65,7 @@ func TestPingKeepsTheSessionsDirectDials(t *testing.T) {
 		Tiers:          []routing.Tier{{Direct: []string{"domain:named.test", "geoip:loopback-test"}}},
 		DomainStrategy: "IPOnDemand",
 	}
-	res, err := xrayconfig.BuildConfig([]string{"vless://11111111-1111-1111-1111-111111111111@127.0.0.1:1?type=tcp&security=none#t"}, xrayconfig.BalancerOptions{}, prof, "none")
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{"vless://11111111-1111-1111-1111-111111111111@127.0.0.1:1?type=tcp&security=none#t"}, xrayconfig.BalancerOptions{}, prof, "none", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

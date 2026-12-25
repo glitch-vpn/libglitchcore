@@ -54,7 +54,7 @@ func startRoutedSession(t *testing.T, res *xrayconfig.BuildResult, servers, dire
 		t.Fatal(err)
 	}
 	instance.StripLogApp(built)
-	sockets, err := BindSessionSockets(built, res, servers, direct)
+	sockets, err := BindSessionSockets(built, res, func(string) SocketRoute { return servers }, direct)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestEveryDirectSocketTakesTheWayOutAsItOpens(t *testing.T) {
 			{Block: []string{"192.0.2.0/24"}},
 		},
 	}
-	res, err := xrayconfig.BuildConfig([]string{"socks://203.0.113.7:443"}, xrayconfig.BalancerOptions{}, profile, xrayconfig.InstanceLogLevel)
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{"socks://203.0.113.7:443"}, xrayconfig.BalancerOptions{}, profile, xrayconfig.InstanceLogLevel, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

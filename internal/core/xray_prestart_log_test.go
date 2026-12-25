@@ -42,7 +42,7 @@ func TestRegisterCoreLogHandler_TakesXrayLinesBeforeAnInstance(t *testing.T) {
 
 func newXrayInstanceForLogTest(t *testing.T) *xrayCore.Instance {
 	t.Helper()
-	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "error")
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "error", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func newXrayInstanceForLogTest(t *testing.T) *xrayCore.Instance {
 // next session's config build must reach the core's again.
 func TestXrayInstanceClose_LeavesTheCoreLogHandlerRegistered(t *testing.T) {
 	logs := captureLogs(t, -1)
-	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "error")
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, xrayconfig.RoutingProfile{}, "error", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

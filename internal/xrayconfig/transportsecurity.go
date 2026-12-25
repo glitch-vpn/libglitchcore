@@ -3,13 +3,16 @@ package xrayconfig
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net"
 	"slices"
 	"strings"
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
 	"github.com/xtls/xray-core/common/geodata"
 	xrayNet "github.com/xtls/xray-core/common/net"
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
 
 // ssCiphers are the methods xray's Shadowsocks outbound builds, the AEAD and
@@ -39,6 +42,28 @@ func requireVLESSSecurity(address string, secured bool) error {
 		return unresolvedServerError{refusal}
 	}
 	return refusal
+}
+
+// ProvesItself says that the outbound's server has to show a certificate or hold
+// a key, so that a stranger at a wrong address gets nothing out of a dial. A
+// proxy is left out even with TLS, and so is a server dialed through another.
+func ProvesItself(ob *xrayConf.OutboundDetourConfig) bool {
+	stream := ob.StreamSetting
+	if stream != nil && stream.SocketSettings != nil && stream.SocketSettings.DialerProxy != "" {
+		return false
+	}
+	secured := stream != nil && stream.Security != ""
+	switch ob.Protocol {
+	case "vmess", "shadowsocks":
+		return true
+	case "trojan", hysteriaTransport:
+		return secured
+	case "vless":
+		var settings struct{ Encryption string }
+		err := json.Unmarshal(*ob.Settings, &settings)
+		return secured || err == nil && settings.Encryption != vlessencryption.None
+	}
+	return false
 }
 
 // unresolvedServerError is the refusal of a server in the clear by a name that

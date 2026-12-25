@@ -106,6 +106,7 @@ type xrayRun struct {
 	managed *xrayManagedSession
 	sockets *xraydialer.InstanceSockets
 	profile *xrayconfig.BuildResult
+	turns   *addressTurns
 	// The outbounds' counters, which are atomics.
 	stats xrayStats.Manager
 	// The user's flows as the dispatcher counts them, for the liveness loop.
@@ -168,10 +169,10 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 	balancer := xrayconfig.BalancerOptions{Strategy: s.opts.strategy, ProbeURL: s.opts.probeURL}
 	var res *xrayconfig.BuildResult
 	var err error
-	switch {
-	case s.opts.managedServerDNS:
+	if s.opts.managedServerDNS {
 		res, err = xrayconfig.BuildConfigWithManagedServerDials(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
-	case systemResolverIsTunneled():
+	} else {
+		s.found = map[string]net.IP{}
 		lookup := untilResolverSilent(lookupIPv4)
 		var unresolved error
 		res, err = xrayconfig.BuildConfigPreResolvedBy(s.links, balancer, *routing, xrayconfig.InstanceLogLevel, func(ctx context.Context, host string) ([]net.IP, error) {
@@ -179,13 +180,14 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 			if unresolved == nil {
 				unresolved = err
 			}
+			if err == nil && len(ips) != 0 {
+				s.found[host] = ips[0]
+			}
 			return ips, err
 		})
 		if unresolved != nil {
 			logfmt.Warnf("[Xray] A server's name got no address: %s", lookupFailureReason(unresolved))
 		}
-	default:
-		res, err = xrayconfig.BuildConfig(s.links, balancer, *routing, xrayconfig.InstanceLogLevel)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Link parse error: %w", err)
@@ -284,7 +286,8 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Config build failed: %w", err)
 	}
-	sockets, err := xraydialer.BindSessionSockets(built, res, xrayServerRoute, xrayDirectRoute)
+	turns := newAddressTurns(res, s.found, s.opts.dns)
+	sockets, err := xraydialer.BindSessionSockets(built, res, turns.route, xrayDirectRoute)
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
@@ -293,7 +296,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 		sockets.Close()
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	run.profile = res
+	run.profile, run.turns = res, turns
 	defer func() {
 		if err != nil {
 			if changing {
@@ -353,6 +356,7 @@ func (r *xrayRun) watches() sessionWatches {
 			traffic: counted(r.users.read),
 			probe:   tunnelProber(dial, o.probeURL),
 			reset:   r.sockets.Reset,
+			turns:   r.turns,
 		},
 	}
 }
