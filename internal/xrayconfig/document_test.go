@@ -457,3 +457,34 @@ func TestDocumentSettingsAreTheOnesJudged(t *testing.T) {
 		}
 	}
 }
+
+// A name looked up before the dial is still what the server is asked for.
+func TestDocumentKeepsTheNameOfAnAddressLookedUp(t *testing.T) {
+	webSocket := func(s *xrayConf.StreamConfig) string { return s.WSSettings.Host }
+	for _, tc := range []struct {
+		stream, want string
+		asked        func(*xrayConf.StreamConfig) string
+	}{
+		{`"network":"ws"`, "edge.test", webSocket},
+		{`"network":"ws","wsSettings":{"headers":{"HOST":"front.test"}}`, "front.test", webSocket},
+		{`"network":"ws","wsSettings":{"host":"front.test"}`, "front.test", webSocket},
+		{`"network":"xhttp"`, "edge.test", func(s *xrayConf.StreamConfig) string { return s.XHTTPSettings.Host }},
+		{`"network":"httpupgrade"`, "edge.test", func(s *xrayConf.StreamConfig) string { return s.HTTPUPGRADESettings.Host }},
+		{`"network":"xhttp","xhttpSettings":{"path":"/x"}`, "edge.test", func(s *xrayConf.StreamConfig) string { return s.XHTTPSettings.Host }},
+		{`"network":"httpupgrade","httpupgradeSettings":{"path":"/x"}`, "edge.test", func(s *xrayConf.StreamConfig) string { return s.HTTPUPGRADESettings.Host }},
+		{`"network":"raw","security":"tls"`, "edge.test", func(s *xrayConf.StreamConfig) string { return s.TLSSettings.ServerName }},
+		{`"network":"raw","security":"reality","realitySettings":{"publicKey":"` + strings.Repeat("A", 43) + `","fingerprint":"chrome"}`, "edge.test",
+			func(s *xrayConf.StreamConfig) string { return s.REALITYSettings.ServerName }},
+	} {
+		link := storedXray(strings.Replace(documentVLESS, "127.0.0.1", "edge.test", 1) + `,"streamSettings":{` + tc.stream + `}}`)
+		res, err := buildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none", func(string) (string, error) { return "127.0.0.9", nil })
+		if err != nil {
+			t.Errorf("%s: %v", tc.stream, err)
+			continue
+		}
+		ob := res.Config.OutboundConfigs[0]
+		if got := tc.asked(ob.StreamSetting); got != tc.want || !strings.Contains(string(*ob.Settings), "127.0.0.9") {
+			t.Errorf("%s: asks for %q at %s, want %q", tc.stream, got, *ob.Settings, tc.want)
+		}
+	}
+}

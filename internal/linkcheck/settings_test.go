@@ -3,6 +3,7 @@
 package linkcheck
 
 import (
+	"bytes"
 	"encoding/base64"
 	"net/url"
 	"slices"
@@ -91,6 +92,7 @@ func TestLinkSettingVerdicts(t *testing.T) {
 		{"alpn", true, true, tls + "alpn=h2"},
 		{"ech", true, true, tls + "ech=AEX%2BDQBBAAAgACAdd%2BscUi0IYFsXnUIU7ko2Nd9%2BF8M26pAGZVpz%2FKrWPgAEAAEAAQASY2xvdWRmbGFyZS1lY2guY29tAAA%3D"},
 		{"pcs", true, true, tls + "pcs=" + pin},
+		{"pcs", true, true, tls + "pcs=" + url.QueryEscape(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xab}, 32)))},
 		{"vcn", true, true, tls + "vcn=edge.example"},
 		{"cs", true, true, tls + "cs=TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"},
 		{"pbk", true, true, vless + reality},

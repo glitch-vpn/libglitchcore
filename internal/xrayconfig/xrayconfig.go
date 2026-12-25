@@ -581,7 +581,7 @@ func buildStreamSettings(host string, q url.Values) (stream *xrayConf.StreamConf
 		if tls.Fingerprint == "" && choosesCipherSuites(tls.CipherSuites) {
 			tls.Fingerprint = "unsafe"
 		}
-		pin, err := certificatePin(q.Get("pcs"))
+		pin, err := certificatePin(sharelink.HexPins(q.Get("pcs")))
 		if err != nil {
 			return nil, nil, err
 		}

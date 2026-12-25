@@ -323,6 +323,14 @@ func documentOutbound(item fields, tag string, resolve dialResolver) (*xrayConf.
 			stream.REALITYSettings.ServerName = host
 		}
 		if stream.Security == "" {
+			switch network := *stream.Network; {
+			case network == "websocket" && stream.WSSettings == nil:
+				stream.WSSettings = &xrayConf.WebSocketConfig{}
+			case network == "xhttp" && stream.XHTTPSettings == nil:
+				stream.XHTTPSettings = &xrayConf.SplitHTTPConfig{}
+			case network == "httpupgrade" && stream.HTTPUPGRADESettings == nil:
+				stream.HTTPUPGRADESettings = &xrayConf.HttpUpgradeConfig{}
+			}
 			if ws := stream.WSSettings; ws != nil && ws.Host == "" {
 				ws.Host = host
 				for k, v := range ws.Headers {
