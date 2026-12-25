@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,11 +19,20 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/sudoku"
 )
 
+// sudokuTablesOf leaves out what a dial of an earlier test still builds.
+func sudokuTablesOf(passwords ...string) map[any]any {
+	tables := map[any]any{}
+	sudokuTables.Range(func(key, set any) bool {
+		if slices.Contains(passwords, reflect.ValueOf(key).FieldByName("password").String()) {
+			tables[key] = reflect.ValueOf(set).Pointer()
+		}
+		return true
+	})
+	return tables
+}
+
 func TestSudokuTablesGoWithTheInstanceThatBuiltThem(t *testing.T) {
-	tables := func() (kept int) {
-		sudokuTables.Range(func(any, any) bool { kept++; return true })
-		return kept
-	}
+	tables := func() int { return len(sudokuTablesOf("fixture-tables")) }
 	server, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -84,11 +94,7 @@ func TestSudokuTablesOfARunningSessionOutliveAPing(t *testing.T) {
 		}
 		_ = conn.Close()
 	}
-	kept := func() map[any]any {
-		tables := map[any]any{}
-		sudokuTables.Range(func(key, set any) bool { tables[key] = reflect.ValueOf(set).Pointer(); return true })
-		return tables
-	}
+	kept := func() map[any]any { return sudokuTablesOf("fixture-session", "fixture-ping") }
 	open := func(password string) *InstanceSockets {
 		sockets := newInstanceSockets()
 		t.Cleanup(sockets.Close)
