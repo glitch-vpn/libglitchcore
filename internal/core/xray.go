@@ -106,6 +106,7 @@ type xrayRun struct {
 	managed *xrayManagedSession
 	sockets *xraydialer.InstanceSockets
 	profile *xrayconfig.BuildResult
+	turns   *addressTurns
 	// The outbounds' counters, which are atomics.
 	stats xrayStats.Manager
 	// The user's flows as the dispatcher counts them, for the liveness loop.
@@ -287,7 +288,9 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Config build failed: %w", err)
 	}
-	sockets, err := xraydialer.BindSessionSockets(built, res, s.xrayServerRoute, xrayDirectRoute)
+	turns := newAddressTurns(&s.names, res, o.dns)
+	servers := func(tag string) xraydialer.SocketRoute { return turns.route(tag, s.xrayServerRoute) }
+	sockets, err := xraydialer.BindSessionSockets(built, res, servers, xrayDirectRoute)
 	if err != nil {
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
@@ -296,7 +299,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 		sockets.Close()
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	run.profile = res
+	run.profile, run.turns = res, turns
 	defer func() {
 		if err != nil {
 			if changing {
@@ -356,6 +359,7 @@ func (r *xrayRun) watches() sessionWatches {
 			traffic: counted(r.users.read),
 			probe:   tunnelProber(dial, o.probeURL),
 			reset:   r.sockets.Reset,
+			turns:   r.turns,
 		},
 	}
 }
