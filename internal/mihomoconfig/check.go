@@ -9,7 +9,6 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 
-	"github.com/metacubex/mihomo/adapter"
 	C "github.com/metacubex/mihomo/constant"
 )
 
@@ -58,7 +57,7 @@ func OpenProxy(link string) (C.Proxy, error) {
 }
 
 func parseProxy(pmap map[string]any) (C.Proxy, error) {
-	proxy, err := adapter.ParseProxy(pmap)
+	proxy, err := parseAdapter(pmap, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build proxy: %w", err)
 	}

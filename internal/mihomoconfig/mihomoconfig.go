@@ -22,6 +22,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/mierulink"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
@@ -1027,6 +1028,8 @@ func linkProxy(link, name string) (map[string]any, error) {
 		return hysteria2Proxy(link, name)
 	case strings.HasPrefix(lower, "hysteria://"):
 		return nil, errHysteria1
+	case mierulink.IsLink(link):
+		return mieruProxy(link, name)
 	case strings.HasPrefix(lower, "ss://"):
 		p, err = ssProxy(link, name)
 	case strings.HasPrefix(lower, "tuic://"):
@@ -1106,7 +1109,7 @@ func linkName(link string, idx int) string {
 	case vmesslink.IsLink(link):
 		l, _ := vmesslink.Parse(link)
 		frag = l.Name
-	case hysterialink.IsLink(link):
+	case hysterialink.IsLink(link), mierulink.IsLink(link):
 		frag = sharelink.Remark(link)
 	default:
 		if awgconfig.IsLink(link) {

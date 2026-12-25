@@ -13,6 +13,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/awgconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
+	"github.com/glitch-vpn/libglitchcore/internal/mierulink"
 	"github.com/glitch-vpn/libglitchcore/internal/mihomoconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 )
@@ -48,6 +49,7 @@ func init() {
 				strings.HasPrefix(lower, "vmess://") ||
 				strings.HasPrefix(lower, "ss://") ||
 				strings.HasPrefix(lower, "trojan://") ||
+				mierulink.IsLink(trimmed) ||
 				strings.HasPrefix(lower, "hysteria2://") ||
 				strings.HasPrefix(lower, "hy2://") ||
 				strings.HasPrefix(lower, "tuic://") ||
