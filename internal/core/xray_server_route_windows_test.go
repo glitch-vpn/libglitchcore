@@ -17,6 +17,7 @@ import (
 	xrayNet "github.com/xtls/xray-core/common/net"
 
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer"
 )
 
 func setTunnelStands(t *testing.T, stands bool) {
@@ -235,6 +236,20 @@ func TestServerNames_ANameNotFoundIsAskedForAgainAfterSomeSeconds(t *testing.T) 
 				}
 			})
 		})
+	}
+}
+
+func TestXrayServerRoute_LeavesEveryAddressItFound(t *testing.T) {
+	setTunnelStands(t, true)
+	answerServerNames(t, func(context.Context, string, uint16) ([]net.IP, error) {
+		return []net.IP{net.IPv4(203, 0, 113, 7), net.IPv4(192, 168, 1, 7)}, nil
+	})
+	for range 2 {
+		var found []net.IP
+		_, _, _ = xrayServerRoute(xraydialer.CollectAddresses(t.Context(), &found), xrayNet.TCPDestination(xrayNet.DomainAddress("nas.lan"), 443))
+		if len(found) != 2 || found[1].String() != "192.168.1.7" {
+			t.Errorf("found %v", found)
+		}
 	}
 }
 

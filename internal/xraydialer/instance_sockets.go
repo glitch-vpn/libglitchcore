@@ -13,12 +13,15 @@ import (
 	"sync/atomic"
 	"weak"
 
+	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 	"github.com/xtls/xray-core/app/proxyman"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	xrayCore "github.com/xtls/xray-core/core"
 	xrayHTTP "github.com/xtls/xray-core/proxy/http"
+	"github.com/xtls/xray-core/proxy/vless"
+	vlessOutbound "github.com/xtls/xray-core/proxy/vless/outbound"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/kcp"
@@ -44,6 +47,8 @@ type instanceSocketDial struct {
 	echServer     string // the DNS server to ask, for the dial of an ECH lookup
 	keepsClient   bool   // Xray builds one client for all of the stream's flows
 	hysteria      *hysteriaKey
+	plainVLESS    bool // with no VLESS encryption
+	inTheClear    bool // and no TLS or REALITY either: for a private server alone
 }
 
 // SocketRoute is asked before each socket of an instance is opened, whichever
@@ -113,6 +118,7 @@ func newInstanceSockets() *InstanceSockets {
 // a retry loop that outlives the instance, is refused before it reaches the
 // network.
 func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocketDial, routes func(tag string) SocketRoute, include func(tag string) bool) error {
+	var err error
 	for _, ob := range cfg.Outbound {
 		selected := include(ob.Tag)
 		if !selected && !dial.session {
@@ -150,6 +156,9 @@ func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocke
 			ob.ProxySettings = serial.ToTypedMessage(proxy)
 		}
 		if err := hideWireGuardServer(ob, &route); err != nil {
+			return err
+		}
+		if route.plainVLESS, err = plainVLESS(ob); err != nil {
 			return err
 		}
 		if err := s.markStream(sender.StreamSettings, route); err != nil {
@@ -190,6 +199,22 @@ func hideWireGuardServer(ob *xrayCore.OutboundHandlerConfig, dial *instanceSocke
 	return nil
 }
 
+func plainVLESS(ob *xrayCore.OutboundHandlerConfig) (bool, error) {
+	if ob.ProxySettings.GetType() != serial.GetMessageType(&vlessOutbound.Config{}) {
+		return false, nil
+	}
+	msg, err := ob.ProxySettings.GetInstance()
+	if err != nil {
+		return false, err
+	}
+	account, err := msg.(*vlessOutbound.Config).GetVnext().GetUser().GetAccount().GetInstance()
+	if err != nil {
+		return false, err
+	}
+	encryption := account.(*vless.Account).Encryption
+	return encryption == "" || encryption == vlessencryption.None, nil
+}
+
 func (dial instanceSocketDial) reveal(dst xrayNet.Destination) xrayNet.Destination {
 	if dial.server != nil && dst.Address.String() == dial.alias {
 		dst.Address = dial.server
@@ -207,6 +232,7 @@ func (s *InstanceSockets) markStream(stream *internet.StreamConfig, dial instanc
 	if dial.widestAnswer, err = xrayconfig.WidestAnswer(stream); err != nil {
 		return err
 	}
+	dial.inTheClear = dial.plainVLESS && stream.SecurityType == ""
 	transport := stream.GetEffectiveProtocol()
 	dial.mkcp = transport == kcp.ProtocolName
 	if entry, ok := managedSockets.Load(opts.GetInterface()); ok {
@@ -422,10 +448,22 @@ var openSocketHook atomic.Pointer[socketOpener]
 // open opens a socket along the dial's route. An interface the stream's own
 // options name stands.
 func (dial instanceSocketDial) open(ctx context.Context, system *internet.DefaultSystemDialer, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
+	if dial.inTheClear {
+		return dial.openPrivate(ctx, system, src, dst, opts)
+	}
+	return dial.openAt(ctx, system, src, dst, opts)
+}
+
+func (dial instanceSocketDial) openAt(ctx context.Context, system *internet.DefaultSystemDialer, src xrayNet.Address, dst xrayNet.Destination, opts *internet.SocketConfig) (net.Conn, error) {
 	if dial.route != nil {
 		dialed, interfaceName, err := dial.route(ctx, dst)
 		if err != nil {
 			return nil, err
+		}
+		if dial.inTheClear {
+			if err := xrayconfig.RequireVLESSSecurity(dialed.Address.String(), false); err != nil {
+				return nil, err
+			}
 		}
 		dst = dialed
 		if interfaceName != "" && opts.GetInterface() == "" {

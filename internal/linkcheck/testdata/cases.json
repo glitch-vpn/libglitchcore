@@ -101,7 +101,7 @@
   },
   {
     "name": "b0666-026",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%7D%7D",
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?security=tls&type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.lan%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%7D%7D",
     "xrayCarried": true,
     "mihomoCarried": true
   },
@@ -638,7 +638,7 @@
   },
   {
     "name": "vless-xhttp-extra-unsupported-download-sockopt",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=xhttp&security=tls&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22sockopt%22%3A%7B%22tcpKeepAliveInterval%22%3A20%7D%7D%7D",
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=xhttp&security=tls&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.lan%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22sockopt%22%3A%7B%22tcpKeepAliveInterval%22%3A20%7D%7D%7D",
     "xrayCarried": true,
     "mihomoCarried": false
   },
@@ -678,13 +678,13 @@
   },
   {
     "name": "vless-splithttp-reality-with-download",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=splithttp&security=reality&sni=front.example.org&fp=chrome&pbk=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA&sid=0123&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22xhttpSettings%22%3A%7B%22path%22%3A%22%2Fdownload%22%7D%7D%7D",
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=splithttp&security=reality&sni=front.example.org&fp=chrome&pbk=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA&sid=0123&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.lan%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22xhttpSettings%22%3A%7B%22path%22%3A%22%2Fdownload%22%7D%7D%7D",
     "xrayCarried": true,
     "mihomoCarried": true
   },
   {
     "name": "vless-splithttp-extra-refused",
-    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=splithttp&security=tls&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.example.org%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22sockopt%22%3A%7B%22tcpKeepAliveInterval%22%3A20%7D%7D%7D",
+    "link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?type=splithttp&security=tls&extra=%7B%22downloadSettings%22%3A%7B%22address%22%3A%22download.lan%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22sockopt%22%3A%7B%22tcpKeepAliveInterval%22%3A20%7D%7D%7D",
     "xrayCarried": true,
     "mihomoCarried": false
   },

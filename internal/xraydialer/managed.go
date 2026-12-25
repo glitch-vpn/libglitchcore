@@ -101,6 +101,12 @@ func (d *managedSystemDialer) Dial(ctx context.Context, src xrayNet.Address, dst
 	if err != nil {
 		return nil, err
 	}
+	if marked.inTheClear {
+		if err := requirePrivatePeer(conn.RemoteAddr()); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
 	if dst.Network == xrayNet.Network_UDP {
 		pkt := newManagedPacketConn(conn, dst.NetAddr())
 		return &xrayNet.PacketConnWrapper{PacketConn: marked.packets(pkt, pkt.remote), Dest: pkt.remote}, nil

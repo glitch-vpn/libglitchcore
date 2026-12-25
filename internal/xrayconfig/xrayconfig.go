@@ -370,7 +370,7 @@ func outboundFromVLESS(u *url.URL, tag string, resolve dialResolver) (*xrayConf.
 	if err != nil {
 		return nil, "", err
 	}
-	if err := requireVLESSSecurity(addrForDial, stream.Security != "" || encryption != vlessencryption.None); err != nil {
+	if err := requireVLESSStreamSecurity(addrForDial, stream, encryption, resolve); err != nil {
 		return nil, "", err
 	}
 	if gap != nil {

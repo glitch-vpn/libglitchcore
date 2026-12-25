@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	xrayNet "github.com/xtls/xray-core/common/net"
+	xrayConf "github.com/xtls/xray-core/infra/conf"
 )
 
 // resolveAs replaces the DNS lookup behind a link's dial address; a name
@@ -89,6 +92,21 @@ func TestTransportSecurity_DecidedOnTheAddressXrayGets(t *testing.T) {
 	_, err = BuildConfig([]string{"vless://" + testVMessUUID + "@cdn.example.org:443"}, BalancerOptions{}, RoutingProfile{}, "none")
 	if err == nil || !strings.Contains(err.Error(), "no TLS, REALITY or VLESS encryption") {
 		t.Fatalf("a name that resolves to a public address: %v", err)
+	}
+}
+
+func TestTransportSecurity_ADownloadsIPv6AddressIsNoName(t *testing.T) {
+	stream := &xrayConf.StreamConfig{XHTTPSettings: &xrayConf.SplitHTTPConfig{DownloadSettings: &xrayConf.StreamConfig{
+		Address: &xrayConf.Address{Address: xrayNet.ParseAddress("fd00::9")},
+	}}}
+	err := requireVLESSStreamSecurity("192.168.1.10", stream, "none", func(host string) (string, error) {
+		if host != "fd00::9" {
+			t.Errorf("asked for %q", host)
+		}
+		return host, nil
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }
 

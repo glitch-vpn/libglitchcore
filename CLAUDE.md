@@ -574,7 +574,9 @@ there is one. The log then says once why a name got no address, with no
 name and no address in it. A pool leaves out one kind of server at start, and
 the log counts them: VLESS in the clear to a public-looking name that did not
 resolve, since only its address can show it private. A name that is private
-as it stands (`.lan`, `.local`, one without a dot) is kept.
+as it stands (`.lan`, `.local`, one without a dot) is kept, and each dial tries
+the private addresses it finds for it in turn (`private_address.go`). An XHTTP
+download server is judged by its own address and security.
 
 ### Xray server names
 

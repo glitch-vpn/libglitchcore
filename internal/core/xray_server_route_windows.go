@@ -68,8 +68,8 @@ type serverNameCache struct {
 }
 
 type serverNameEntry struct {
-	ip    net.IP
-	err   error // in place of ip
+	ips   []net.IP
+	err   error // in place of ips
 	until time.Time
 }
 
@@ -82,7 +82,7 @@ func (c *serverNameCache) address(ctx context.Context, host string) (net.IP, err
 	entry, ok := c.entries[host]
 	c.mu.Unlock()
 	if ok && time.Now().Before(entry.until) {
-		return entry.ip, entry.err
+		return entry.first(ctx), entry.err
 	}
 	ips, err := c.lookup(ctx, host, dns.TypeA)
 	if notFound := err; err != nil && !errors.Is(err, errResolverSilent) {
@@ -94,7 +94,7 @@ func (c *serverNameCache) address(ctx context.Context, host string) (net.IP, err
 	var found serverNameEntry
 	switch {
 	case err == nil:
-		found = serverNameEntry{ip: ips[0], until: time.Now().Add(serverNameLife)}
+		found = serverNameEntry{ips: ips, until: time.Now().Add(serverNameLife)}
 	case ctx.Err() == nil && errors.Is(err, errNotInAnswer):
 		found = serverNameEntry{err: err, until: time.Now().Add(serverNameRest)}
 	default:
@@ -102,9 +102,17 @@ func (c *serverNameCache) address(ctx context.Context, host string) (net.IP, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if known := c.entries[host]; found.err != nil && known.ip != nil && time.Now().Before(known.until) {
-		return known.ip, nil // another dial found it meanwhile
+	if known := c.entries[host]; found.err != nil && known.ips != nil && time.Now().Before(known.until) {
+		return known.first(ctx), nil // another dial found it meanwhile
 	}
 	c.entries[host] = found
-	return found.ip, found.err
+	return found.first(ctx), found.err
+}
+
+func (e serverNameEntry) first(ctx context.Context) net.IP {
+	if len(e.ips) == 0 {
+		return nil
+	}
+	xraydialer.NoteAddresses(ctx, e.ips)
+	return e.ips[0]
 }
