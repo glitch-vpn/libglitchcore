@@ -234,7 +234,7 @@ func TestPhysicalDNSSaysWhenNoServerAnswered(t *testing.T) {
 						<-ctx.Done()
 						return nil, ctx.Err()
 					})
-				if err == nil || errors.Is(err, errResolverSilent) != test.silent {
+				if errors.Is(err, errResolverSilent) != test.silent || errors.Is(err, errNotInAnswer) == test.silent {
 					t.Fatalf("err = %v, want silent %v", err, test.silent)
 				}
 			})
