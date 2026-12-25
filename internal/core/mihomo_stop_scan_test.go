@@ -5,6 +5,8 @@ package core
 import (
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -30,7 +32,8 @@ type scannedServer struct {
 // one pressed as the core resets its connections to the server.
 func TestMihomoStop_DoesNotWaitForWhatAScanLeft(t *testing.T) {
 	servers := map[string]func(t *testing.T) scannedServer{
-		"dials under way": silentSocks,
+		"dials under way":    silentSocks,
+		"unanswered uploads": silentXHTTP,
 	}
 	for name, start := range servers {
 		for _, resetting := range []bool{false, true} {
@@ -132,4 +135,32 @@ func silentSocks(t *testing.T) scannedServer {
 		}
 	}()
 	return scannedServer{"socks5://" + listener.Addr().String(), 200, reached, func() {}}
+}
+
+const scannedServerUser = "vless://b831381d-6324-4d53-ad4f-8cda48b30811@"
+
+// silentXHTTP opens every download and answers no upload, which mihomo's close
+// of a flow waits a second for.
+func silentXHTTP(t *testing.T) scannedServer {
+	t.Helper()
+	reached := new(atomic.Int32)
+	server := newHTTP2Server(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			reached.Add(1)
+		} else {
+			_ = http.NewResponseController(w).Flush()
+		}
+		<-r.Context().Done()
+	})
+	server.Start()
+	t.Cleanup(func() { server.CloseClientConnections(); server.Close() })
+	link := scannedServerUser + server.Listener.Addr().String() + "?security=none&type=xhttp&mode=packet-up&path=%2Fup#t"
+	return scannedServer{link, 20, reached, server.CloseClientConnections}
+}
+
+func newHTTP2Server(handler http.HandlerFunc) *httptest.Server {
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	return server
 }

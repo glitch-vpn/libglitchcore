@@ -42,8 +42,9 @@ func (b *flowBook) forget(flow sessionFlow) {
 	}
 }
 
-// end closes the open flows selected by refuses. It must also reject flows
-// that the book has already retired.
+// end closes the open flows selected by refuses, all at once: the close of one
+// can wait a second for a server that does not answer. It must also reject
+// flows that the book has already retired.
 func (b *flowBook) end(refuses func(sessionFlow) bool) {
 	b.mu.Lock()
 	b.refuses = refuses
@@ -54,9 +55,11 @@ func (b *flowBook) end(refuses func(sessionFlow) bool) {
 		}
 	}
 	b.mu.Unlock()
+	var closing sync.WaitGroup
 	for _, flow := range ended {
-		_ = flow.Close()
+		closing.Go(func() { _ = flow.Close() })
 	}
+	closing.Wait()
 }
 
 func everyFlow(sessionFlow) bool { return true }
