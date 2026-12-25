@@ -46,21 +46,31 @@ func checkProxy(pmap map[string]any) error {
 	return proxy.Close()
 }
 
-func OpenProxy(link string) (C.Proxy, error) {
+func OpenProxy(link, fingerprint string) (C.Proxy, error) {
 	if documentlink.Scheme(strings.TrimSpace(link)) == documentlink.Mihomo {
-		return openDocument(link)
+		return openDocument(link, fingerprint)
 	}
-	pmap, err := standaloneProxyMap(link, "")
+	pmap, err := standaloneProxyMap(link, fingerprint)
 	if err != nil {
 		return nil, fmt.Errorf("parse link: %w", err)
 	}
+	quickenIdleWorker(pmap)
 	return parseProxy(pmap)
+}
+
+// quickenIdleWorker has anytls's worker look every six seconds, the least it
+// takes: it outlives Close by one look, half a minute by default, and a ping
+// opens a proxy up to four times.
+func quickenIdleWorker(proxy map[string]any) {
+	if proxy["type"] == "anytls" {
+		proxy["idle-session-check-interval"] = 6
+	}
 }
 
 // OpenProxyBy is OpenProxy whose sockets are dialer's and whose server names are
 // found by lookup: mihomo hands dialer a name only where it dials TCP.
-func OpenProxyBy(link string, dialer C.Dialer, lookup func(host string) (netip.Addr, error)) (C.Proxy, error) {
-	path, err := standalonePath(link, "")
+func OpenProxyBy(link, fingerprint string, dialer C.Dialer, lookup func(host string) (netip.Addr, error)) (C.Proxy, error) {
+	path, err := standalonePath(link, fingerprint)
 	if err != nil {
 		return nil, fmt.Errorf("parse link: %w", err)
 	}
@@ -75,6 +85,9 @@ func OpenProxyBy(link string, dialer C.Dialer, lookup func(host string) (netip.A
 		if _, err := lookup(server); err != nil {
 			return nil, err
 		}
+	}
+	for _, hop := range path {
+		quickenIdleWorker(hop)
 	}
 	exit, closeAll, err := buildHops(path, dialer)
 	if err != nil {
@@ -118,8 +131,8 @@ func (c *proxyChain) Close() error {
 	return c.closeHops()
 }
 
-func openDocument(link string) (C.Proxy, error) {
-	path, err := documentPath(strings.TrimSpace(link), "probe", "")
+func openDocument(link, fingerprint string) (C.Proxy, error) {
+	path, err := documentPath(strings.TrimSpace(link), "probe", fingerprint)
 	if err != nil {
 		return nil, err
 	}

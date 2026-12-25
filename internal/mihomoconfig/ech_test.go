@@ -111,7 +111,7 @@ func TestAHiddenNameNeedsItsKey(t *testing.T) {
 	}
 	dial := func(link string) {
 		t.Helper()
-		proxy, err := OpenProxy(link)
+		proxy, err := OpenProxy(link, "")
 		if err != nil {
 			t.Fatal(err)
 		}

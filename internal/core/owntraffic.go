@@ -268,6 +268,7 @@ var pingServers = func(ctx context.Context, req pinger.Request, onResult func(pi
 
 func measurePings(ctx context.Context, req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
 	req.Admit = admitPing
+	req.ThroughTunnel = tunnelStands
 	if !req.HasOwnTraffic() {
 		return pingServers(ctx, req, onResult)
 	}

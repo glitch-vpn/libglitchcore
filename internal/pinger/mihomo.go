@@ -21,8 +21,8 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/proxylink"
 )
 
-func openMihomoDialer(ctx context.Context, link string, way Way, _ bool) (dialFunc, func(), error) {
-	proxy, err := openMihomoProxy(ctx, link, way)
+func openMihomoDialer(ctx context.Context, link string, settings SessionSettings, way Way, _ bool) (dialFunc, func(), error) {
+	proxy, err := openMihomoProxy(ctx, link, settings.Fingerprint, way)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -44,11 +44,11 @@ func openMihomoDialer(ctx context.Context, link string, way Way, _ bool) (dialFu
 	return dial, func() { _ = proxy.Close() }, nil
 }
 
-func openMihomoProxy(ctx context.Context, link string, way Way) (C.Proxy, error) {
+func openMihomoProxy(ctx context.Context, link, fingerprint string, way Way) (C.Proxy, error) {
 	if way == nil {
-		return mihomoconfig.OpenProxy(link)
+		return mihomoconfig.OpenProxy(link, fingerprint)
 	}
-	proxy, err := mihomoconfig.OpenProxyBy(link, mihomoWay{way}, func(host string) (netip.Addr, error) {
+	proxy, err := mihomoconfig.OpenProxyBy(link, fingerprint, mihomoWay{way}, func(host string) (netip.Addr, error) {
 		address, _, err := way(ctx, host)
 		return address, err
 	})
@@ -106,6 +106,7 @@ func init() {
 				proxylink.Protocol(trimmed) == proxylink.Socks ||
 				awgconfig.IsLink(trimmed)
 		},
-		open: openMihomoDialer,
+		oneTunnel: func(link string) bool { return len(mihomoconfig.TunnelKeys(link)) > 0 },
+		open:      openMihomoDialer,
 	})
 }

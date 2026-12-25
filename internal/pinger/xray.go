@@ -35,6 +35,13 @@ func init() {
 				documentlink.Scheme(trimmed) == documentlink.Xray ||
 				proxylink.IsLink(trimmed)
 		},
+		oneTunnel: func(link string) bool {
+			if documentlink.Scheme(strings.TrimSpace(link)) != documentlink.Xray {
+				return false
+			}
+			res, err := xrayconfig.BuildConfigResolvingAtDial(link)
+			return err == nil && slices.ContainsFunc(res.Config.OutboundConfigs, isWireGuard)
+		},
 		open: openXrayDialer,
 	})
 	shareOverRun = xraydialer.ShareECHKeys
@@ -46,7 +53,7 @@ func init() {
 //
 // xray connects on the first byte written, so a server that cannot be reached
 // shows as a closed connection, not as a failed dial.
-func openXrayDialer(ctx context.Context, link string, way Way, resolveAtDial bool) (dialFunc, func(), error) {
+func openXrayDialer(ctx context.Context, link string, settings SessionSettings, way Way, resolveAtDial bool) (dialFunc, func(), error) {
 	var res *xrayconfig.BuildResult
 	var err error
 	switch {
@@ -76,7 +83,10 @@ func openXrayDialer(ctx context.Context, link string, way Way, resolveAtDial boo
 		// It has the ping address looked up by the system, in the tunnel.
 		return nil, nil, ErrNotMeasured
 	}
-	return openXrayConfig(ctx, res, way)
+	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, settings.MuxConcurrency, 0); err != nil {
+		return nil, nil, fmt.Errorf("mux settings: %w", err)
+	}
+	return openXrayConfig(ctx, res, settings.Fingerprint, way)
 }
 
 func isWireGuard(outbound xrayConf.OutboundDetourConfig) bool {
@@ -129,7 +139,7 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 			}
 		}
 	}
-	dial, release, err := openXrayConfig(context.Background(), res, nil)
+	dial, release, err := openXrayConfig(context.Background(), res, "", nil)
 	if err != nil {
 		releaseSocket()
 		return nil, owntraffic.Unsupported
@@ -140,8 +150,8 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 	}}, nil
 }
 
-func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult, way Way) (dialFunc, func(), error) {
-	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, "")
+func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult, fingerprint string, way Way) (dialFunc, func(), error) {
+	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, fingerprint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build core config: %w", err)
 	}
