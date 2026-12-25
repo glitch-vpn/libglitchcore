@@ -1,84 +1,49 @@
-//go:build !no_mihomo
+//go:build windows && !service && !no_mihomo
 
 package core
 
 import (
 	"context"
-	"encoding/base64"
-	"fmt"
-	"slices"
-	"strings"
+	"errors"
+	"io"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
-	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
 
-func TestTheKeysOfTheSessionAreItsAlone(t *testing.T) {
-	tunnel := func(private, public, host string) string {
-		key := func(letter string) string {
-			return base64.StdEncoding.EncodeToString([]byte(strings.Repeat(letter, 32)))
-		}
-		return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = %s:51820\n", key(private), key(public), host)
+// The app measures by itself while the service is stopped, and a connect starts
+// the service.
+func TestASessionOfTheServiceWaitsForThePingsHere(t *testing.T) {
+	collectServiceCodes(t)
+	link := wireGuardINI("k", "p", "192.0.2.1")
+	ping, err := admitPing(context.Background(), link)
+	if err != nil {
+		t.Fatal(err)
 	}
-	used, elsewhere := tunnel("k", "p", "192.0.2.1"), tunnel("k", "p", "192.0.2.2")
-	other, target := tunnel("k", "q", "192.0.2.3"), tunnel("t", "p", "192.0.2.4")
-	inUse := func(ctl *CoreController) (links []string) {
-		replaceController(t, ctl)
-		for _, link := range []string{used, elsewhere, other, target, "trojan://pw@192.0.2.5:443"} {
-			if usesTunnelKeys(link) {
-				links = append(links, link)
-			}
-		}
-		return links
-	}
-	if got := inUse(&CoreController{}); got != nil {
-		t.Errorf("with no session: %q", got)
-	}
-	connected := &CoreController{}
-	session := &engineSession{x: connected, links: []string{"trojan://pw@192.0.2.5:443", used}}
-	session.opts.routing = routing.Profile{
-		Targets: &routing.Targets{Servers: []routing.TargetServer{{ID: "home", Link: target}}},
-		Tiers:   []routing.Tier{{Routes: []routing.Route{{To: "home"}}}},
-	}
-	connected.current.Store(session)
-	if got := inUse(connected); !slices.Equal(got, []string{used, elsewhere, target}) {
-		t.Errorf("connected: %q", got)
-	}
-	measuredBy(t, func(_ context.Context, req pinger.Request, _ func(pinger.Result)) {
-		if !req.Skips(used) || req.Skips(other) {
-			t.Error("a ping would greet the session's server, or leave out another")
-		}
+	context.AfterFunc(ping.Within, func() {
+		time.Sleep(100 * time.Millisecond)
+		ping.Done()
 	})
-	measurePingsHere(context.Background(), pinger.Request{}, func(pinger.Result) {})
-	starting := &CoreController{}
-	starting.starts.begin(engineStart{})
-	if got := inUse(starting); len(got) != 4 {
-		t.Errorf("while a session starts: %q", got)
-	}
-}
-
-func TestADisconnectWhileTheKeysAreCompared(t *testing.T) {
-	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
-	link := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.1:51820\n", key, key)
-	ctl := &CoreController{}
-	replaceController(t, ctl)
-	session := &engineSession{x: ctl}
-	done, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				ctl.current.Store(session)
-				ctl.current.Store(nil)
-			}
+	var later *pingsEnd
+	standInForFetchPasses(t, 0, 7, func(_ string, pipe net.Conn) {
+		if tunnelPings.count != 0 {
+			t.Error("the service was asked beside a ping")
 		}
-	}()
-	defer func() { close(done); <-stopped }()
-	for range 20_000 {
-		usesTunnelKeys(link)
+		if _, err := admitPing(context.Background(), link); !errors.Is(err, pinger.ErrNotMeasured) {
+			t.Errorf("a ping began beside the start: %v", err)
+		}
+		later = untilNextStart.Load()
+		_, _ = io.WriteString(pipe, `{"ok":true}`+"\n")
+	})
+	if got := globalController.Load().engineStart("mihomo", EngineStartRequest{}); got != glitchCoreResultSuccess {
+		t.Fatalf("the start = %d", got)
+	}
+	if later.Err() == nil {
+		t.Error("a run that began beside the start goes on")
+	}
+	if serviceStarts.Load() != 0 {
+		t.Error("the start is still counted")
 	}
 }

@@ -303,6 +303,37 @@ func xrayRecordSession(t *testing.T, ctx context.Context, prof routing.Profile, 
 	return xrayAppEntry(t, newTestSession(), inst), proxied, fromDevice
 }
 
+// A lookup through one server asks a resolver on the local networks where the
+// session asks it: past the tunnel, or through it when nothing goes direct.
+func TestALookupThroughAServerAsksALocalResolverAsTheSessionDoes(t *testing.T) {
+	for want, prof := range map[string]routing.Profile{
+		"direct:127.0.0.2":            {Tiers: []routing.Tier{{Direct: []string{"domain:direct.test"}}}},
+		"proxy:" + recordResolverHost: {},
+	} {
+		direct, proxied := make(chan string, 32), make(chan string, 32)
+		dns := dnsconfig.Config{Servers: []string{"tcp://" + recordResolverHost}}
+		if len(prof.Tiers) > 0 {
+			dns.Servers = []string{listenRecordUDP(t, net.IPv4(127, 0, 0, 2), direct)}
+		}
+		res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inst, err := xrayCore.New(socksProxiedConfig(t, prof, socksRecorderWithHandler(t, proxied, serveRecordDNS), dns))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := inst.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = inst.Close() })
+		ip, err := xrayconfig.LookUpThrough(t.Context(), inst, res.RouteTarget, "ForceIPv4", xrayconfig.SessionLookup(res.Config, dns), "page.test")
+		if travel := awaitTravel(proxied, direct, 300*time.Millisecond); err != nil || ip.String() != "203.0.113.10" || travel != want {
+			t.Errorf("got %v, %v by %q, want it by %q", ip, err, travel, want)
+		}
+	}
+}
+
 func askXray(t *testing.T, app xrayEntry, proxied, fromDevice chan string, name string, qtype uint16) (*D.Msg, string) {
 	t.Helper()
 	drainStrings(proxied)

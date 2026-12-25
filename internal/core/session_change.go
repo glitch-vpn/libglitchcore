@@ -284,6 +284,7 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 	endPings()
 	go func() {
 		defer x.starts.end(start)
+		awaitTunnelPings()
 		x.runChange(change, next, engine)
 	}()
 	if change.invalid != "" {

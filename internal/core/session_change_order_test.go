@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -334,8 +335,15 @@ func TestSessionChange_StoppedAtEachStep(t *testing.T) {
 func TestSessionChange_EndsTheFetchPassAndThePingsFirst(t *testing.T) {
 	r := newChangeRig(t, "xray")
 	pass, pings := standingFetchPass(t), untilNextStart.Load()
+	leave := tunnelPings.enter()
+	context.AfterFunc(pings, func() {
+		time.Sleep(100 * time.Millisecond)
+		leave()
+	})
 	atStep(t, "asked", func() {
-		if pass.Err() == nil || pings.Err() == nil {
+		tunnelPings.mu.Lock()
+		defer tunnelPings.mu.Unlock()
+		if pass.Err() == nil || pings.Err() == nil || tunnelPings.count != 0 {
 			t.Error("the change began beside a pass or a ping")
 		}
 	})

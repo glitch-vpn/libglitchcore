@@ -3,6 +3,8 @@
 package xrayconfig
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -40,6 +42,44 @@ func CheckLink(link, fingerprint string) (bool, error) {
 		return false, err
 	}
 	return checkLaterHop(link), checkOutbound(*ob, []string{OutboundTag}, fingerprint)
+}
+
+// TunnelKeys are the pairs of keys a stored document opens WireGuard tunnels
+// with, behind a relay or not, as mihomoconfig.TunnelKeys gives a link's.
+func TunnelKeys(link string) (pairs [][2]string) {
+	link = strings.TrimSpace(link)
+	if documentlink.Scheme(link) != documentlink.Xray {
+		return nil
+	}
+	res := &BuildResult{Config: &xrayConf.Config{}, VisionTags: map[string]bool{}}
+	// A relay in the clear is allowed at a private address only, and its name may
+	// have one.
+	anyHost := func(string) (string, error) { return "127.0.0.1", nil }
+	if _, err := res.addDocument(link, OutboundTag, "", anyHost); err != nil {
+		return nil
+	}
+	for _, ob := range res.Config.OutboundConfigs {
+		var tunnel xrayConf.WireGuardConfig
+		if ob.Protocol != "wireguard" || json.Unmarshal(*ob.Settings, &tunnel) != nil {
+			continue
+		}
+		own, _ := wireGuardKey(tunnel.SecretKey)
+		for _, peer := range tunnel.Peers {
+			if server, ok := wireGuardKey(peer.PublicKey); ok {
+				pairs = append(pairs, [2]string{own, server})
+			}
+		}
+	}
+	return pairs
+}
+
+func wireGuardKey(written string) (key string, ok bool) {
+	inHex, err := xrayConf.ParseWireGuardKey(written)
+	if err != nil {
+		return "", false
+	}
+	raw, err := hex.DecodeString(inHex)
+	return string(raw), err == nil
 }
 
 func checkLaterHop(link string) bool {

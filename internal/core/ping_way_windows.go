@@ -13,12 +13,16 @@ import (
 )
 
 // measurePingsHere measures from this process, past a tunnel that stands or is
-// about to. The next start ends it, and what it was measuring has no result.
-func measurePingsHere(caller context.Context, req pinger.Request, onResult func(pinger.Result)) {
+// about to. start, untilNextStart as the run began, ends it, and what it was
+// measuring has no result.
+func measurePingsHere(caller, start context.Context, req pinger.Request, onResult func(pinger.Result)) {
+	if start.Err() != nil {
+		return
+	}
 	ctx, end := context.WithCancel(caller)
 	defer end()
-	defer context.AfterFunc(untilNextStart.Load(), end)()
-	req.Skips = usesTunnelKeys
+	defer context.AfterFunc(start, end)()
+	req.Admit = admitPing
 	if systemResolverIsTunneled() || sessionStarts() {
 		req.Way = wayOutside
 	}
@@ -27,16 +31,6 @@ func measurePingsHere(caller context.Context, req pinger.Request, onResult func(
 			onResult(result)
 		}
 	})
-}
-
-// usesTunnelKeys says that a link would greet its server with keys the session
-// uses, or one that is starting may: the server would then answer the ping
-// instead. Nil in a build with no engine for such links.
-var usesTunnelKeys func(link string) bool
-
-func sessionStarts() bool {
-	ctl := globalController.Load()
-	return ctl != nil && ctl.starts.any(func(engineStart) bool { return true })
 }
 
 // wayOutside leads a socket out by the physical adapter, to an address the

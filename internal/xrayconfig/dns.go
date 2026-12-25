@@ -344,6 +344,27 @@ func generalNameServers(servers []string, needed bool) (all, proxied []*xrayConf
 	return all, proxied
 }
 
+// NameLookup is whom the session asks for a proxied name, and how it gets there.
+type NameLookup struct {
+	servers     []string
+	hosts       map[string][]string // may alone know a resolver's name
+	localDirect bool                // a resolver on the local networks is asked past the tunnel
+}
+
+// SessionLookup is that of the session cfg makes with dns.
+func SessionLookup(cfg *xrayConf.Config, dns dnsconfig.Config) NameLookup {
+	proxied := slices.DeleteFunc(dns.NormalizedServers(""), func(server string) bool {
+		if _, known := toXrayServer(server); !known {
+			return true
+		}
+		return asksPastRouting(plainNameServers([]string{server})[0])
+	})
+	if len(proxied) == 0 {
+		proxied = []string{dnsconfig.DefaultResolver}
+	}
+	return NameLookup{proxied, dns.NormalizedHosts(), hasOutbound(cfg, directTag)}
+}
+
 // asksPastRouting: xray dials a "+local" resolver itself, and "localhost" is
 // the system's. xray decides by the parsed URL, which spells an address its
 // own way ("localhost#" is "localhost").

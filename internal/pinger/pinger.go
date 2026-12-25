@@ -30,7 +30,8 @@ const (
 
 // Engine, when set, is the engine the caller pinned ("xray" or "mihomo"): every
 // link is measured on it alone, and a link it cannot carry is reported
-// unreachable, never on another engine. Empty keeps the per-link choice.
+// unreachable, never on another engine, but for the server of a session that
+// runs: its number is the session's. Empty keeps the per-link choice.
 type Request struct {
 	Engine      string          `json:"engine,omitempty"`
 	Links       []string        `json:"links"`
@@ -43,8 +44,22 @@ type Request struct {
 
 	// Way is nil where the process's own sockets reach a server directly.
 	Way Way `json:"-"`
-	// Skips says which links are not to be measured, nil for none.
-	Skips func(link string) bool `json:"-"`
+	// Admit is asked before a link is opened, nil for a link nobody else uses.
+	// Its error is the link's result.
+	Admit func(ctx context.Context, link string) (*Admission, error) `json:"-"`
+}
+
+// Admission is how a link is measured whose server may be in use. A nil one is
+// a link like any other.
+type Admission struct {
+	// Within ends the ping when it has to give way.
+	Within context.Context
+	// Through is a session's own way to the server, nil to open the link.
+	Through *Dialer
+	// Void says that a failure tells nothing about the server.
+	Void func() bool
+	// Done is called once nothing the ping opened is left.
+	Done func()
 }
 
 // Way is how a socket to a server leaves a machine whose own routes lead into a
@@ -259,8 +274,18 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 	var dial dialFunc
 	var release func()
 	var err error
-	if req.Skips != nil && req.Skips(link) {
-		err = ErrNotMeasured
+	var admitted *Admission
+	if req.Admit != nil {
+		admitted, err = req.Admit(ctx, link)
+	}
+	if admitted != nil {
+		defer admitted.Done()
+		ctx = admitted.Within
+	}
+	if err != nil {
+		// not to be opened
+	} else if admitted != nil && admitted.Through != nil {
+		engine, dial, release = admitted.Through.Engine, admitted.Through.Dial, admitted.Through.Release
 	} else if !req.HasOwnTraffic() {
 		engine, dial, release, err = dialFor(ctx, req.Engine, link, req.Way, false)
 	} else {
@@ -286,7 +311,7 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 		defer release()
 		delay, err = probe(ctx, probeURL, dial)
 	}
-	if errors.Is(err, ErrNotMeasured) {
+	if errors.Is(err, ErrNotMeasured) || err != nil && admitted != nil && admitted.Void() {
 		err = ErrNotMeasured
 	}
 	if err != nil {

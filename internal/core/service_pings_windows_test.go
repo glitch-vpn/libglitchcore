@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,7 @@ func TestARunThatWaitsEndsWithTheOthers(t *testing.T) {
 func TestWhatEndsTheServicesPings(t *testing.T) {
 	for name, end := range map[string]func(*passRig, *commandPipeClient){
 		"the client leaves": func(_ *passRig, client *commandPipeClient) { client.conn.Close() },
+		"the client writes": func(_ *passRig, client *commandPipeClient) { _, _ = client.conn.Write([]byte("\n")) },
 		"a session starts":  func(*passRig, *commandPipeClient) { endPings() },
 		"the traffic block is set": func(*passRig, *commandPipeClient) {
 			dispatchCommand(pipeCommand{Action: "set_traffic_block", Payload: json.RawMessage(`{"request":"{\"on\":true,\"keep\":true,\"trial\":1}"}`)})
@@ -139,6 +141,65 @@ func TestWhatEndsTheServicesPings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The client greets its server once the pipe closes.
+func TestThePipeClosesAfterThePingsTunnels(t *testing.T) {
+	for name, end := range map[string]func(*commandPipeClient){
+		"the client writes": func(client *commandPipeClient) { _, _ = client.conn.Write([]byte("\n")) },
+		"a start here":      func(*commandPipeClient) { endPings() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newPassRig(t)
+			started, open := make(chan struct{}), atomic.Bool{}
+			measuredBy(t, func(ctx context.Context, _ pinger.Request, _ func(pinger.Result)) {
+				open.Store(true)
+				close(started)
+				<-ctx.Done()
+				time.Sleep(100 * time.Millisecond)
+				open.Store(false)
+			})
+			client := rig.connect(t, pipeCaller{user: rig.user})
+			if resp := client.send(t, askForPings); !resp.OK {
+				t.Fatalf("refused: %s", resp.Error)
+			}
+			<-started
+			end(client)
+			if client.replies.Scan() {
+				t.Errorf("wrote %s", client.replies.Text())
+			}
+			if open.Load() {
+				t.Error("the pipe closed before the tunnels")
+			}
+			client.waitClosed(t)
+		})
+	}
+}
+
+// A client that reads nothing would hold a run for good.
+func TestAStartEndsARunWhoseClientDoesNotRead(t *testing.T) {
+	rig := newPassRig(t)
+	writing := make(chan struct{})
+	measuredBy(t, func(_ context.Context, _ pinger.Request, onResult func(pinger.Result)) {
+		close(writing)
+		onResult(pinger.Result{Alive: true})
+	})
+	client := rig.connect(t, pipeCaller{user: rig.user})
+	if resp := client.send(t, askForPings); !resp.OK {
+		t.Fatalf("refused: %s", resp.Error)
+	}
+	<-writing
+	time.Sleep(50 * time.Millisecond)
+	endPings()
+	client.waitClosed(t)
+}
+
+func TestARunEndedWithItsCommandIsNotBegun(t *testing.T) {
+	rig := newPassRig(t)
+	measuredBy(t, func(context.Context, pinger.Request, func(pinger.Result)) { t.Error("measured") })
+	client := rig.connect(t, pipeCaller{user: rig.user})
+	go func() { _, _ = io.WriteString(client.conn, askForPings+"\n\n") }()
+	client.waitClosed(t)
 }
 
 func TestAThirdRunOfPingsWaits(t *testing.T) {

@@ -5,9 +5,9 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"net"
+	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
@@ -34,13 +34,17 @@ func admitPings(payload json.RawMessage) pipeResponse {
 	return pipeResponse{OK: true, pings: &servicePings{req, untilNextStart.Load()}}
 }
 
-// serve ends with the client's pipe, which is how the client stops a run.
+// serve ends with the client's pipe or a byte the client writes, who can then
+// read on until the pipe closes: nothing the run opened is left by then.
 func (p *servicePings) serve(service context.Context, client net.Conn, answer func(pipeResponse) bool) {
 	ctx, end := context.WithCancel(service)
 	defer end()
-	defer context.AfterFunc(p.start, func() { _ = client.Close() })()
+	defer context.AfterFunc(p.start, func() {
+		_ = client.SetWriteDeadline(time.Now()) // it may not be reading
+		end()
+	})()
 	go func() {
-		_, _ = io.Copy(io.Discard, client)
+		_, _ = client.Read(make([]byte, 1))
 		end()
 	}()
 	select {
@@ -51,7 +55,7 @@ func (p *servicePings) serve(service context.Context, client net.Conn, answer fu
 	}
 	answer(pipeResponse{OK: true})
 	log.Printf("[ping] measuring %d servers", len(p.req.Links))
-	measurePingsHere(ctx, p.req, func(result pinger.Result) {
+	measurePingsHere(ctx, p.start, p.req, func(result pinger.Result) {
 		if ctx.Err() != nil {
 			return // the end of the run, not the server's
 		}

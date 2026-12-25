@@ -177,6 +177,16 @@ func (t *Targets) Validate() error {
 // DialedLinks are the links of the servers the tiers' routes have this device
 // dial itself: a chain's later hops are dialed by the hop before them.
 func (p Profile) DialedLinks() []string {
+	return p.routedLinks(func(hops []string) []string { return hops[:1] })
+}
+
+// RoutedLinks are the links of every server the tiers' routes use, the later
+// hops of a chain included.
+func (p Profile) RoutedLinks() []string {
+	return p.routedLinks(func(hops []string) []string { return hops })
+}
+
+func (p Profile) routedLinks(ofChain func(hops []string) []string) []string {
 	var links []string
 	if p.Targets == nil {
 		return nil
@@ -193,7 +203,9 @@ func (p Profile) DialedLinks() []string {
 			}
 			for _, c := range p.Targets.Chains {
 				if c.ID == r.To {
-					links = append(links, p.Targets.Link(c.Hops[0]))
+					for _, hop := range ofChain(c.Hops) {
+						links = append(links, p.Targets.Link(hop))
+					}
 				}
 			}
 		}

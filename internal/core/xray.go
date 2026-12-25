@@ -107,6 +107,7 @@ type xrayRun struct {
 	sockets *xraydialer.InstanceSockets
 	profile *xrayconfig.BuildResult
 	turns   *addressTurns
+	lookup  xrayconfig.NameLookup
 	// The outbounds' counters, which are atomics.
 	stats xrayStats.Manager
 	// The user's flows as the dispatcher counts them, for the liveness loop.
@@ -296,7 +297,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 		sockets.Close()
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
-	run.profile, run.turns = res, turns
+	run.profile, run.turns, run.lookup = res, turns, xrayconfig.SessionLookup(&cfg, o.dns)
 	defer func() {
 		if err != nil {
 			if changing {
@@ -480,6 +481,11 @@ func (r *xrayRun) stop() <-chan struct{} {
 // liveness probe and the exit echo go; AppTrafficTag routes like the user's
 // traffic. It refuses once the session is over.
 func (r *xrayRun) dial(tag string) tunnelDialFunc {
+	return r.dialBy(tag, "")
+}
+
+// dialBy is dial by the outbound named, "" for the one the inbound tag leads to.
+func (r *xrayRun) dialBy(tag, outboundTag string) tunnelDialFunc {
 	return func(ctx context.Context, _, addr string) (net.Conn, error) {
 		if r.session.over.Load() {
 			return nil, errSessionEnded
@@ -489,7 +495,7 @@ func (r *xrayRun) dial(tag string) tunnelDialFunc {
 		// the instance's with the session.
 		ctx, cancel := context.WithCancel(ctx)
 		endWithInstance := context.AfterFunc(r.life, cancel)
-		conn, err := xraydialer.DialTCP(ctx, r.inst, "", addr)
+		conn, err := xraydialer.DialTCP(ctx, r.inst, outboundTag, addr)
 		if err != nil {
 			endWithInstance()
 			cancel()
