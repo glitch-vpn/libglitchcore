@@ -57,6 +57,10 @@ func directRoute(_ context.Context, destination xrayNet.Destination) (xrayNet.De
 // some outbounds dial by name for every flow they carry.
 const serverNameLife = time.Minute
 
+// serverNameRest is how long a name a resolver answered with no address for is
+// not asked for again: every flow and every retry dials it.
+const serverNameRest = 5 * time.Second
+
 type serverNameCache struct {
 	mu      sync.Mutex
 	entries map[string]serverNameEntry
@@ -65,6 +69,7 @@ type serverNameCache struct {
 
 type serverNameEntry struct {
 	ip    net.IP
+	err   error // in place of ip
 	until time.Time
 }
 
@@ -77,17 +82,29 @@ func (c *serverNameCache) address(ctx context.Context, host string) (net.IP, err
 	entry, ok := c.entries[host]
 	c.mu.Unlock()
 	if ok && time.Now().Before(entry.until) {
-		return entry.ip, nil
+		return entry.ip, entry.err
 	}
 	ips, err := c.lookup(ctx, host, dns.TypeA)
-	if err != nil && !errors.Is(err, errResolverSilent) {
+	if notFound := err; err != nil && !errors.Is(err, errResolverSilent) {
 		ips, err = c.lookup(ctx, host, dns.TypeAAAA)
+		if err != nil && !errors.Is(notFound, errNotInAnswer) {
+			err = notFound // no IPv6 address alone is no denial of the name
+		}
 	}
-	if err != nil {
+	var found serverNameEntry
+	switch {
+	case err == nil:
+		found = serverNameEntry{ip: ips[0], until: time.Now().Add(serverNameLife)}
+	case ctx.Err() == nil && errors.Is(err, errNotInAnswer):
+		found = serverNameEntry{err: err, until: time.Now().Add(serverNameRest)}
+	default:
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[host] = serverNameEntry{ip: ips[0], until: time.Now().Add(serverNameLife)}
-	return ips[0], nil
+	if known := c.entries[host]; found.err != nil && known.ip != nil && time.Now().Before(known.until) {
+		return known.ip, nil // another dial found it meanwhile
+	}
+	c.entries[host] = found
+	return found.ip, found.err
 }

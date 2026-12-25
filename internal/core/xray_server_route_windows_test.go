@@ -203,6 +203,79 @@ func TestServerNames_AnAddressServesForAMinuteAndIPv6StandsInForIPv4(t *testing.
 	})
 }
 
+func TestServerNames_ANameNotFoundIsAskedForAgainAfterSomeSeconds(t *testing.T) {
+	for _, test := range []struct {
+		what  string
+		err   error // of the question for IPv4
+		asked int   // over three dials, the third after the rest
+	}{
+		{"denied", errNotInAnswer, 4},
+		{"nobody answered", errResolverSilent, 3},
+		{"no network", errNoPhysicalDefault, 6},
+		{"no DNS server on it yet", errors.New("the physical interface has no DNS servers"), 6},
+	} {
+		t.Run(test.what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				asked := 0
+				names := serverNameCache{entries: map[string]serverNameEntry{}, lookup: func(_ context.Context, _ string, record uint16) ([]net.IP, error) {
+					asked++
+					if record == dns.TypeAAAA {
+						return nil, errNotInAnswer
+					}
+					return nil, test.err
+				}}
+				for _, wait := range []time.Duration{0, serverNameRest - time.Millisecond, time.Millisecond} {
+					time.Sleep(wait)
+					if _, err := names.address(t.Context(), "dead.test"); !errors.Is(err, test.err) {
+						t.Fatalf("dead.test: %v, want %v", err, test.err)
+					}
+				}
+				if asked != test.asked {
+					t.Errorf("asked %d times, want %d", asked, test.asked)
+				}
+			})
+		})
+	}
+}
+
+func TestServerNames_ALateDenialLeavesAnAddressFoundMeanwhile(t *testing.T) {
+	names := serverNameCache{entries: map[string]serverNameEntry{}}
+	first := true
+	names.lookup = func(ctx context.Context, host string, record uint16) ([]net.IP, error) {
+		if record == dns.TypeA && !first {
+			return []net.IP{net.IPv4(203, 0, 113, 7)}, nil
+		}
+		if first {
+			first = false
+			_, _ = names.address(ctx, host)
+		}
+		return nil, errNotInAnswer
+	}
+	for range 2 {
+		if ip, err := names.address(t.Context(), "server.test"); err != nil || ip.String() != "203.0.113.7" {
+			t.Errorf("server.test = %v, %v", ip, err)
+		}
+	}
+}
+
+// The dial that gave up says nothing about the name.
+func TestServerNames_ADialGivenUpLeavesTheNameToTheNext(t *testing.T) {
+	names := serverNameCache{entries: map[string]serverNameEntry{}, lookup: func(ctx context.Context, _ string, _ uint16) ([]net.IP, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return []net.IP{net.IPv4(203, 0, 113, 7)}, nil
+	}}
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	if _, err := names.address(gone, "server.test"); err == nil {
+		t.Fatal("found by a dial that had ended")
+	}
+	if _, err := names.address(t.Context(), "server.test"); err != nil {
+		t.Errorf("the next dial: %v", err)
+	}
+}
+
 // A start whose server's name the physical interface's resolvers do not tell
 // comes up all the same, with the name kept for the dial: the network may come
 // after it.

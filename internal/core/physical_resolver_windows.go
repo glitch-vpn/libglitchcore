@@ -143,6 +143,9 @@ func physicalDefaultOn(family winipcfg.AddressFamily, interfaceName string) (phy
 	return best, nil
 }
 
+// errNotInAnswer: a DNS server answered, and gave no address for the name.
+var errNotInAnswer = errors.New("physical DNS returned no address")
+
 type physicalDNSExchange func(ctx context.Context, network, server string, query *dns.Msg) (*dns.Msg, error)
 
 // physicalLookupFirstWait is how long a server has for the first question. Each
@@ -168,7 +171,7 @@ func queryPhysical(ctx context.Context, host string, record uint16, index uint32
 	}
 	query := new(dns.Msg)
 	query.SetQuestion(name, record)
-	answered := false
+	var denial error // of the servers that answered
 	unanswered := physicalDNSTargets(index, servers)
 	if len(unanswered) == 0 {
 		return nil, errors.New("the physical interface has no DNS servers")
@@ -184,17 +187,16 @@ func queryPhysical(ctx context.Context, host string, record uint16, index uint32
 				silent = append(silent, target)
 				continue
 			}
-			answered = true
 			if answer.Response && answer.Rcode == dns.RcodeSuccess {
 				if ips := dnsconfig.AnswerIPs(name, answer.Answer); len(ips) != 0 {
 					return ips, nil
 				}
 			}
-			lastErr = fmt.Errorf("physical DNS returned no %s record (rcode %d)", dns.TypeToString[record], answer.Rcode)
+			denial = fmt.Errorf("%w: no %s record (rcode %d)", errNotInAnswer, dns.TypeToString[record], answer.Rcode)
 		}
 		unanswered = silent
 		if len(unanswered) == 0 {
-			return nil, lastErr
+			return nil, denial
 		}
 		// A question that failed at once does not bring the next round forward.
 		select {
@@ -202,10 +204,10 @@ func queryPhysical(ctx context.Context, host string, record uint16, index uint32
 		case <-ctx.Done():
 		}
 		if ctx.Err() != nil {
-			if !answered {
+			if denial == nil {
 				return nil, fmt.Errorf("%w: %w", errResolverSilent, lastErr)
 			}
-			return nil, lastErr
+			return nil, denial
 		}
 	}
 }
