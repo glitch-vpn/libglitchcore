@@ -41,7 +41,7 @@ set by the app process would not.
   the rest of the process lifetime. Write a new directory per version.
 * **A list that cannot be read costs its rules, not the connect.** Before it
   builds an engine's config the core reads each list the rules name. One whose
-  file is missing, that the file lacks or that the engine refuses is left out
+  file or folder is missing, that the file lacks or that the engine refuses is left out
   of every rule, in every tier, and the session starts without it: what a
   `block` entry named is let through, and what a `proxy` entry named goes where
   the other rules send it. `leftOut` of events 510 and 511 names those lists,

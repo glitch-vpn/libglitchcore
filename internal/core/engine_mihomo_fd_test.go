@@ -5,7 +5,6 @@ package core
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"syscall"
 	"testing"
 )
@@ -21,7 +20,7 @@ func TestMihomoStart_FailedStartClosesTunDup(t *testing.T) {
 		{
 			name:   "no home dir",
 			links:  []string{"hysteria2://secret@127.0.0.1:443#test"},
-			geoDir: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") },
+			geoDir: func(t *testing.T) string { t.Setenv(xrayAsset, ""); return "" },
 		},
 		{
 			name:   "config build",

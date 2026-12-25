@@ -271,6 +271,20 @@ func TestStart_WithoutAReadableGeoFile(t *testing.T) {
 	}
 }
 
+func TestStart_WithoutItsGeoFolder(t *testing.T) {
+	for _, engine := range []string{"xray", "mihomo"} {
+		t.Run(engine, func(t *testing.T) {
+			if engine == "mihomo" {
+				skipWhereMihomoRaces(t)
+			}
+			_, leftOut := startOverGeo(t, engine, filepath.Join(mihomoSessionHome(t), "gone"), `[{"direct":["geosite:good"]}]`)
+			if !slices.Equal(leftOut, []string{"geosite:good"}) {
+				t.Errorf("left out %v", leftOut)
+			}
+		})
+	}
+}
+
 func geoFilesOf(t *testing.T, dir string) (names []string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
