@@ -593,7 +593,7 @@ nothing is held, the old session runs on untouched, and the caller goes on.
 
 ### One connection past the block (Windows)
 
-`OpenFetchPass({"host","port"})` answers `{"port","user","pass"}`: a SOCKS5
+`OpenFetchPass({"host","port"[,"servers"]})` answers `{"port","user","pass"}`: a SOCKS5
 listener in the client's process for one TCP connection to that host, which the
 service opens past its own block. No filter is touched and nothing is stored.
 The feature is `fetchPass`; off Windows and in service builds it answers
@@ -622,6 +622,11 @@ The feature is `fetchPass`; off Windows and in service builds it answers
   lookups' too, and a family without one is skipped: an unbound socket opens
   inside a dead tunnel. Addresses pass `owntraffic.AllowedAddress`, and the one
   checked is the one dialed. The time shares are in `fetch_pass.go`.
+- A host the machine's DNS servers give no address for is asked of the second
+  resolver, as an xray server is (*Xray server names*): of `servers` in the
+  request, the DNS servers somebody chose (the first eight), or of the public
+  pair where that list is empty. A request without the field says nothing of a
+  choice, and nobody else is asked.
 - The listener lives ten seconds and is taken by the first client with the
   login. A refusal comes as a SOCKS5 reply code of `ownTrafficReply`: 0x80 no
   network, 0x81 no service or no answer from it, 0x83 refused, 0x85 only

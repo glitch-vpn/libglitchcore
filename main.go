@@ -153,7 +153,8 @@ func CloseLinkRelay(cID *C.char) {
 
 // OpenFetchPass answers {"port","user","pass"}: a SOCKS5 listener for one TCP
 // connection to {"host","port"}, which the Windows service opens outside the
-// tunnel while its traffic block stands. Off Windows and in the service it
+// tunnel while its traffic block stands. "servers" are the DNS servers chosen,
+// empty for none, to ask where the machine's own give no address. Off Windows and in the service it
 // answers an error.
 //
 //export OpenFetchPass

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Microsoft/go-winio"
 	"github.com/metacubex/sing/common/control"
+	"github.com/miekg/dns"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 
@@ -100,6 +101,42 @@ func (r *passRig) silence() (dialing chan struct{}) {
 		}, nil
 	}
 	return dialing
+}
+
+// The provider's name goes to nobody new unless the client says whom the user
+// chose, or that it is nobody.
+func TestFetchPassAsksTheResolversItsClientNames(t *testing.T) {
+	for _, test := range []struct{ servers, asked string }{
+		{``, ""}, {`,"servers":[]`, "https://1.1.1.1/dns-query"}, {`,"servers":["9.9.9.9"]`, "9.9.9.9"},
+	} {
+		t.Run(test.servers, func(t *testing.T) {
+			rig := newPassRig(t)
+			outsideTunnel.lookup = func(context.Context, string, uint16) ([]net.IP, error) { return nil, errResolverSilent }
+			asked := make(chan string, 4)
+			ask := askOutside
+			t.Cleanup(func() { askOutside = ask })
+			askOutside = func(_ context.Context, server string, query *dns.Msg) (*dns.Msg, error) {
+				asked <- server
+				answer := new(dns.Msg).SetReply(query)
+				answer.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "panel.test.", Rrtype: dns.TypeA}, A: net.IPv4(1, 1, 1, 1)}}
+				return answer, nil
+			}
+			resp := rig.connect(t, pipeCaller{user: rig.user}).send(t, strings.Replace(askForPanel, `443`, `443`+test.servers, 1))
+			if resp.OK != (test.asked != "") {
+				t.Fatalf("answered %+v", resp)
+			}
+			if test.asked == "" {
+				if len(asked) != 0 {
+					t.Fatalf("asked %s", <-asked)
+				}
+				return
+			}
+			(<-rig.reached).Close()
+			if got := <-asked; got != test.asked || len(asked) != 0 {
+				t.Fatalf("asked %s, want %s", got, test.asked)
+			}
+		})
+	}
 }
 
 func noFetchPass() bool {

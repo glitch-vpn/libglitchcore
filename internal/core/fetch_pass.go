@@ -35,10 +35,9 @@ const (
 // command pipe and ends with it. The service sees no request in it: that the
 // connection carries one download, which the user allowed, is the client's word.
 type fetchPass struct {
-	host string
-	port uint16
-	ctx  context.Context
-	end  context.CancelFunc
+	fetchPassTarget
+	ctx context.Context
+	end context.CancelFunc
 }
 
 // currentFetchPass is the only one. It stands here from before its admission is
@@ -56,6 +55,10 @@ func endFetchPass() {
 type fetchPassTarget struct {
 	Host string `json:"host"`
 	Port uint16 `json:"port"`
+	// Servers are the DNS servers the user or a profile chose. Without the field
+	// nobody says whether one is, and only the machine's own are asked. The
+	// first eight count: the service sends a question to each.
+	Servers []string `json:"servers,omitzero"`
 }
 
 // The error never quotes the request, which names the host.
@@ -66,6 +69,7 @@ func readFetchPassTarget(request []byte) (fetchPassTarget, error) {
 	if json.Unmarshal(request, &target) != nil || target.Host == "" || len(target.Host) > 253 || target.Port == 0 {
 		return fetchPassTarget{}, errFetchPassRequest
 	}
+	target.Servers = target.Servers[:min(len(target.Servers), 8)]
 	return target, nil
 }
 
@@ -82,7 +86,7 @@ func OpenFetchPassJSON(request []byte) ([]byte, error) {
 	if !useServiceIPC {
 		return nil, owntraffic.Unavailable
 	}
-	dial, err := serviceFetchPass(target.Host, target.Port)
+	dial, err := serviceFetchPass(target)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +101,8 @@ func OpenFetchPassJSON(request []byte) ([]byte, error) {
 // named by its record, dns.TypeA or dns.TypeAAAA.
 type fetchPassNetwork struct {
 	lookup func(ctx context.Context, host string, record uint16) ([]net.IP, error)
+	// second gives an address where lookup has none, nil for nobody to ask.
+	second func(ctx context.Context, host string) (net.IP, error)
 	// connector dials bound to the family's physical default adapter, and fails
 	// where the family has none. An unbound socket would open inside a dead
 	// tunnel.
@@ -119,7 +125,7 @@ func (n fetchPassNetwork) dial(caller context.Context, host string, port uint16)
 		}
 	}
 
-	var hasNetwork, refused, tried bool
+	var hasNetwork, found, refused, tried bool
 	for _, record := range records {
 		connect, err := n.connector(record)
 		if err != nil {
@@ -130,6 +136,7 @@ func (n fetchPassNetwork) dial(caller context.Context, host string, port uint16)
 		if !isLiteral {
 			addresses = n.addresses(ctx, host, record)
 		}
+		found = found || slices.ContainsFunc(addresses, func(address netip.Addr) bool { return !leadsNowhere(address.AsSlice()) })
 		allowed := slices.Clone(addresses)
 		allowed = slices.DeleteFunc(allowed, func(address netip.Addr) bool {
 			return address.Is4() != (record == dns.TypeA) || !owntraffic.AllowedAddress(address, false)
@@ -140,6 +147,11 @@ func (n fetchPassNetwork) dial(caller context.Context, host string, port uint16)
 			if conn, err := connectWithin(ctx, connect, netip.AddrPortFrom(address, port)); err == nil {
 				return conn, nil
 			}
+		}
+	}
+	if hasNetwork && !found && n.second != nil {
+		if ip, err := n.second(ctx, host); err == nil {
+			return fetchPassNetwork{connector: n.connector}.dial(ctx, ip.String(), port)
 		}
 	}
 	switch {

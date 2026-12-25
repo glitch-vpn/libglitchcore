@@ -44,6 +44,6 @@ func serviceSetTrafficBlock(request string) (int32, error) { return 0, nil }
 
 func serviceReplayTrafficBlock() error { return nil }
 
-func serviceFetchPass(host string, port uint16) (func(context.Context) (net.Conn, error), error) {
+func serviceFetchPass(fetchPassTarget) (func(context.Context) (net.Conn, error), error) {
 	return nil, owntraffic.Unsupported
 }
