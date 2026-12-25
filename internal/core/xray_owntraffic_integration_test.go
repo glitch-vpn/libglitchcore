@@ -1097,6 +1097,16 @@ func TestXrayManagedGRPCRedialAfterGOAWAYKeepsDrainingStreamsOpen(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Close() })
+	// xray opens a gRPC listener after its start has returned. A connection the
+	// front could not pass on would be its first, the one that sends the GOAWAY.
+	waitFor(t, "the gRPC server to listen", func() bool {
+		conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(backendPort)))
+		if err != nil {
+			return false
+		}
+		conn.Close()
+		return true
+	})
 
 	// TLS front proxy forwarding raw HTTP/2 frames so the test can inject a graceful GOAWAY on conn 1.
 	cert, pin := testSelfSignedCertWithPin(t, "entry.test")
@@ -1223,7 +1233,11 @@ func TestXrayManagedGRPCRedialAfterGOAWAYKeepsDrainingStreamsOpen(t *testing.T) 
 
 	// Send GOAWAY on connection 1, then open stream 2 so grpc-go redials connection 2.
 	close(sendGoAway)
-	<-goAwaySent
+	select {
+	case <-goAwaySent:
+	case <-ctx.Done():
+		t.Fatal("the first connection did not send the GOAWAY")
+	}
 	time.Sleep(50 * time.Millisecond)
 
 	// Stream 2 triggers and runs on the redialed connection 2.
