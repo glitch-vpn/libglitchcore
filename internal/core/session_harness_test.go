@@ -30,6 +30,7 @@ func (x *CoreController) closeCurrent() {
 	x.coreMutex.Lock()
 	defer x.coreMutex.Unlock()
 	x.closeCurrentLocked()
+	x.endProxySession()
 }
 
 func TestTunPacketSize_TakesUpTo16000(t *testing.T) {
