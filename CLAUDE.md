@@ -237,8 +237,8 @@ not and with the traffic block on or off:
   second greeting with a pair of keys turns its server's answers away from the
   session.
 
-A ping follows no redirect: the first answer is the measurement. A panic costs
-its own link (`catchPanic`), except in a goroutine the engine began itself or as
+A ping and the liveness probe follow no redirect: the first answer is the
+measurement. A panic costs a ping its own link (`catchPanic`), except in a goroutine the engine began itself or as
 a fatal error of the runtime: those end the process, on Windows the service and
 the session with it.
 
