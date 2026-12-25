@@ -54,7 +54,7 @@ func startRoutedSession(t *testing.T, res *xrayconfig.BuildResult, servers, dire
 		t.Fatal(err)
 	}
 	instance.StripLogApp(built)
-	sockets, err := BindSessionSockets(built, res, servers, direct)
+	sockets, err := BindSessionSockets(built, res, func(string) SocketRoute { return servers }, direct)
 	if err != nil {
 		t.Fatal(err)
 	}

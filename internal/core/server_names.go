@@ -186,12 +186,28 @@ func (e *serverNameEntry) serves(linkDown bool) bool {
 		if e.err != nil && !errors.Is(e.err, errNameRefused) {
 			longest = longestSilenceWait
 		}
-		wait = longest
-		if doublings := max(e.rounds-1, 0); doublings < 10 {
-			wait = min(longest, time.Second<<doublings)
-		}
+		wait = nameWait(e.rounds-1, longest)
 	}
 	return time.Since(e.asked) < wait
+}
+
+// nameWait is one second, doubled that many times.
+func nameWait(doublings int, longest time.Duration) time.Duration {
+	if doublings >= 10 {
+		return longest
+	}
+	return min(longest, time.Second<<max(doublings, 0))
+}
+
+// given is what the session last heard of a server that proves who it is.
+func (n *serverNames) given(host string) (nameAnswer, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	entry := n.entries[canonicalHost(host)]
+	if entry == nil || len(entry.answer.ips) == 0 {
+		return nameAnswer{}, false
+	}
+	return entry.answer, true
 }
 
 // silentResolvers remembers, over the names of one pool, which are asked for one

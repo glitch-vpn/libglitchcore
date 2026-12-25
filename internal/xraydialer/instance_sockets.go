@@ -59,18 +59,18 @@ type InstanceSockets struct {
 
 // BindSessionSockets marks the sockets of the session's server dials, and of
 // the outbounds that carry the app's own traffic, as the session's: each is
-// dialed the way servers says. The direct outbounds' sockets are dialed the way
+// dialed the way servers says for its tag. The direct outbounds' sockets are dialed the way
 // direct says and stay open through Reset. A nil route leaves the socket's
 // routing to its stream options.
-func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, servers, direct SocketRoute) (*InstanceSockets, error) {
+func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, servers func(tag string) SocketRoute, direct SocketRoute) (*InstanceSockets, error) {
 	s := newInstanceSockets()
-	err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: servers, session: true}, func(tag string) bool {
+	err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, session: true}, servers, func(tag string) bool {
 		_, managed := res.ServerDials[tag]
 		return managed || slices.Contains(res.TrafficTags, tag)
 	})
 	if err == nil {
 		s.direct = newInstanceSockets()
-		err = s.direct.markOutbounds(cfg, instanceSocketDial{sockets: s.direct, route: direct}, xrayconfig.IsDirectTag)
+		err = s.direct.markOutbounds(cfg, instanceSocketDial{sockets: s.direct, route: direct}, nil, xrayconfig.IsDirectTag)
 	}
 	if err != nil {
 		s.Close()
@@ -82,7 +82,7 @@ func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, serve
 // bindProbeSockets marks every outbound's sockets as the instance's own.
 func bindProbeSockets(cfg *xrayCore.Config) (*InstanceSockets, error) {
 	s := newInstanceSockets()
-	if err := s.markOutbounds(cfg, instanceSocketDial{sockets: s}, func(string) bool { return true }); err != nil {
+	if err := s.markOutbounds(cfg, instanceSocketDial{sockets: s}, nil, func(string) bool { return true }); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func newInstanceSockets() *InstanceSockets {
 // of the instance built from cfg. Close retires the tag: a dial under it, from
 // a retry loop that outlives the instance, is refused before it reaches the
 // network.
-func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocketDial, include func(tag string) bool) error {
+func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocketDial, routes func(tag string) SocketRoute, include func(tag string) bool) error {
 	for _, ob := range cfg.Outbound {
 		selected := include(ob.Tag)
 		if !selected && !dial.session {
@@ -119,6 +119,9 @@ func (s *InstanceSockets) markOutbounds(cfg *xrayCore.Config, dial instanceSocke
 		}
 		if sender.StreamSettings == nil {
 			sender.StreamSettings = &internet.StreamConfig{}
+		}
+		if routes != nil {
+			dial.route = routes(ob.Tag)
 		}
 		if err := s.markStream(sender.StreamSettings, dial); err != nil {
 			return err

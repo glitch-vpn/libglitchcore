@@ -277,6 +277,17 @@ type livenessParams struct {
 	probe   func(ctx context.Context) (time.Duration, error)
 	traffic func() (rx, tx uint64, ok bool)
 	reset   func()
+	turns   serverTurns // nil where a server has one address for good
+}
+
+// serverTurns are the addresses a session that was never up dials its servers at.
+type serverTurns interface {
+	// beforeReset is told that the link reads down, before the server
+	// connections are dialed anew.
+	beforeReset(ctx context.Context)
+	networkChanged()
+	// settle is told that a server has answered.
+	settle()
 }
 
 // counted is the livenessParams' traffic of counters that can always be read.
@@ -365,6 +376,15 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 				return
 			default:
 			}
+			switch {
+			case p.turns == nil:
+			case scheduled:
+				if p.turns.beforeReset(probes); probes.Err() != nil {
+					return
+				}
+			default:
+				p.turns.networkChanged()
+			}
 			p.reset()
 			forceProbe = true
 			timer.Reset(0)
@@ -431,6 +451,9 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 					upSince = time.Now()
 				}
 				if !time.Now().Before(upSince.Add(downResetHold)) {
+					if p.turns != nil {
+						p.turns.settle()
+					}
 					clearResetSchedule()
 				}
 			}
@@ -484,6 +507,10 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 			if probeNow {
 				proven := func(elapsed time.Duration) {
 					if elapsed >= 0 {
+						// Bytes alone could have come from the turn before.
+						if p.turns != nil {
+							p.turns.settle()
+						}
 						s.linkProbeMs.Store(elapsed.Milliseconds())
 						backoff.answered(p.timings)
 					}

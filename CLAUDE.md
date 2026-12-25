@@ -488,6 +488,17 @@ server that proves who it is, by a checked certificate or a key, is asked for
 there. With no answer at all in a pool, neither is waited for again
 (`silentResolvers`). The pass asks the interface's servers alone.
 
+A false address can look like any other. A session whose link was never up
+(`addressTurns`) asks that second resolver for the names of its main exit, once,
+at the first reset the liveness loop makes because the link reads down, and dials
+the two addresses by turns, changing at each such reset, a pool no sooner than 70 s
+after the last. `route` replaces the address of the outbound's sockets, below TLS
+and REALITY. A probe's answer, or a minute up on data, keeps the address in use
+until the session ends: bytes alone may belong to the turn before. A session that
+has been up never moves. VLESS, VMess, Trojan and Shadowsocks servers take
+turns, and none whose address is private, shared by a carrier (100.64.0.0/10) or
+given in the link. A later hop, a named route and an XHTTP download do not either.
+
 ### Traffic block (Windows)
 
 A kept block installs persistent and boot-time ALE and inbound Ethernet frame
