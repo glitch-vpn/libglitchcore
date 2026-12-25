@@ -10,6 +10,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/metacubex/mihomo/component/resolver"
+	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
@@ -64,11 +65,11 @@ func (r *mihomoRun) resetConnections() {
 	}
 	mihomoGate.shut()
 	defer mihomoGate.open()
+	outboundsClosed := closeBeside(r.config)
 	r.dns.pause()
 	mihomoTunnel.OnSuspend()
-	// The flows first: an outbound's own client can wait for each it still has.
 	r.flows.end(toServerBefore(r.parsed))
-	closeMihomoOutbounds(r.config.Proxies, r.config.Providers)
+	<-outboundsClosed
 	resetResolvers(r.resolvers)
 	r.config = cfg
 	// Mihomo checks the pool's members while it applies the config, and takes one
@@ -95,6 +96,21 @@ func (s startAfter) Close() error {
 		return closer.Close()
 	}
 	return nil
+}
+
+// closeBeside closes the outbounds of config while the caller ends their flows.
+// Neither can go first: a stream's close waits for a server connection that
+// takes nothing more until the outbound closes it, and an outbound's own client
+// can wait for each flow it still has.
+func closeBeside(config *mihomoCfg.Config) (closed <-chan struct{}) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if config != nil {
+			closeMihomoOutbounds(config.Proxies, config.Providers)
+		}
+	}()
+	return done
 }
 
 func closeMihomoOutbounds(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) {

@@ -178,14 +178,13 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	run := runningMihomo(t, mihomoTeardownConfig)
 	config := run.config
 	flows := openFlows(t, config)
-	closing := &closeWatch{Proxy: config.Proxies["rt-a"]}
-	closing.closed = func() { closing.flowWasOpen = !closedFlow(flows["rt-a"]) }
-	config.Proxies["watched"] = closing
+	watched := &closeWatch{Proxy: config.Proxies["rt-a"]}
+	config.Proxies["watched"] = watched
 
 	run.resetConnections()
 
-	if closing.flowWasOpen {
-		t.Error("an outbound was closed before its flows")
+	if !watched.closed {
+		t.Error("an outbound is still open")
 	}
 	for name, flow := range flows {
 		toServer := name != "DIRECT" && name != "REJECT"
@@ -201,11 +200,10 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 
 type closeWatch struct {
 	C.Proxy
-	closed      func()
-	flowWasOpen bool
+	closed bool
 }
 
-func (w *closeWatch) Close() error { w.closed(); return nil }
+func (w *closeWatch) Close() error { w.closed = true; return nil }
 
 // A pool checks its members while mihomo still applies the config.
 func TestMihomoPoolsStartWithNamesHidden(t *testing.T) {
