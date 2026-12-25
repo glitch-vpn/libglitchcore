@@ -81,8 +81,12 @@ func TestServiceDispatchesASessionChange(t *testing.T) {
 		}
 		r.requireEvents(t)
 	})
-	if result := ask("xray", map[string]string{"geoAssetsDir": t.TempDir()}); result != glitchCoreResultError {
-		t.Errorf("a change with no geo file = %d", result)
+	owned := serviceDataHome
+	serviceDataHome = serviceHome{}
+	result := ask("xray", nil)
+	serviceDataHome = owned
+	if result != glitchCoreResultError {
+		t.Errorf("a change the service has no folder for = %d", result)
 	}
 	r.events.waitFor(t, swapFailed, 1)
 	r.events.forget()

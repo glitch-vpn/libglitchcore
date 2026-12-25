@@ -24,7 +24,6 @@ const serviceHomeSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 
 const (
 	serviceHomeUnavailableReply  = "the service's data folder is not its own"
-	geoAssetsRefusedReply        = "the geo assets folder cannot be read as a plain folder"
 	proxyWithoutCredentialsReply = "a proxy port needs proxyUser and proxyPass"
 )
 
@@ -248,9 +247,11 @@ func refuseReparsePoint(handle windows.Handle, path, what string) error {
 }
 
 // stageSession makes the folder the next start runs in, under root, holding
-// copies of the caller's geo files when a folder was named. A caller keeps only
-// the file its rules name a list of, so one may be missing, not both; the
-// engines read nothing else from the folder. Each start
+// copies of the caller's geo files when a folder was named; the engines read
+// nothing else from it. A session does without the lists of a file that is
+// missing, that another program holds or that the service may not take from
+// where it lies. None of them refuses a start, and nothing says which it was,
+// since that would tell the caller what lies behind a path. Each start
 // gets a fresh folder, since both engines drop their geo matchers only when
 // the folder changes; earlier starts' folders are removed first, as far as
 // nothing holds them open and they are not among inUse. With same, the folder of
@@ -280,21 +281,11 @@ func (h serviceHome) stageSession(callerGeoDir, same string, inUse []string) (st
 	if callerGeoDir == "" {
 		return session, nil
 	}
-	copied := false
 	for _, fileName := range geoAssetFileNames {
-		err := copyWithoutFollowing(filepath.Join(callerGeoDir, fileName), filepath.Join(session, fileName))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+		copied := filepath.Join(session, fileName)
+		if copyWithoutFollowing(filepath.Join(callerGeoDir, fileName), copied) != nil {
+			os.Remove(copied)
 		}
-		if err != nil {
-			os.RemoveAll(session)
-			return "", err
-		}
-		copied = true
-	}
-	if !copied {
-		os.RemoveAll(session)
-		return "", fmt.Errorf("no geo file in %s", callerGeoDir)
 	}
 	return session, nil
 }
@@ -426,10 +417,7 @@ func (x *CoreController) geoFoldersInUse(of *string) (running string, all []stri
 }
 
 // stageGeoAssets rewrites a start request to run in the service's own folder,
-// and answers the reply a refused request gets. The cause goes nowhere: a log
-// line reaches the caller's event pipe as the reply does, and either would
-// tell the caller what lies behind a path of theirs the service could not
-// take. A change of a session that no longer runs stages nothing and is not
+// and answers the reply a refused request gets. A change of a session that no longer runs stages nothing and is not
 // taken. The session can still end before the change begins, where it is
 // compared again.
 func stageGeoAssets(ctl *CoreController, req *EngineStartRequest) (refusal string, taken bool) {
@@ -447,12 +435,8 @@ func stageGeoAssets(ctl *CoreController, req *EngineStartRequest) (refusal strin
 	callerGeoDir := geoAssetsDirOpt(req.Opts["geoAssetsDir"])
 	session, err := serviceDataHome.stageSession(callerGeoDir, running, inUse)
 	if err != nil {
-		refusal = geoAssetsRefusedReply
-		if serviceDataHome.root == "" {
-			refusal = serviceHomeUnavailableReply
-		}
-		logfmt.Errorf("[service] refused a start: %s", refusal)
-		return refusal, true
+		logfmt.Errorf("[service] refused a start: %s", serviceHomeUnavailableReply)
+		return serviceHomeUnavailableReply, true
 	}
 	if req.Opts == nil {
 		req.Opts = map[string]string{}

@@ -20,6 +20,9 @@ type engineSession struct {
 	opts        engineOpts
 	run         engineRun
 	platformTun bool
+	// leftOut are the geo lists its rules name and its engine could not read,
+	// which opts.routing goes without (leaveOutGeoLists).
+	leftOut []string
 	// tookOver: the session took the place of a running one. A stop that names
 	// the other engine was asked by a caller not told yet, and means this one.
 	tookOver bool

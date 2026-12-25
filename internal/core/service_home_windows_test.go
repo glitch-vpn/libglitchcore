@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -120,8 +121,8 @@ func TestServiceHome_KeepsTheFolderOfTheSessionThatRuns(t *testing.T) {
 	if next := stage(caller, running, running); next != running {
 		t.Error("the same files were staged once more")
 	}
-	if _, err := home.stageSession(t.TempDir(), running, []string{running}); err == nil || !stands(running) {
-		t.Errorf("a folder with no geo file: %v, the running session's folder stands %v", err, stands(running))
+	if next := stage(t.TempDir(), running, running); next == running || !stands(running) {
+		t.Errorf("a folder with no geo file is served by the earlier one %v, which stands %v", next == running, stands(running))
 	}
 	for name, change := range map[string]func(){
 		"another file beside": func() { write("geosite.dat", "sites") },
@@ -207,7 +208,39 @@ func TestServiceHome_StageCopiesTheCallersGeoFiles(t *testing.T) {
 	}
 }
 
-func TestServiceHome_StageRefusesAGeoFolderBehindAJunction(t *testing.T) {
+// requireStagedWithout stages the folder of caller, which must not fail, without
+// the file name, or without any where name is empty.
+func requireStagedWithout(t *testing.T, home serviceHome, caller, name string) {
+	t.Helper()
+	session, err := home.stageSession(caller, "", nil)
+	if err != nil {
+		t.Fatalf("%s: %v", caller, err)
+	}
+	for _, file := range geoAssetFileNames {
+		_, err := os.Stat(filepath.Join(session, file))
+		if left := name == "" || name == file; left != errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s of %s: %v, want it left out: %v", file, caller, err, left)
+		}
+	}
+}
+
+func TestServiceHome_StageLeavesOutAFileHeldByAnother(t *testing.T) {
+	home := testServiceHome(t)
+	caller := t.TempDir()
+	writePlaceholderGeoFiles(t, caller)
+	name, err := windows.UTF16PtrFromString(filepath.Join(caller, "geosite.dat"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(held)
+	requireStagedWithout(t, home, caller, "geosite.dat")
+}
+
+func TestServiceHome_StageTakesNothingFromBehindAJunction(t *testing.T) {
 	home := testServiceHome(t)
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
@@ -218,9 +251,7 @@ func TestServiceHome_StageRefusesAGeoFolderBehindAJunction(t *testing.T) {
 	link := filepath.Join(base, "link")
 	makeJunction(t, link, real)
 
-	if _, err := home.stageSession(link, "", nil); err == nil || !strings.Contains(err.Error(), "reparse point") {
-		t.Fatalf("a folder reached through a junction must be refused, got %v", err)
-	}
+	requireStagedWithout(t, home, link, "")
 	if _, err := home.stageSession(filepath.Join(link, "..", "real"), "", nil); err != nil {
 		t.Fatalf("the same folder by its own path: %v", err)
 	}
@@ -246,16 +277,16 @@ func TestServiceHome_StageTakesAFolderWithOneGeoFile(t *testing.T) {
 	}
 }
 
-func TestServiceHome_StageRefusesAFolderWithNoGeoFile(t *testing.T) {
+func TestServiceHome_StageTakesAFolderWithNoGeoFile(t *testing.T) {
 	home := testServiceHome(t)
 	for _, caller := range []string{t.TempDir(), filepath.Join(t.TempDir(), "gone")} {
-		if _, err := home.stageSession(caller, "", nil); err == nil {
-			t.Fatalf("%s holds no geo file and must be refused", caller)
+		session, err := home.stageSession(caller, "", nil)
+		if err != nil {
+			t.Fatalf("%s: %v", caller, err)
 		}
-	}
-	sessions, _ := os.ReadDir(filepath.Join(home.root, serviceSessionsFolder))
-	if len(sessions) != 0 {
-		t.Fatalf("a refused start left a session folder: %v", sessions)
+		if held, err := os.ReadDir(session); err != nil || len(held) != 0 {
+			t.Errorf("%s: the session's folder holds %v: %v", caller, held, err)
+		}
 	}
 }
 
@@ -396,7 +427,7 @@ func TestServiceHome_StageRefusesASessionsFolderOwnedByAnother(t *testing.T) {
 	}
 }
 
-func TestServiceHome_StageRefusesAnOversizedGeoFile(t *testing.T) {
+func TestServiceHome_StageLeavesOutAnOversizedGeoFile(t *testing.T) {
 	home := testServiceHome(t)
 	caller := t.TempDir()
 	writePlaceholderGeoFiles(t, caller)
@@ -407,12 +438,10 @@ func TestServiceHome_StageRefusesAnOversizedGeoFile(t *testing.T) {
 	if err := os.Truncate(oversized, geoAssetFileSizeLimit+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := home.stageSession(caller, "", nil); err == nil || !strings.Contains(err.Error(), "over") {
-		t.Fatalf("an oversized file must be refused, got %v", err)
-	}
+	requireStagedWithout(t, home, caller, "geoip.dat")
 }
 
-func TestServiceHome_StageRefusesAPathOffALocalDrive(t *testing.T) {
+func TestServiceHome_StageTakesNothingOffALocalDrive(t *testing.T) {
 	home := testServiceHome(t)
 	for _, dir := range []string{
 		`\\localhost\c$\geo`,
@@ -422,9 +451,10 @@ func TestServiceHome_StageRefusesAPathOffALocalDrive(t *testing.T) {
 		`C:geo`,
 		`\geo`,
 	} {
-		if _, err := home.stageSession(dir, "", nil); err == nil || !strings.Contains(err.Error(), "local drive") {
+		if _, err := openWithoutFollowing(dir, windows.GENERIC_READ, false); err == nil || !strings.Contains(err.Error(), "local drive") {
 			t.Fatalf("%s must be refused before any open, got %v", dir, err)
 		}
+		requireStagedWithout(t, home, dir, "")
 	}
 }
 
@@ -469,9 +499,7 @@ func TestServiceHome_TakesAPathSpelledWithShortNames(t *testing.T) {
 	}
 	link := filepath.Join(base, "a junction with a long name")
 	makeJunction(t, link, caller)
-	if _, err := home.stageSession(shortPathOf(t, link), "", nil); err == nil || !strings.Contains(err.Error(), "reparse point") {
-		t.Fatalf("a junction spelled by its short name must be refused, got %v", err)
-	}
+	requireStagedWithout(t, home, shortPathOf(t, link), "")
 }
 
 // The tests expect what a created folder really gets as its owner, which

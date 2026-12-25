@@ -131,8 +131,8 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 500–507 | Engine lifecycle | text; `[<engine>] <what>`. 504 ends with `: TUN still open` when the tunnel did not close within the stop's 5 s: an old reader can still take packets from the platform's TUN |
 | 508 | ServiceReattached | text `[service] Reattached`; Windows client builds: emitted once each time the client subscribes again to the service's event pipe after an earlier subscription (never on the first) and the service has answered, so what was set on the service is to be set again |
 | 509 | ServiceGone | text `[service] Gone`; Windows client builds: the service process that took the client's last subscription or engine start is no longer the service's (not running, uninstalled, or another process id). Once for each process, within half a second of its end, and before 508 when another process took its place. A pipe that breaks, is busy or refuses access with the same process behind it says nothing. It tells nothing about a session: the caller asks `EngineIsRunning` |
-| 510 | SessionSwapEvent | `{"id","instance","revision","phase","engine","from"[,"reason","text","swapOf"]}` — see *Changing the session* |
-| 511 | SessionSnapshotEvent | `{"instance","revision","engine"[,"open","last","swapOf"]}` — the session and its latest change, after every 501: a start's, a replay's and an "already running"; also the end of a replay when no session runs |
+| 510 | SessionSwapEvent | `{"id","instance","revision","phase","engine","from"[,"reason","text","swapOf","leftOut"]}` — see *Changing the session* |
+| 511 | SessionSnapshotEvent | `{"instance","revision","engine","leftOut"[,"open","last","swapOf"]}` — the session and its latest change, after every 501: a start's, a replay's and an "already running"; also the end of a replay when no session runs |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
 | 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
 
@@ -353,7 +353,19 @@ of whichever session runs, and takes over an open one.
   sweep keeps the folders of the current session and of every start or change
   worker still running, including one superseded while it opened its lists.
 
-### Geo files
+### Geo lists that cannot be read
+
+No geo file fails a start. `leaveOutGeoLists` runs as either engine is built, on
+a start, a change and a rollback, and takes every list its engine cannot load
+out of `opts.routing`, which all later readers use. mihomo's check is the load
+the parse repeats from its cache, so it costs nothing. xray's only decodes, with
+no forced collection of garbage: xray skips an entry it cannot use, so what else
+can fail is its table of names, where one with a zero byte collides with the one
+without it. The names go to `leftOut`, always present on a 511 and on a 510 that
+ends a change (`[]` for none), never in `open` or `last`; a rollback keeps those
+of the session it brings back. A name holds the attributes (`geosite:mix@ads`),
+since on mihomo a list can be broken outside the part a rule reads; `geoip:!cn`
+reads the list `geoip:cn` and is named so.
 
 mihomo's marks of a verified file (`initGeoSite`, `initGeoIP`) are set by hand,
 by linkname: its own verification loads `cn`, and deletes the file without one.
