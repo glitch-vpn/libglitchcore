@@ -318,7 +318,7 @@ func documentOutbound(item fields, tag string, resolve dialResolver) (*xrayConf.
 		return nil, "", false, err
 	}
 	if protocol == "vless" {
-		if err := requireVLESSSecurity(addr, stream.Security != "" || textOf(settings, "encryption") != vlessencryption.None); err != nil {
+		if err := requireVLESSStreamSecurity(addr, stream, textOf(settings, "encryption"), resolve); err != nil {
 			return nil, "", false, err
 		}
 	}

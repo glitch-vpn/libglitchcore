@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -208,12 +209,12 @@ func TestDocumentHTTPRelayNeedsAStream(t *testing.T) {
 }
 
 func TestDocumentDownloadKeepsBareIPv6(t *testing.T) {
-	item := documentVLESS + `,"streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp","address":"[2001:db8::1]","port":443}}}}`
+	item := documentVLESS + `,"streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp","address":"[fd00::1]","port":443}}}}`
 	res, err := BuildManagedProbe(storedXray(item))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host, _, _, err := XHTTPDownloadDial(&res.Config.OutboundConfigs[0]); host != "2001:db8::1" || err != nil {
+	if host, _, _, err := XHTTPDownloadDial(&res.Config.OutboundConfigs[0]); host != "fd00::1" || err != nil {
 		t.Fatal("expected bare download address")
 	}
 }
@@ -240,7 +241,7 @@ func TestDocumentKeepsServerSettingsOnly(t *testing.T) {
 }
 
 func TestDocumentChainsInPoolAndNamedHops(t *testing.T) {
-	exit := documentVLESS + `,"streamSettings":{"method":"splithttp","sockopt":{"penetrate":true},"splitHTTPSettings":{"extra":{"sessionPlacement":"header","sessionKey":"X-ID","downloadSettings":{"network":"xhttp","address":"down.example","port":443,"sockopt":{"interface":"local","mark":9}}}}}}`
+	exit := documentVLESS + `,"streamSettings":{"method":"splithttp","sockopt":{"penetrate":true},"splitHTTPSettings":{"extra":{"sessionPlacement":"header","sessionKey":"X-ID","downloadSettings":{"network":"xhttp","address":"down.lan","port":443,"sockopt":{"interface":"local","mark":9}}}}}}`
 	link := storedXray(exit, documentRelay)
 	if later, err := CheckLink(link, ""); err != nil || !later {
 		t.Fatalf("later hop %t, %v", later, err)
@@ -279,7 +280,7 @@ func TestDocumentChainsInPoolAndNamedHops(t *testing.T) {
 		t.Fatal("managed chain truncated")
 	}
 	ob := outboundByTag(t, managed.Config, target.Tag)
-	if host, _, _, err := XHTTPDownloadDial(&ob); err != nil || host != "down.example" {
+	if host, _, _, err := XHTTPDownloadDial(&ob); err != nil || host != "down.lan" {
 		t.Fatal("unmanaged download")
 	}
 	if err := MarkManagedServerDial(&ob, "up", "down"); err != nil || ob.StreamSetting.XHTTPSettings.DownloadSettings.SocketSettings.Interface != "down" || ob.StreamSetting.SocketSettings.Penetrate {
@@ -572,6 +573,31 @@ func TestProvesItself(t *testing.T) {
 			t.Errorf("%s: %v", link, err)
 		} else if got := ProvesItself(&res.Config.OutboundConfigs[0]); got != want {
 			t.Errorf("ProvesItself(%s) = %v", link, got)
+		}
+	}
+}
+
+func TestTransportSecurity_AnXHTTPDownloadIsJudgedByItsOwn(t *testing.T) {
+	resolveAs(t, map[string]string{"cdn.example.org": "1.2.3.4", "lan.example.org": "192.168.1.10"})
+	for _, test := range []struct {
+		main, download, address string
+		refused                 bool
+	}{
+		{"tls", "none", "cdn.example.org", true},
+		{"tls", "none", "1.2.3.4", true},
+		{"tls", "none", "lan.example.org", false},
+		{"tls", "none", "nas.lan", false},
+		{"none", "none", "cdn.example.org", true},
+		{"none", "tls", "cdn.example.org", false},
+	} {
+		stream := `{"network":"xhttp","security":"` + test.main + `","xhttpSettings":{"extra":{"downloadSettings":{"network":"xhttp","address":"` + test.address + `","port":443,"security":"` + test.download + `"}}}}`
+		link := "vless://" + testVMessUUID + "@192.168.1.10:443?type=xhttp&security=" + test.main + "&extra=" +
+			url.QueryEscape(`{"downloadSettings":{"network":"xhttp","address":"`+test.address+`","port":443,"security":"`+test.download+`"}}`)
+		for _, server := range []string{link, storedXray(documentVLESS + `,"streamSettings":` + stream + `}`)} {
+			_, err := BuildConfig([]string{server}, BalancerOptions{}, RoutingProfile{}, "none")
+			if refused := err != nil && strings.Contains(err.Error(), "no TLS, REALITY or VLESS encryption"); refused != test.refused || err != nil && !refused {
+				t.Errorf("%+v: %v", test, err)
+			}
 		}
 	}
 }

@@ -32,8 +32,9 @@ func checkSSCipher(method string) error {
 	return nil
 }
 
-// Xray judges the address it gets, which can be a pre-resolved IPv4 at startup.
-func requireVLESSSecurity(address string, secured bool) error {
+// RequireVLESSSecurity judges the address Xray gets, which can be a pre-resolved
+// IPv4 at startup. A name kept for the dial is judged again there, by its address.
+func RequireVLESSSecurity(address string, secured bool) error {
 	if secured || !isPublicHost(address) {
 		return nil
 	}
@@ -42,6 +43,29 @@ func requireVLESSSecurity(address string, secured bool) error {
 		return unresolvedServerError{refusal}
 	}
 	return refusal
+}
+
+// requireVLESSStreamSecurity judges the server at address, and an XHTTP download's
+// by the security and the address of its own.
+func requireVLESSStreamSecurity(address string, stream *xrayConf.StreamConfig, encryption string, resolve dialResolver) error {
+	if encryption != vlessencryption.None {
+		return nil
+	}
+	if err := RequireVLESSSecurity(address, stream.Security != ""); err != nil {
+		return err
+	}
+	reading := *stream // xhttpDownloadStreamOf writes into its stream what extra says
+	download, err := xhttpDownloadStreamOf(&reading)
+	if err != nil || download == nil || download.Address == nil {
+		return err
+	}
+	if security := strings.ToLower(download.Security); security != "" && security != "none" {
+		return nil
+	}
+	if address, err = resolve(strings.Trim(download.Address.String(), "[]")); err != nil {
+		return err
+	}
+	return RequireVLESSSecurity(address, false)
 }
 
 // ProvesItself says that the outbound's server has to show a certificate or hold
