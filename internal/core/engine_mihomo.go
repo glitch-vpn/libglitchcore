@@ -361,9 +361,15 @@ func (r *mihomoRun) begin(t *tunnel) {
 // apply has mihomo run the config parsed last. The caller holds mihomoConfigMu.
 func (r *mihomoRun) apply(force bool) {
 	r.guardUDP()
+	hideNames := sync.OnceFunc(func() {
+		resolver.ProxyServerHostResolver = mihomoconfig.HideNames(resolver.ProxyServerHostResolver)
+	})
+	for name, provider := range r.config.Providers {
+		r.config.Providers[name] = startAfter{provider, hideNames}
+	}
 	applyMihomoConfig(r.config, r.inbound, r.bridge != nil, r.session.opts.routing, force)
 	r.observeIPv6Answers()
-	resolver.ProxyServerHostResolver = mihomoconfig.HideNames(resolver.ProxyServerHostResolver)
+	hideNames()
 	r.resolvers = []resolver.Resolver{resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver}
 }
 

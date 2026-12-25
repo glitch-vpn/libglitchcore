@@ -66,8 +66,9 @@ func (r *mihomoRun) resetConnections() {
 	defer mihomoGate.open()
 	r.dns.pause()
 	mihomoTunnel.OnSuspend()
-	closeMihomoOutbounds(r.config.Proxies, r.config.Providers)
+	// The flows first: an outbound's own client can wait for each it still has.
 	r.flows.end(toServerBefore(r.parsed))
+	closeMihomoOutbounds(r.config.Proxies, r.config.Providers)
 	resetResolvers(r.resolvers)
 	r.config = cfg
 	// Mihomo checks the pool's members while it applies the config, and takes one
@@ -76,6 +77,24 @@ func (r *mihomoRun) resetConnections() {
 	defer r.dns.applying.Store(false)
 	r.dns.resume()
 	r.apply(false)
+}
+
+// startAfter has a pool's first checks wait for ready.
+type startAfter struct {
+	P.ProxyProvider
+	ready func()
+}
+
+func (s startAfter) Initial() error {
+	s.ready()
+	return s.ProxyProvider.Initial()
+}
+
+func (s startAfter) Close() error {
+	if closer, ok := s.ProxyProvider.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 func closeMihomoOutbounds(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) {

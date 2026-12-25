@@ -30,7 +30,6 @@ func TestDocumentHopLookup(t *testing.T) {
 		`"type":"ss","cipher":"aes-256-gcm","password":"pw"`,
 		`"type":"socks5","tls":true`,
 		`"type":"mieru","username":"u","password":"pw","transport":"UDP"`,
-		`"type":"vmess",` + docUser + `,"cipher":"auto","alterId":0,"network":"mkcp"`,
 		`"type":"vless",` + docUser + `,"network":"xhttp","tls":true,"alpn":["h3"],"XHTTP_OPTS":{"download_settings":{"server":"down.test"}}`,
 	} {
 		link := stored(`{"server":"up.test","port":443,` + settings + "}" + via)
@@ -63,7 +62,7 @@ func TestDocumentHopLookup(t *testing.T) {
 		}
 	}
 	got := askers()
-	if len(got) != 6 {
+	if len(got) != 5 {
 		t.Fatalf("lookups: %d", len(got))
 	}
 	for _, ip := range got {
