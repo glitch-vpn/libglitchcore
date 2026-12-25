@@ -361,7 +361,10 @@ out of `opts.routing`, which all later readers use. mihomo's check is the load
 the parse repeats from its cache, so it costs nothing. xray's only decodes, with
 no forced collection of garbage: xray skips an entry it cannot use, so what else
 can fail is its table of names, where one with a zero byte collides with the one
-without it. The names go to `leftOut`, always present on a 511 and on a 510 that
+without it. A list that matches every site or every address is left out on both
+engines too (`MatchesEverySite`, `MatchesEveryAddress` in `internal/routing`):
+an entry with nothing in it is a keyword that every name has, and a block rule
+over it would end every connection. The names go to `leftOut`, always present on a 511 and on a 510 that
 ends a change (`[]` for none), never in `open` or `last`; a rollback keeps those
 of the session it brings back. A name holds the attributes (`geosite:mix@ads`),
 since on mihomo a list can be broken outside the part a rule reads; `geoip:!cn`

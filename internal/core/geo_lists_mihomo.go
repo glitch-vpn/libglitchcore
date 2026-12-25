@@ -21,13 +21,25 @@ import (
 // list that loads is not loaded again. The caller holds mihomoParseMu.
 func loadMihomoGeoList(kind routing.MatchKind, value string) error {
 	if kind == routing.KindGeoSite {
-		_, err := geodata.LoadGeoSiteMatcher(value)
-		return err
+		return readableSites(geodata.LoadGeoSiteMatcher(value))
 	}
 	if value == "lan" { // the local networks, which mihomo knows by itself
 		return nil
 	}
-	_, err := geodata.LoadGeoIPMatcher(value)
+	return readableAddresses(geodata.LoadGeoIPMatcher(value))
+}
+
+func readableSites(matcher router.DomainMatcher, err error) error {
+	if err == nil && routing.MatchesEverySite(matcher.ApplyDomain) {
+		return errors.New("it matches every site")
+	}
+	return err
+}
+
+func readableAddresses(matcher router.IPMatcher, err error) error {
+	if err == nil && routing.MatchesEveryAddress(matcher.Match) {
+		return errors.New("it matches every address")
+	}
 	return err
 }
 
@@ -53,8 +65,7 @@ func (mihomoEngine) readGeoListBeside(kind routing.MatchKind, value string) erro
 				return !geodata.BooleanMatcher(attribute).Match(domain)
 			})
 		}
-		_, err = router.NewSuccinctMatcherGroup(list.Domain)
-		return err
+		return readableSites(router.NewSuccinctMatcherGroup(list.Domain))
 	}
 	if value == "lan" {
 		return nil
@@ -67,6 +78,5 @@ func (mihomoEngine) readGeoListBeside(kind routing.MatchKind, value string) erro
 	if err := proto.Unmarshal(raw, &list); err != nil {
 		return err
 	}
-	_, err = router.NewGeoIPMatcher(list.Cidr)
-	return err
+	return readableAddresses(router.NewGeoIPMatcher(list.Cidr))
 }
