@@ -97,6 +97,20 @@ type followedOutbound struct {
 	leaf   mihomoLeaf
 	config int          // the session's config the outbound is of
 	count  *mihomoCount // nil for an outbound that reaches no server
+	closed atomic.Bool
+}
+
+// Close also ends the dials: a client of mihomo's dialled once it is closed
+// opens another connection to the server, which nothing closes.
+func (o *followedOutbound) Close() error {
+	o.closed.Store(true)
+	return o.ProxyAdapter.Close()
+}
+
+// ended is true of an outbound that dials no more. A direct one goes on through
+// a reset.
+func (o *followedOutbound) ended() bool {
+	return o.run.life.Err() != nil || o.leaf == mihomoLeafServer && o.closed.Load()
 }
 
 // ofNoUser is true of a dial mihomo or the core makes for itself: its DNS
@@ -125,7 +139,7 @@ func (o *followedOutbound) DialContext(ctx context.Context, metadata *C.Metadata
 }
 
 func (o *followedOutbound) dial(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
-	if o.run.life.Err() != nil {
+	if o.ended() {
 		return nil, errSessionEnded
 	}
 	dial, done := o.run.dialContext(ctx)
@@ -183,7 +197,7 @@ func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.
 }
 
 func (o *followedOutbound) listenPacket(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
-	if o.run.life.Err() != nil {
+	if o.ended() {
 		return nil, errSessionEnded
 	}
 	dial, done := o.run.dialContext(ctx)
