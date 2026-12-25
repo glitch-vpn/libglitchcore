@@ -26,6 +26,29 @@ func usePingOpener(t *testing.T, open func(context.Context, string, string) (*pi
 	}
 }
 
+func TestMeasurePingsJSONTakesTheCheckAndTheTunnel(t *testing.T) {
+	original, stands := measurePingLinks, tunnelStands
+	t.Cleanup(func() { measurePingLinks, tunnelStands = original, stands })
+	tunnelStands = func() bool { return true }
+	var got pinger.Request
+	measurePingLinks = func(_ context.Context, req pinger.Request, _ func(context.Context, string, string) (*pinger.Dialer, error), _ func(pinger.Result)) []pinger.Result {
+		got = req
+		return nil
+	}
+	if _, err := MeasurePingsJSON([]byte(`{"links":["x"],"checkCut":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got.ThroughTunnel == nil || !got.ThroughTunnel() {
+		t.Error("the ping does not know that the tunnel stands")
+	}
+	if !got.CheckCut {
+		t.Error("the check for a cut was asked for and is off")
+	}
+	if _, err := MeasurePingsJSON([]byte(`{"links":["x"]}`)); err != nil || got.CheckCut {
+		t.Errorf("a request without the field: checks %v, %v", got.CheckCut, err)
+	}
+}
+
 func TestMeasurePingsJSONStreamsResults(t *testing.T) {
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })

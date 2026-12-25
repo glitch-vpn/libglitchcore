@@ -145,7 +145,7 @@ func TestDocumentCancelDNSRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	first, err := OpenProxy(startFirstHop(t))
+	first, err := OpenProxy(startFirstHop(t), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestDocumentPingContext(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				p, err := OpenProxy(link)
+				p, err := OpenProxy(link, "")
 				if err == nil {
 					_, err = p.DialContext(ctx, &C.Metadata{Host: "127.0.0.1", DstPort: 80})
 					p.Close()

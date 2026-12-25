@@ -86,7 +86,7 @@ func TestDocumentGate(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(linkverdict.From(false, err).Detail, tc.detail) {
 			t.Errorf("want safe refusal for %s, got %v", tc.detail, err)
 		}
-		if _, err := OpenProxy(link); err == nil || strings.Contains(err.Error(), "secret") {
+		if _, err := OpenProxy(link, ""); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("open: %s", tc.detail)
 		}
 	}
