@@ -25,7 +25,7 @@ import (
 
 var documentNetworks = map[string][]string{
 	"vless":  {"tcp", "raw", "ws", "http", "h2", "grpc", "xhttp"},
-	"vmess":  {"tcp", "raw", "ws", "http", "h2", "grpc", "mekya"},
+	"vmess":  {"tcp", "raw", "ws", "http", "h2", "grpc"},
 	"trojan": {"tcp", "raw", "ws", "grpc"},
 	"ss":     {"tcp", "raw"}, "ssr": {"tcp", "raw"}, "socks5": {"tcp", "raw"}, "http": {"tcp", "raw"}, "anytls": {"tcp", "raw"},
 	"hysteria2": {"udp"}, "tuic": {"udp"}, "mieru": nil,
@@ -68,9 +68,9 @@ func documentPath(link, name, fingerprint string) (path []map[string]any, err er
 		}
 		p := value.(map[string]any)
 		p["name"], p["udp"] = name, true
-		if network := p["network"]; network == "mkcp" || network == "kcp" {
-			// Its connections go on sending to a silent server after they are closed.
-			return nil, unsupportedOption("mKCP")
+		if network := p["network"]; network == "mkcp" || network == "kcp" || network == "mekya" {
+			// A connection of theirs outlives its close, and mekya's holds the stop.
+			return nil, unsupportedOption(textOption(network))
 		}
 		if network := p["network"]; network != nil && network != "" && !slices.Contains(networks, textOption(network)) {
 			return nil, unsupportedOption("network")
@@ -386,7 +386,6 @@ func documentServer(p map[string]any, protocol, fp string) error {
 			return unsupportedOption("bbr-profile")
 		}
 	}
-	if protocol == "vmess" || protocol == "vless" {
 	if protocol == "vmess" {
 		cipher, err := vmesslink.Cipher(textOption(p["cipher"]))
 		if err != nil {
@@ -394,6 +393,7 @@ func documentServer(p map[string]any, protocol, fp string) error {
 		}
 		p["cipher"] = cipher
 	}
+	if protocol == "vmess" || protocol == "vless" {
 		switch p["packet-encoding"] {
 		case nil, "", "none", "xudp", "packet", "packetaddr":
 		default:

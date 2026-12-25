@@ -2,11 +2,7 @@
 
 package mihomoconfig
 
-import (
-	"strings"
-
-	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
-)
+import "github.com/glitch-vpn/libglitchcore/internal/linkverdict"
 
 // Check before weak decoding narrows numbers. Some values size buffers or
 // worker pools in constructors, others only on the first dial.
@@ -19,9 +15,6 @@ var documentLimits = map[string]int{
 	"heartbeat-interval": 86400000, "request-timeout": 86400000, "handshake-timeout": 86400, "cwnd": 65535,
 	"udp-mtu": 65535, "obfs-min-packet-size": 65535, "obfs-max-packet-size": 65535,
 	"udp-over-stream-version": 255, "udp-over-tcp-version": 255,
-	"h2-pool-size": 64, "max-simultaneous-write-connection": 64, "packet-writing-buffer": 1 << 20,
-	"max-request-size": 16 << 20, "max-write-size": 16 << 20, "polling-interval-initial": 86400000, "max-write-delay": 86400000, "max-write-duration-ms": 86400000,
-	"tti": 1000, "mtu": 1500, "uplink-capacity": 4095, "downlink-capacity": 4095, "write-buffer": 16 << 20, "read-buffer": 16 << 20,
 	"h-keep-alive-period": 86400,
 }
 
@@ -49,16 +42,9 @@ func boundDocumentOptions(p map[string]any, parent string) error {
 		}
 		if limit, ok := documentLimits[k]; ok {
 			n, valid := documentInt(value)
-			if !valid || n > limit || n != 0 && (k == "mtu" && n < 576 || k == "max-datagram-frame-size" && n < 256 || k == "udp-mtu" && n < 256) {
+			if !valid || n > limit || n != 0 && (k == "max-datagram-frame-size" && n < 256 || k == "udp-mtu" && n < 256) {
 				return linkverdict.New(linkverdict.Invalid, "invalid mihomo "+k)
 			}
-		}
-	}
-	if parent == "kcp" {
-		switch strings.ToLower(textOption(p["header"])) {
-		case "", "none", "noop", "srtp", "utp", "wechat-video", "wechat", "dtls", "wireguard":
-		default:
-			return unsupportedOption("mkcp header")
 		}
 	}
 	return nil
