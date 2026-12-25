@@ -2,6 +2,7 @@ package core
 
 import (
 	"io"
+	"net"
 	"sync"
 )
 
@@ -57,9 +58,31 @@ func (b *flowBook) end(refuses func(sessionFlow) bool) {
 	b.mu.Unlock()
 	var closing sync.WaitGroup
 	for _, flow := range ended {
-		closing.Go(func() { _ = flow.Close() })
+		closing.Go(func() {
+			closeSocketBeneath(flow)
+			_ = flow.Close()
+		})
 	}
 	closing.Wait()
+}
+
+// closeSocketBeneath spares the close of a flow its goodbye to the server: a
+// WebSocket and a TLS connection each wait five seconds for one that takes
+// nothing more.
+func closeSocketBeneath(flow any) {
+	for flow != nil {
+		switch conn := flow.(type) {
+		case *net.TCPConn:
+			_ = conn.Close()
+			return
+		case interface{ Upstream() any }:
+			flow = conn.Upstream()
+		case interface{ NetConn() net.Conn }:
+			flow = conn.NetConn()
+		default:
+			return
+		}
+	}
 }
 
 func everyFlow(sessionFlow) bool { return true }

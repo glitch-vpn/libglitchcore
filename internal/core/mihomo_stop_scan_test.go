@@ -3,6 +3,8 @@
 package core
 
 import (
+	"crypto/sha1"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -42,6 +44,7 @@ func TestMihomoStop_DoesNotWaitForWhatAScanLeft(t *testing.T) {
 		"dials under way":      silentSocks,
 		"unanswered uploads":   silentXHTTP,
 		"a clogged connection": cloggedGRPC,
+		"clogged WebSockets":   cloggedWebSocket,
 	}
 	for name, start := range servers {
 		for _, resetting := range []bool{false, true} {
@@ -280,6 +283,28 @@ func cloggedGRPC(t *testing.T) scannedServer {
 	t.Cleanup(func() { server.CloseClientConnections(); server.Close() })
 	link := scannedServerUser + server.Listener.Addr().String() + "?security=none&type=grpc&serviceName=up#t"
 	return scannedServer{link, flows, reached, server.CloseClientConnections, 10 * time.Second}
+}
+
+// cloggedWebSocket opens every flow's own connection and reads none.
+func cloggedWebSocket(t *testing.T) scannedServer {
+	t.Helper()
+	reached, let := new(atomic.Int32), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		accept := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+
+			base64.StdEncoding.EncodeToString(accept[:])+"\r\n\r\n")
+		reached.Add(1)
+		<-let
+	}))
+	release := sync.OnceFunc(func() { close(let) })
+	t.Cleanup(func() { release(); server.Close() })
+	link := scannedServerUser + server.Listener.Addr().String() + "?security=none&type=ws&path=%2Fup#t"
+	return scannedServer{link, 20, reached, release, 8 * time.Second}
 }
 
 func newHTTP2Server(handler http.HandlerFunc) *httptest.Server {
