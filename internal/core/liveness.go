@@ -277,6 +277,11 @@ type livenessParams struct {
 	probe   func(ctx context.Context) (time.Duration, error)
 	traffic func() (rx, tx uint64, ok bool)
 	reset   func()
+	// turns is nil where a server has one address for good.
+	turns interface {
+		beforeReset(ctx context.Context) // a scheduled one, while the link reads down
+		linkUp(proven bool)              // by a probe, not bytes alone
+	}
 }
 
 // counted is the livenessParams' traffic of counters that can always be read.
@@ -364,6 +369,11 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 			case <-quit:
 				return
 			default:
+			}
+			if p.turns != nil && scheduled {
+				if p.turns.beforeReset(probes); probes.Err() != nil {
+					return
+				}
 			}
 			p.reset()
 			forceProbe = true
@@ -476,6 +486,9 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 					silenceGap = p.timings.silence
 				}
 				lastProof, sentSinceProof = now, false
+				if p.turns != nil {
+					p.turns.linkUp(false)
+				}
 				if _, changed := tr.ObserveSuccess(); changed {
 					log.Printf("[liveness] %s: internet through tunnel is up (data arriving)", p.engine)
 				}
@@ -483,6 +496,9 @@ func (s *engineSession) resumeLiveness(p livenessParams) {
 			if probeNow {
 				proven := func(elapsed time.Duration) {
 					if elapsed >= 0 {
+						if p.turns != nil {
+							p.turns.linkUp(true)
+						}
 						s.linkProbeMs.Store(elapsed.Milliseconds())
 						backoff.answered(p.timings)
 					}

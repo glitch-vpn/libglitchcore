@@ -120,7 +120,7 @@ func startSniffInstanceDNS(t *testing.T, prof routing.Profile, socksPort int, dn
 
 func socksProxiedConfig(t *testing.T, prof routing.Profile, socksPort int, dns dnsconfig.Config) *xrayCore.Config {
 	t.Helper()
-	res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none")
+	res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, prof, "none", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

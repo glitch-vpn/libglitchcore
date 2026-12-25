@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -485,6 +486,34 @@ func TestDocumentKeepsTheNameOfAnAddressLookedUp(t *testing.T) {
 		ob := res.Config.OutboundConfigs[0]
 		if got := tc.asked(ob.StreamSetting); got != tc.want || !strings.Contains(string(*ob.Settings), "127.0.0.9") {
 			t.Errorf("%s: asks for %q at %s, want %q", tc.stream, got, *ob.Settings, tc.want)
+		}
+	}
+}
+
+func TestProvesItself(t *testing.T) {
+	const vless = "vless://" + testVMessUUID + "@192.168.1.7:443?type=tcp"
+	const trojan = `{"protocol":"trojan","settings":{"servers":[{"address":"server.test","port":443,"password":"pw"}]},"streamSettings":{"network":"tcp"`
+	for link, want := range map[string]bool{
+		vless:                      false,
+		vless + "&security=none":   false,
+		vless + "&encryption=none": false,
+		vless + "&security=tls":    true,
+		vless + "&encryption=mlkem768x25519plus.native.0rtt." + strings.Repeat("A", 43): true,
+		"trojan://pw@server.test:443":                                          true,
+		"ss://chacha20-ietf-poly1305:pw@server.test:8388":                      true,
+		"hysteria2://pw@server.test:443":                                       true,
+		"socks5://user:pw@server.test:1080":                                    false,
+		"https://user:pw@server.test:443":                                      false,
+		storedXray(trojan + `}}`):                                              false,
+		storedXray(trojan + `,"security":"tls"}}`):                             true,
+		storedXray(trojan+`,"security":"tls"}}`, trojan+`,"security":"tls"}}`): false, // through a relay
+	} {
+		res, err := BuildConfigPreResolvedBy([]string{link}, BalancerOptions{}, RoutingProfile{}, "none",
+			func(context.Context, string) ([]net.IP, error) { return nil, errors.New("left to the dial") })
+		if err != nil {
+			t.Errorf("%s: %v", link, err)
+		} else if got := ProvesItself(&res.Config.OutboundConfigs[0]); got != want {
+			t.Errorf("ProvesItself(%s) = %v", link, got)
 		}
 	}
 }

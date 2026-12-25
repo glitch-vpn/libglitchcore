@@ -20,7 +20,7 @@ func TestXrayStartParity(t *testing.T) {
 func TestXrayLaterHopParity(t *testing.T) {
 	testLaterHopParity(t, func(r Result) linkverdict.Verdict { return r.Xray }, func(link, fingerprint string) error {
 		const first = "ss://chacha20-ietf-poly1305:fixture-password@192.0.2.11:8388#first"
-		res, err := xrayconfig.BuildConfig([]string{chainPoolLink}, xrayconfig.BalancerOptions{}, chainProfile(first, link), "none")
+		res, err := xrayconfig.BuildConfigPreResolvedBy([]string{chainPoolLink}, xrayconfig.BalancerOptions{}, chainProfile(first, link), "none", nil)
 		if err != nil {
 			return err
 		}

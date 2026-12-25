@@ -17,7 +17,7 @@ import (
 func TestXrayInstance_SeverityFollowsVerbosityAcrossSessions(t *testing.T) {
 	captureLogs(t, -1)
 	for session := 0; session < 2; session++ {
-		res, err := xrayconfig.BuildConfig([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, routing.Profile{Mode: routing.ModeProxyAll}, xrayconfig.InstanceLogLevel)
+		res, err := xrayconfig.BuildConfigPreResolvedBy([]string{vlessTestLink}, xrayconfig.BalancerOptions{}, routing.Profile{Mode: routing.ModeProxyAll}, xrayconfig.InstanceLogLevel, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
