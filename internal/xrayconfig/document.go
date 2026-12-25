@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,6 +16,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
+	"github.com/glitch-vpn/libglitchcore/internal/sharelink"
 	"github.com/glitch-vpn/libglitchcore/internal/vlessencryption"
 	"github.com/glitch-vpn/libglitchcore/internal/xhttplink"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
@@ -272,8 +274,9 @@ func documentOutbound(item fields, tag string, resolve dialResolver) (*xrayConf.
 		if err := checkSSCipher(textOf(settings, "method")); err != nil {
 			return nil, "", false, err
 		}
-		if textOf(settings, "plugin") != "" {
-			return nil, "", false, linkverdict.New(linkverdict.Unsupported, "unsupported Shadowsocks plugin")
+		named := sharelink.Shadowsocks{Params: url.Values{"plugin": {textOf(settings, "plugin")}}}
+		if err := named.WithoutPlugin(); err != nil {
+			return nil, "", false, err
 		}
 	case "socks":
 		if len(textOf(settings, "user")) > 255 || len(textOf(settings, "pass")) > 255 {

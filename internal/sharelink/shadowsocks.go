@@ -106,10 +106,11 @@ func ParseShadowsocks(link string) (Shadowsocks, error) {
 
 // Plugin is the parameter that puts the server behind a plugin, and its
 // settings. SIP002 has one parameter for all; Shadowrocket names some apart.
+// gost has no engine here, so an empty one is refused too.
 func (s Shadowsocks) Plugin() (key, settings string, err error) {
 	for _, k := range []string{"plugin", "shadow-tls", "v2ray-plugin", "gost"} {
 		for _, v := range s.Params[k] {
-			if v == "" {
+			if v == "" && k != "gost" {
 				continue
 			}
 			if key != "" {
@@ -123,7 +124,10 @@ func (s Shadowsocks) Plugin() (key, settings string, err error) {
 
 // WithoutPlugin refuses a server behind a plugin.
 func (s Shadowsocks) WithoutPlugin() error {
-	key, _, err := s.Plugin()
+	key, settings, err := s.Plugin()
+	if strings.HasPrefix(settings, "gost") {
+		key = "gost"
+	}
 	if err == nil && key != "" {
 		err = linkverdict.New(linkverdict.Unsupported, "unsupported Shadowsocks "+key)
 	}

@@ -34,26 +34,19 @@ func TestSmoke_MihomoPlugins(t *testing.T) {
 			t.Error("automatic ping did not use mihomo")
 		}
 	})
-	for _, plugin := range []string{"v2ray-plugin", "gost"} {
-		t.Run(plugin, func(t *testing.T) {
-			cert, key, _ := managedSelfSignedCert(t, "edge.test")
-			stream := fmt.Sprintf(`{"network":"ws","wsSettings":{"host":"edge.test","path":"/front"},"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
-			port := startXrayManagedInbound(t, "shadowsocks", ss, stream)
-			opts := plugin + ";mode=websocket;host=edge.test;path=/front;tls;skip-cert-verify=true;mux=0"
-			data := `{"mode":"websocket","host":"edge.test","path":"/front","tls":true,"skip-cert-verify":true,"mux":0}`
-			if plugin == "gost" {
-				data = `{"route":"wss","host":"edge.test","path":"/front","skip-cert-verify":true,"mux":false}`
-			} else {
-				opts += ";fast-open"
-			}
-			authority := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("chacha20-ietf-poly1305:pw@127.0.0.1:%d", port)))
-			checkMihomoEcho(t, "ss://"+authority+"?"+plugin+"="+base64.StdEncoding.EncodeToString([]byte(data)), echo.Listener.Addr().String(), true)
-			check(t, port, opts, true)
-			check(t, port, "", false)
-			check(t, port, strings.Replace(opts, "/front", "/wrong", 1), false)
-			check(t, port, strings.Replace(opts, "mux=0", "mux=1", 1), false)
-		})
-	}
+	t.Run("v2ray-plugin", func(t *testing.T) {
+		cert, key, _ := managedSelfSignedCert(t, "edge.test")
+		stream := fmt.Sprintf(`{"network":"ws","wsSettings":{"host":"edge.test","path":"/front"},"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
+		port := startXrayManagedInbound(t, "shadowsocks", ss, stream)
+		opts := "v2ray-plugin;mode=websocket;host=edge.test;path=/front;tls;skip-cert-verify=true;mux=0;fast-open"
+		data := `{"mode":"websocket","host":"edge.test","path":"/front","tls":true,"skip-cert-verify":true,"mux":0}`
+		authority := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("chacha20-ietf-poly1305:pw@127.0.0.1:%d", port)))
+		checkMihomoEcho(t, "ss://"+authority+"?v2ray-plugin="+base64.StdEncoding.EncodeToString([]byte(data)), echo.Listener.Addr().String(), true)
+		check(t, port, opts, true)
+		check(t, port, "", false)
+		check(t, port, strings.Replace(opts, "/front", "/wrong", 1), false)
+		check(t, port, strings.Replace(opts, "mux=0", "mux=1", 1), false)
+	})
 	t.Run("shadow-tls", func(t *testing.T) {
 		decoy := httptest.NewTLSServer(http.NotFoundHandler())
 		defer decoy.Close()

@@ -146,6 +146,7 @@ func TestDocumentOptions(t *testing.T) {
 		{`"type":"vmess","network":"mekya","mekya-opts":{"kcp":{"tti":1001}}`, "tti"},
 		{`"type":"vmess","network":"mkcp"`, "mKCP"},
 		{`"type":"vmess","network":"kcp"`, "mKCP"},
+		{`"type":"ss","password":1,"cipher":"aes-256-gcm","plugin":"gost-plugin","plugin-opts":{"mode":"websocket"}`, "gost-plugin"},
 		{vless + `,"tls":true,"ech-opts":{"enable":true,"config":"AAAA"}`, "ECH"},
 		{vless + `,"network":"xhttp","tls":true,"xhttp-opts":{"download-settings":{"ech-opts":{"enable":true,"config":"AAAA"}}}`, "ECH"},
 		{`"type":"ss","password":1,"cipher":"aes-256-gcm","plugin":"v2ray-plugin","plugin-opts":{"mode":"websocket","tls":true,"ech-opts":{"enable":true,"config":"AAAA"}}`, "ECH"},

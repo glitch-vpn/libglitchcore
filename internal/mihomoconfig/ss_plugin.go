@@ -35,7 +35,7 @@ func jsonPluginFields(plugin, encoded string, server sharelink.Shadowsocks) ([]s
 	encoded = strings.NewReplacer(" ", "+", "-", "+", "_", "/").Replace(strings.TrimRight(encoded, "="))
 	data, err := base64.RawStdEncoding.DecodeString(encoded)
 	var opts map[string]any
-	if err != nil || json.Unmarshal(data, &opts) != nil || len(opts) == 0 {
+	if plugin == "gost" || err != nil || json.Unmarshal(data, &opts) != nil || len(opts) == 0 {
 		return nil, unsupportedPlugin(plugin)
 	}
 	fields := []string{plugin}
@@ -57,23 +57,10 @@ func jsonPluginFields(plugin, encoded string, server sharelink.Shadowsocks) ([]s
 			return nil, unsupportedPlugin(key)
 		}
 		v := fmt.Sprint(value)
-		switch {
-		case key == "address" || key == "port":
-			if key == "address" && v != server.Host || key == "port" && v != strconv.Itoa(server.Port) {
-				return nil, unsupportedPlugin(key)
-			}
-		case plugin == "gost" && key == "route":
-			switch strings.ToLower(strings.TrimSpace(v)) {
-			case "wss":
-				fields = append(fields, "tls=true")
-			case "ws", "websocket":
-				fields = append(fields, "tls=false")
-			default:
-				return nil, unsupportedPlugin("route")
-			}
-			fields = append(fields, "mode=websocket")
-		default:
+		if key != "address" && key != "port" {
 			fields = append(fields, key+"="+v)
+		} else if key == "address" && v != server.Host || key == "port" && v != strconv.Itoa(server.Port) {
+			return nil, unsupportedPlugin(key)
 		}
 	}
 	return fields, nil
@@ -115,13 +102,11 @@ func ssPlugin(fields []string) (string, map[string]any, error) {
 	switch plugin {
 	case "simple-obfs", "obfs-local", "obfs":
 		plugin = "obfs"
-	case "gost":
-		plugin = "gost-plugin"
 	case "v2ray-plugin", "shadow-tls":
 	default:
 		return "", nil, unsupportedPlugin(plugin)
 	}
-	ws := plugin == "v2ray-plugin" || plugin == "gost-plugin"
+	ws := plugin == "v2ray-plugin"
 	opts := map[string]any{}
 	for _, field := range fields[1:] {
 		if field == "" {
@@ -160,7 +145,7 @@ func ssPlugin(fields []string) (string, map[string]any, error) {
 			opts[k] = "websocket"
 		case plugin == "obfs" && k == "path" && value == "/":
 			opts[k] = value
-		case plugin == "v2ray-plugin" && k == "fast-open" && !assigned:
+		case ws && k == "fast-open" && !assigned:
 			continue
 		case k == "path" && ws:
 			if !assigned {
@@ -205,6 +190,12 @@ func ssPlugin(fields []string) (string, map[string]any, error) {
 		if opts["mux"] == nil {
 			opts["mux"] = true
 		}
+		if opts["host"] == nil || opts["host"] == "" {
+			opts["host"] = "cloudfront.com"
+		}
+		if opts["path"] == nil || opts["path"] == "" {
+			opts["path"] = "/"
+		}
 		if opts["tls"] != true {
 			for _, k := range []string{"fingerprint", "name-cert-verify", "skip-cert-verify"} {
 				if opts[k] != nil {
@@ -232,14 +223,6 @@ func ssPlugin(fields []string) (string, map[string]any, error) {
 	}
 	if opts["host"] == "" {
 		delete(opts, "host")
-	}
-	if plugin == "v2ray-plugin" {
-		if opts["host"] == nil {
-			opts["host"] = "cloudfront.com"
-		}
-		if opts["path"] == nil || opts["path"] == "" {
-			opts["path"] = "/"
-		}
 	}
 	if err := validateCertPin(opts); err != nil {
 		return "", nil, err

@@ -321,10 +321,10 @@ func documentServer(p map[string]any, protocol, fp string) error {
 		}
 	case "ss":
 		switch p["plugin"] {
-		case nil, "", "obfs", "v2ray-plugin", "gost-plugin", "shadow-tls", "restls", "jls":
-		case "kcptun":
-			// Client.Close leaves the multiplexed sessions sending keepalives.
-			return unsupportedOption("kcptun")
+		case nil, "", "obfs", "v2ray-plugin", "shadow-tls", "restls", "jls":
+		case "kcptun", "gost", "gost-plugin":
+			// kcptun's Client.Close leaves the multiplexed sessions sending keepalives.
+			return unsupportedOption(textOption(p["plugin"]))
 		default:
 			return unsupportedOption("plugin")
 		}
