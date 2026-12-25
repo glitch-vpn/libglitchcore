@@ -78,7 +78,7 @@ func (x *CoreController) runChange(change *sessionChange, next *engineSession, e
 	if !x.changeStands(change) {
 		return
 	}
-	restored := &engineSession{x: x, engine: current.engine, links: current.links, opts: current.opts, tookOver: true, platformTun: current.platformTun}
+	restored := &engineSession{x: x, engine: current.engine, links: current.links, opts: current.opts, leftOut: current.leftOut, tookOver: true, platformTun: current.platformTun}
 	run, err := engineRegistry[current.engine].(changingEngine).startOnTunnel(x, restored)
 	if err != nil {
 		x.retireFailedChange(change, current, swapFailedRestore, startFailureText(engineDisplayName(current.engine), err))

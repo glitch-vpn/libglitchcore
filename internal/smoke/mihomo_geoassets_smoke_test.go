@@ -13,10 +13,10 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/core"
 )
 
-// Upstream mihomo bootstraps a missing .dat by downloading it; the caller owns
-// those files, so the start must fail instead - and without touching the
-// network (the test dir stays empty afterwards).
-func TestSmoke_GeoAssetsMissing_MihomoFailsInsteadOfDownloading(t *testing.T) {
+// Upstream mihomo bootstraps a missing .dat by downloading it. The caller owns
+// those files, so the session starts without their rules, and without touching
+// the network (the test dir gets no file).
+func TestSmoke_GeoAssetsMissing_MihomoStartsWithoutDownloading(t *testing.T) {
 	core.Initialize()
 	ev := captureEvents(t)
 
@@ -28,6 +28,7 @@ func TestSmoke_GeoAssetsMissing_MihomoFailsInsteadOfDownloading(t *testing.T) {
 
 	upstream := startVlessServer(t)
 	link := fmt.Sprintf("vless://%s@127.0.0.1:%d?security=none&type=tcp#NoGeo", testUUID, upstream)
+	replayed := len(ev.all(core.SessionSnapshotEvent))
 	core.EngineStart("mihomo", core.EngineStartRequest{
 		Config: link,
 		DNS:    "1.1.1.1",
@@ -40,8 +41,12 @@ func TestSmoke_GeoAssetsMissing_MihomoFailsInsteadOfDownloading(t *testing.T) {
 	})
 	t.Cleanup(func() { stopEngine(t, "mihomo") })
 
-	if msg := ev.waitFor(t, core.EngineError, 20*time.Second); !strings.Contains(msg, "geosite.dat not found") {
-		t.Fatalf("EngineError = %q, want a missing-geosite error", msg)
+	ev.waitFor(t, core.EngineConnected, 20*time.Second)
+	if !ev.waitForNew(t, core.SessionSnapshotEvent, replayed, 5*time.Second) {
+		t.Fatal("no snapshot of the session")
+	}
+	if snapshot := ev.waitFor(t, core.SessionSnapshotEvent, time.Second); !strings.Contains(snapshot, `"leftOut":["geosite:glitch-test"]`) {
+		t.Fatalf("the snapshot names no list left out: %s", snapshot)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

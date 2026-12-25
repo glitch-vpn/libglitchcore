@@ -204,9 +204,9 @@ Everything the caller needs to render arrives on the status port as
 |---|---|
 | 500–507 | engine lifecycle: connecting, connected, error, disconnecting, disconnected, already running, conflict, stop rejected |
 | 508 | `[service] Reattached`: on Windows, the client subscribed again to the service after an earlier subscription, and what was set on the service (the hotspot's state, the logs' verbosity, the connection inspector, the memory limit) has to be set again |
-| 510 | `{"id","instance","revision","phase":"switching"\|"switched"\|"failed","engine","from","reason","text","swapOf"}` — the steps of a change of session under a standing tunnel, see *Changing the server without a reconnect* |
+| 510 | `{"id","instance","revision","phase":"switching"\|"switched"\|"failed","engine","from","reason","text","swapOf","leftOut"}` — the steps of a change of session under a standing tunnel, see *Changing the server without a reconnect* |
 | 509 | `[service] Gone`: on Windows, the service process the client used has ended or another one took its place; sent once for each process, and before 508. Ask `EngineIsRunning` whether a session survives |
-| 511 | `{"instance","revision","engine"[,"open","last","swapOf"]}` — the session, after every 501 and at the end of a replay: the running `engine`, empty for none, the change under way and the last one that ended |
+| 511 | `{"instance","revision","engine","leftOut"[,"open","last","swapOf"]}` — the session, after every 501 and at the end of a replay: the running `engine`, empty for none, the change under way and the last one that ended. `leftOut` lists the geo lists the session runs without since they could not be read, as `["geosite:ads"]`, lower-case; a 510 that ends a change carries it too |
 | 300 / 301 | traffic + memory stats (1 Hz), stats error; rx/tx are the session's proxied traffic on every engine, direct-routed traffic excluded |
 | 302 | connected server: name, host, port, protocol, and the whole pool |
 | 303 | external IPv4/IPv6 of the exit with the country of each (Cloudflare's trace, ipify as the fallback, which names none), fetched through the proxy whatever the routing tiers say |
@@ -364,8 +364,9 @@ The service runs the engines out of `%ProgramData%\GlitchVpnCore`, a folder
 it creates for LocalSystem and the Administrators alone and refuses when
 somebody else made it first. `geoAssetsDir` is only read there: the service
 copies `geoip.dat` and `geosite.dat` into a folder of each start's own, where
-mihomo also keeps its home. One of the two may be missing. It refuses a folder
-that lacks both, is off a local drive (`X:\...`), is reached through a junction
-or a symlink, or holds a file over 256 MiB. A start that names `proxyPort`
+mihomo also keeps its home. A file that is missing, that another program holds
+open, that is off a local drive (`X:\...`), is reached through a junction or a
+symlink, or is over 256 MiB is not taken: the session starts without its lists.
+A start that names `proxyPort`
 without `proxyUser` and `proxyPass` is refused by the service too; the
 library never sends it one.

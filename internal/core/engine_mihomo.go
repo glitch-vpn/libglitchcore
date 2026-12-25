@@ -300,6 +300,11 @@ func (r *mihomoRun) build() error {
 		return err
 	}
 	useMihomoHome(r.home)
+	// mihomo learns how the files' names are spelled by looking them up.
+	C.Path.GeoSite()
+	C.Path.GeoIP()
+	r.session.leaveOutGeoLists(loadMihomoGeoList)
+	o.routing = r.session.opts.routing
 	r.restoreDNS, err = mihomoconfig.UseSessionDNS(o.dns, mihomoDNSPlatform)
 	if err != nil {
 		return err

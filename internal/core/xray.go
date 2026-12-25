@@ -155,6 +155,7 @@ func (s *engineSession) buildXray() (*xrayconfig.BuildResult, error) {
 	// env during the build.
 	applyGeoAssetsDir(s.opts.geoAssetsDir)
 	dropXrayGeoMatchersOnFolderChange()
+	s.leaveOutGeoLists(readXrayGeoList)
 
 	log.Printf("[Xray] Parsing link(s)")
 	routing := &s.opts.routing

@@ -136,6 +136,7 @@ type sessionSnapshot struct {
 	Open     *sessionSwapEvent `json:"open,omitempty"`
 	Last     *sessionSwapEvent `json:"last,omitempty"`
 	SwapOf   string            `json:"swapOf,omitempty"`
+	LeftOut  []string          `json:"leftOut"`
 }
 
 // emitOwedEnd is the snapshot a replay is still owed once no session runs. The
@@ -148,7 +149,7 @@ func (x *CoreController) emitOwedEnd() {
 
 func (x *CoreController) emitSessionSnapshot(engine string) {
 	x.snapshotPending = false
-	snapshot := sessionSnapshot{Instance: x.swapSource(), Revision: x.swapRevision, Engine: engine, Last: x.lastSwap, SwapOf: x.usableMark()}
+	snapshot := sessionSnapshot{Instance: x.swapSource(), Revision: x.swapRevision, Engine: engine, Last: x.lastSwap, SwapOf: x.usableMark(), LeftOut: x.leftOutGeoLists()}
 	if x.change != nil {
 		snapshot.Open = &x.change.opening
 	}
@@ -157,6 +158,10 @@ func (x *CoreController) emitSessionSnapshot(engine string) {
 }
 
 func (x *CoreController) emitSessionSwap(event sessionSwapEvent) {
+	var leftOut []string
+	if event.Phase != swapSwitching {
+		leftOut = x.leftOutGeoLists()
+	}
 	if event.Revision == 0 {
 		x.swapRevision++
 		event.Instance, event.Revision = x.swapSource(), x.swapRevision
@@ -169,7 +174,10 @@ func (x *CoreController) emitSessionSwap(event sessionSwapEvent) {
 			event.SwapOf = x.usableMark()
 		}
 	}
-	payload, _ := json.Marshal(event)
+	payload, _ := json.Marshal(struct {
+		sessionSwapEvent
+		LeftOut []string `json:"leftOut,omitzero"`
+	}{event, leftOut})
 	x.emitStatus(SessionSwapEvent, string(payload))
 }
 
