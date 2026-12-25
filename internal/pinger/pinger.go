@@ -40,11 +40,26 @@ type Request struct {
 	RunID       string          `json:"runId,omitempty"`
 	Cancel      string          `json:"cancel,omitempty"`
 	OwnTraffic  json.RawMessage `json:"ownTraffic,omitempty"`
+	// CheckCut asks a server that answered for as much as a cut would stop, which
+	// takes some thirty times the bytes of the delay alone.
+	CheckCut bool `json:"checkCut,omitempty"`
+	// SessionSettings are no part of the request on the wire: cmd/cutcount sets them.
+	SessionSettings `json:"-"`
 
 	// Way is nil where the process's own sockets reach a server directly.
 	Way Way `json:"-"`
 	// Skips says which links are not to be measured, nil for none.
 	Skips func(link string) bool `json:"-"`
+	// ThroughTunnel, when set, says that a socket without a Way enters the
+	// session's tunnel. A ping then goes through the server in use, whose cut
+	// would be read as every server's.
+	ThroughTunnel func() bool `json:"-"`
+}
+
+// SessionSettings are the session's options that change how a server is dialled.
+type SessionSettings struct {
+	Fingerprint    string
+	MuxConcurrency int
 }
 
 // Way is how a socket to a server leaves a machine whose own routes lead into a
@@ -75,12 +90,15 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 // with the call that ends it. resolveAtDial leaves the server's name for each
 // dial to resolve, where an engine would otherwise resolve it once on opening;
 // mihomo always does. A nil way leaves the sockets to the machine's routes.
-type dialOpener func(ctx context.Context, link string, way Way, resolveAtDial bool) (dial dialFunc, release func(), err error)
+type dialOpener func(ctx context.Context, link string, settings SessionSettings, way Way, resolveAtDial bool) (dial dialFunc, release func(), err error)
 
 type linkEngine struct {
 	engine string
 	match  func(trimmed, lower string) bool
 	open   dialOpener
+	// oneTunnel says that the server keeps one tunnel per pair of keys, so each
+	// opening of the link would silence the one before it.
+	oneTunnel func(link string) bool
 }
 
 // Specific engines first; mihomo fallback covers the rest (or all, without xray).
@@ -143,7 +161,7 @@ var (
 // dialFor opens a dial through link on the pinned engine alone, or on the
 // link's own with the fallback for a capability it lacks. The engine's name
 // comes back with a refusal too.
-func dialFor(ctx context.Context, pinned, link string, way Way, resolveAtDial bool) (engine string, dial dialFunc, release func(), err error) {
+func dialFor(ctx context.Context, pinned, link string, settings SessionSettings, way Way, resolveAtDial bool) (engine string, dial dialFunc, release func(), err error) {
 	pinned = strings.TrimSpace(pinned)
 	var chosen *linkEngine
 	if pinned != "" {
@@ -154,12 +172,12 @@ func dialFor(ctx context.Context, pinned, link string, way Way, resolveAtDial bo
 		return "", nil, nil, errUnsupportedLink
 	}
 
-	dial, release, err = chosen.open(ctx, link, way, resolveAtDial)
+	dial, release, err = chosen.open(ctx, link, settings, way, resolveAtDial)
 	var refused fallsBack
 	if trimmed := strings.TrimSpace(link); errors.As(err, &refused) && pinned == "" && fallback != nil &&
 		fallback.match(trimmed, strings.ToLower(trimmed)) {
 		chosen = fallback
-		dial, release, err = chosen.open(ctx, link, way, resolveAtDial)
+		dial, release, err = chosen.open(ctx, link, settings, way, resolveAtDial)
 	}
 	return chosen.engine, dial, release, err
 }
@@ -176,7 +194,16 @@ type Dialer struct {
 // dial, not once, since the address it got at the start can stop being that
 // server's (a tunnel's fake-ip pool restarts).
 func NewDialer(pinned, link string) (*Dialer, error) {
-	engine, dial, release, err := dialFor(context.Background(), pinned, link, nil, true)
+	engine, dial, release, err := dialFor(context.Background(), pinned, link, SessionSettings{}, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	return &Dialer{Engine: engine, Dial: dial, Release: release}, nil
+}
+
+// Open opens link as a ping does, on the pinned engine or on the link's own.
+func Open(ctx context.Context, pinned, link string, settings SessionSettings) (*Dialer, error) {
+	engine, dial, release, err := dialFor(ctx, pinned, link, settings, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -228,10 +255,7 @@ schedule:
 			if parent.Err() != nil {
 				return
 			}
-			ctx, cancel := context.WithTimeout(parent, timeout)
-			defer cancel()
-
-			result := measureLink(ctx, req, i, link, probeURL, open)
+			result := measureLink(parent, timeout, req, i, link, probeURL, open)
 			results[i] = result
 			measured[i] = true
 			if onResult != nil {
@@ -253,8 +277,10 @@ schedule:
 	return results
 }
 
-func measureLink(ctx context.Context, req Request, index int, link, probeURL string, open managedLinkOpener) (result Result) {
+func measureLink(parent context.Context, timeout time.Duration, req Request, index int, link, probeURL string, open managedLinkOpener) (result Result) {
 	defer catchPanic(&result, Result{Index: index, Error: ErrNotMeasured.Error()})
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
 	var engine string
 	var dial dialFunc
 	var release func()
@@ -262,7 +288,7 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 	if req.Skips != nil && req.Skips(link) {
 		err = ErrNotMeasured
 	} else if !req.HasOwnTraffic() {
-		engine, dial, release, err = dialFor(ctx, req.Engine, link, req.Way, false)
+		engine, dial, release, err = dialFor(ctx, req.Engine, link, req.SessionSettings, req.Way, false)
 	} else {
 		engine = strings.TrimSpace(req.Engine)
 		if engine == "" {
@@ -283,8 +309,22 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 	result = Result{Index: index, Engine: engine}
 	var delay time.Duration
 	if err == nil {
-		defer release()
-		delay, err = probe(ctx, probeURL, dial)
+		delay, err = func() (time.Duration, error) {
+			defer release()
+			return probe(ctx, probeURL, dial)
+		}()
+	}
+	if err == nil && req.canCheckCarry(engine, link, probeURL) {
+		again := func(ctx context.Context) (dialFunc, func(), error) {
+			_, dial, release, err := dialFor(ctx, engine, link, req.SessionSettings, req.Way, false)
+			return dial, release, err
+		}
+		switch verdict := checkCarry(parent, again, probeURL, carrySilence); {
+		case verdict == carryCut && !req.throughTunnel():
+			err = ErrCut
+		case verdict == carryUnknown && parent.Err() != nil:
+			err = ErrNotMeasured // its caller stopped the run in the middle of the check
+		}
 	}
 	if errors.Is(err, ErrNotMeasured) {
 		err = ErrNotMeasured
@@ -297,6 +337,18 @@ func measureLink(ctx context.Context, req Request, index int, link, probeURL str
 	result.Alive = true
 	result.DelayMs = delay.Milliseconds()
 	return result
+}
+
+func (r Request) throughTunnel() bool {
+	return r.Way == nil && r.ThroughTunnel != nil && r.ThroughTunnel()
+}
+
+func (r Request) canCheckCarry(engine, link, probeURL string) bool {
+	if !r.CheckCut || !steadyPages[probeURL] || r.HasOwnTraffic() || r.throughTunnel() {
+		return false
+	}
+	carrier := lookupOn(engine, link)
+	return carrier != nil && (carrier.oneTunnel == nil || !carrier.oneTunnel(link))
 }
 
 // catchPanic keeps an engine's panic to the link it came from. One in a goroutine

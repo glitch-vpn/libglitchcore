@@ -16,7 +16,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
 
-const askForPings = `{"action":"measure_pings","payload":{"links":["a","b"],"timeoutMs":70000,"concurrency":9000,"ownTraffic":{}}}`
+const askForPings = `{"action":"measure_pings","payload":{"links":["a","b"],"timeoutMs":70000,"concurrency":9000,"ownTraffic":{},"checkCut":true}}`
 
 func (c *commandPipeClient) pingResult(t *testing.T) (result pinger.Result) {
 	t.Helper()
@@ -35,7 +35,7 @@ func TestTheServicePingsWithTheSwitchOnAndOff(t *testing.T) {
 			rig := newPassRig(t)
 			trafficBlock.on = on
 			measuredBy(t, func(_ context.Context, req pinger.Request, onResult func(pinger.Result)) {
-				if (req.Way != nil) != on || !slices.Equal(req.Links, []string{"a", "b"}) || req.TimeoutMs != 10_000 || req.Concurrency != 0 || req.HasOwnTraffic() {
+				if (req.Way != nil) != on || !slices.Equal(req.Links, []string{"a", "b"}) || req.TimeoutMs != 10_000 || req.Concurrency != 0 || req.HasOwnTraffic() || !req.CheckCut {
 					t.Errorf("measured %+v", req)
 				}
 				onResult(pinger.Result{Index: 1, Alive: true, DelayMs: 40})

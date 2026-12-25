@@ -193,8 +193,8 @@ both as an empty string.
 ### Link pings
 
 `MeasurePings` accepts `links`, `engine`, `probeUrl`, `timeoutMs`, `concurrency`,
-`ownTraffic` and `runId`. The default timeout is 5 000 ms per link. Each probe
-takes three samples and reports the lowest successful delay. Omitted or zero
+`ownTraffic`, `checkCut` and `runId`. The default timeout is 5 000 ms per link.
+Each probe takes three samples and reports the lowest successful delay. Omitted or zero
 `concurrency` uses one slot per MiB of the smaller of a quarter of the
 available physical memory and a fifth of the total physical memory, with a
 minimum of 8, a maximum of 256, and a cap at the number of links. When only
@@ -238,9 +238,25 @@ not and with the traffic block on or off:
   session.
 
 A ping and the liveness probe follow no redirect: the first answer is the
-measurement. A panic costs a ping its own link (`catchPanic`), except in a goroutine the engine began itself or as
-a fatal error of the runtime: those end the process, on Windows the service and
-the session with it.
+measurement. A panic costs a ping its own link (`catchPanic`), except in a
+goroutine the engine began itself or as a fatal error of the runtime: those end
+the process, on Windows the service and the session with it.
+
+Some networks drop everything after the first packets or the first 16 to 20 KB
+of a connection to a server. With `checkCut` true a link that answered is opened
+anew and asked on one connection until it has brought back `carriedBytes`
+(`pinger/carry.go`). It costs some thirty times the bytes of the delay alone, so
+it is off when absent and is for a ping a person asked for. The link is reported
+dead only when two such connections, each answered nine times, stopped at the
+same place, a third asked in the same way was answered after that, and the two
+stayed open and silent. A device that slept or had its clock set in between
+proves nothing, and a run stopped in the middle gives `not_measured`. Everything
+else keeps the ping's answer. A cut server takes 12 to 20 s, by its distance.
+Only `steadyPages`, Google's two, are asked this way, since another page can
+close or go silent by its own rule: any other ping address has no check. Links
+that open a WireGuard tunnel, pings with `ownTraffic`, and pings whose sockets
+enter a standing tunnel, which on Windows are led round it, are measured for the
+delay alone. A check that cannot be finished keeps the ping's answer too.
 
 ### The tunnel
 
