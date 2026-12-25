@@ -54,9 +54,9 @@ func TestNewDialerCarriesALinkXrayRefusesOnMihomo(t *testing.T) {
 	if fallback == nil || fallback.engine != "mihomo" || !hasLinkEngine("xray") {
 		t.Skip("needs xray and the mihomo fallback")
 	}
-	legacy := vmessLink(1, `"aid":"2","net":"tcp","type":"none","tls":""`)
+	h2Link := vmessLink(1, `"net":"h2","tls":"tls"`)
 
-	d, err := NewDialer("", legacy)
+	d, err := NewDialer("", h2Link)
 	if err != nil {
 		t.Fatalf("unpinned: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestNewDialerCarriesALinkXrayRefusesOnMihomo(t *testing.T) {
 		t.Errorf("unpinned engine = %q, want mihomo", d.Engine)
 	}
 
-	if pinned, err := NewDialer("xray", legacy); err == nil {
+	if pinned, err := NewDialer("xray", h2Link); err == nil {
 		pinned.Release()
 		t.Error("a pinned xray dialer was built for a link xray refuses")
 	}

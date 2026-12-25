@@ -3,8 +3,6 @@ package xrayconfig
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
-	"strings"
 
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
@@ -13,16 +11,12 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/vmesslink"
 )
 
-// The ciphers xray's VMess account knows. xray reads any other cipher, none
-// and zero included, as auto; the core refuses those names so a link never
-// runs encrypted where it asked for no encryption.
-var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305"}
-
 // outboundFromVMess takes both link forms vmesslink reads, over the
-// transports buildStreamSettings maps. xray dropped the legacy MD5 handshake
-// (alterId above 0), the HTTP/2 and QUIC transports and allowInsecure; such
-// links fail here, with the reason, rather than in xray's builder or as
-// something else.
+// transports buildStreamSettings maps. xray dropped the HTTP/2 and QUIC
+// transports and allowInsecure; such links fail here, with the reason, rather
+// than in xray's builder or as something else. An alterId is left out, as xray
+// leaves it out of a document: it sends the AEAD handshake alone, which every
+// server since v2ray 4.28 answers whatever its alterId.
 func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.OutboundDetourConfig, string, error) {
 	l, err := vmesslink.Parse(link)
 	if err != nil {
@@ -31,13 +25,9 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 	if l.ID == "" || l.Host == "" {
 		return nil, "", linkverdict.New(linkverdict.Malformed, "missing user ID or server host for VMess")
 	}
-	var gap error
-	if l.AlterID > 0 {
-		gap = NotCarriedError{linkverdict.New(linkverdict.Unsupported, "vmess: legacy alterId is not supported; xray speaks only AEAD, alterId 0")}
-	}
-	cipher := strings.ToLower(l.Cipher)
-	if !slices.Contains(vmessCiphers, cipher) {
-		return nil, "", linkverdict.New(linkverdict.Unsupported, "unsupported VMess cipher")
+	cipher, err := vmesslink.Cipher(l.Cipher)
+	if err != nil {
+		return nil, "", err
 	}
 	q := l.Params
 	if l.ChecksCertificateAnyway() {
@@ -45,12 +35,12 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 			q.Del(key)
 		}
 	}
-	stream, streamGap, err := buildStreamSettings(l.Host, q)
+	stream, gap, err := buildStreamSettings(l.Host, q)
 	if err != nil {
 		return nil, "", fmt.Errorf("vmess: %w", err)
 	}
-	if gap == nil {
-		gap = streamGap
+	if gap != nil {
+		return nil, "", gap
 	}
 
 	addrForDial, err := resolve(l.Host)
@@ -64,14 +54,10 @@ func outboundFromVMess(link, tag string, resolve dialResolver) (*xrayConf.Outbou
 		Security: cipher,
 	})
 	settingsRaw := json.RawMessage(settings)
-	ob := &xrayConf.OutboundDetourConfig{
+	return &xrayConf.OutboundDetourConfig{
 		Protocol:      "vmess",
 		Tag:           tag,
 		Settings:      &settingsRaw,
 		StreamSetting: stream,
-	}
-	if gap != nil {
-		return nil, "", gap
-	}
-	return ob, l.Host, nil
+	}, l.Host, nil
 }

@@ -49,6 +49,7 @@ func TestDocumentGate(t *testing.T) {
 	}
 	for _, item := range []string{
 		documentVLESS + `,"proxySettings":{"tag":"hidden"}}`,
+		`{"protocol":"vmess","settings":{"address":"localhost","port":1,"id":"` + testVMessUUID + `","security":"aes-256-gcm"}}`,
 		documentVLESS + `,"streamSettings":{"method":"xdrive"}}`,
 		documentVLESS[:len(documentVLESS)-1] + `,"flow":"xtls-rprx-vision"},"streamSettings":{"security":"tls","tcpSettings":{"header":{"type":"HTTP"}}}}`,
 		`{"protocol":"freedom","settings":{"fragment":{"packets":"tlshello","length":"10-20","interval":"1-2"}}}`,
@@ -133,6 +134,21 @@ func TestDocumentPoolDropsTheEntireUnresolvedChain(t *testing.T) {
 	}
 	if res.LeftOut != 1 || len(res.Config.OutboundConfigs) != 1 || res.Config.OutboundConfigs[0].Tag != "proxy-1" {
 		t.Fatalf("expected just proxy-1, left out %d, tags %v, outbounds %d", res.LeftOut, res.OutboundTags, len(res.Config.OutboundConfigs))
+	}
+}
+
+func TestVMess_LinkAndDocumentSendOneCipher(t *testing.T) {
+	for named, sent := range map[string]string{
+		"none": "auto", "zero": "auto", "aes-128-cfb": "auto", "aes-128-gcm": "aes-128-gcm", " ChaCha20-Poly1305 ": "chacha20-poly1305",
+	} {
+		for _, link := range []string{
+			vmessShared(t, map[string]any{"scy": named}),
+			storedXray(`{"protocol":"vmess","settings":{"address":"127.0.0.1","port":443,"id":"` + testVMessUUID + `","security":"` + named + `"}}`),
+		} {
+			if got := string(*buildLink(t, link).Config.OutboundConfigs[0].Settings); !strings.Contains(got, `"security":"`+sent+`"`) {
+				t.Errorf("%q is sent as %s, want %s", named, got, sent)
+			}
+		}
 	}
 }
 

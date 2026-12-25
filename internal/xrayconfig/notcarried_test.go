@@ -24,9 +24,9 @@ func TestBuildConfig_CapabilityGapNeverMasksASafetyRefusal(t *testing.T) {
 		fmt.Sprintf("vless://%s@8.8.8.8:443?type=tcp&headerType=unknown&security=none", id),
 		fmt.Sprintf("vless://%s@8.8.8.8:443?type=h2&security=none", id),
 		fmt.Sprintf("vless://%s@127.0.0.1:443?type=h2&security=bogus", id),
-		vmessJSONLink(`"aid":"2","net":"tcp","tls":"tls","insecure":"1"`),
-		vmessJSONLink(`"aid":"2","net":"tcp","tls":"","scy":"none"`),
-		vmessJSONLink(`"aid":"2","net":"h2","tls":"tls","insecure":"1"`),
+		vmessJSONLink(`"net":"tcp","tls":"tls","insecure":"1"`),
+		vmessJSONLink(`"net":"h2","tls":"tls","scy":"aes-256-gcm"`),
+		vmessJSONLink(`"net":"h2","tls":"tls","insecure":"1"`),
 	}
 	for _, link := range safety {
 		_, err := BuildConfig([]string{link}, BalancerOptions{}, RoutingProfile{}, "none")
@@ -37,7 +37,7 @@ func TestBuildConfig_CapabilityGapNeverMasksASafetyRefusal(t *testing.T) {
 	}
 
 	capability := []string{
-		vmessJSONLink(`"aid":"2","net":"tcp","tls":"tls"`),
+		vmessJSONLink(`"net":"h2","tls":"tls"`),
 		fmt.Sprintf("vless://%s@127.0.0.1:443?type=h2&security=tls", id),
 		fmt.Sprintf("vless://%s@127.0.0.1:443?type=tcp&headerType=unknown&security=tls", id),
 		"trojan://secret@127.0.0.1:443?security=tls&headerType=unknown",

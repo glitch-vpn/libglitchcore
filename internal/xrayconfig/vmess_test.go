@@ -74,16 +74,13 @@ func TestVMess_PlainTCPWithoutTLS(t *testing.T) {
 
 func TestVMess_Refuses(t *testing.T) {
 	cases := map[string]map[string]any{
-		"legacy_alter_id": {"aid": "64"},
-		"unknown_cipher":  {"scy": "aes-256-cfb"},
-		"cipher_none":     {"scy": "none"},
-		"cipher_zero":     {"scy": "zero"},
-		"h2":              {"net": "h2"},
-		"quic":            {"net": "quic"},
-		"tcp_header":      {"net": "tcp", "type": "unknown"},
-		"missing_key":     {"tls": "reality"},
-		"no_uuid":         {"id": ""},
-		"skip_verify":     {"tls": "tls", "insecure": "1"},
+		"unknown_cipher": {"scy": "aes-256-gcm"},
+		"h2":             {"net": "h2"},
+		"quic":           {"net": "quic"},
+		"tcp_header":     {"net": "tcp", "type": "unknown"},
+		"missing_key":    {"tls": "reality"},
+		"no_uuid":        {"id": ""},
+		"skip_verify":    {"tls": "tls", "insecure": "1"},
 	}
 	for name, fields := range cases {
 		t.Run(name, func(t *testing.T) {
