@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,7 +76,9 @@ func assertManagedXrayExit(t *testing.T, link string, port int, wantErr error) {
 	assertManagedXrayExitWithSNI(t, link, port, "", wantErr)
 }
 
-func assertManagedXrayExitWithSNI(t *testing.T, link string, port int, wantSNI string, wantErr error) {
+// assertManagedXrayExitWithSNI wants an answer for a nil wantErr, and otherwise
+// a refusal for that reason or one of orErrs.
+func assertManagedXrayExitWithSNI(t *testing.T, link string, port int, wantSNI string, wantErr error, orErrs ...error) {
 	t.Helper()
 	const body = "managed exit"
 	echo := echoBody(t, body)
@@ -115,8 +118,9 @@ func assertManagedXrayExitWithSNI(t *testing.T, link string, port int, wantSNI s
 		defer response.Body.Close()
 	}
 	if wantErr != nil {
-		if !errors.Is(err, wantErr) {
-			t.Fatalf("managed exit error = %v, want %v", err, wantErr)
+		wanted := append([]error{wantErr}, orErrs...)
+		if !slices.ContainsFunc(wanted, func(want error) bool { return errors.Is(err, want) }) {
+			t.Fatalf("managed exit error = %v, want one of %v", err, wanted)
 		}
 	} else {
 		if err != nil {
@@ -245,10 +249,16 @@ func TestSmoke_XrayManagedServerSockets(t *testing.T) {
 		stream := fmt.Sprintf(`{"network":"ws","wsSettings":{"path":"/vm","host":"edge.test"},"security":"tls","tlsSettings":{"certificates":[{"certificate":[%q],"key":[%q]}]}}`, cert, key)
 		settings := fmt.Sprintf(`{"clients":[{"id":%q}]}`, testUUID)
 		port := startXrayManagedInbound(t, "vmess", settings, stream)
-		base := fmt.Sprintf("vmess://%s@entry.test:%d?type=ws&path=%s&host=edge.test&security=tls&encryption=aes-128-gcm&pcs=",
-			testUUID, port, url.QueryEscape("/vm?ed=2048"))
-		assertManagedXrayExitWithSNI(t, base+pin, port, "edge.test", nil)
-		assertManagedXrayExitWithSNI(t, base+strings.Repeat("0", len(pin)), port, "edge.test", owntraffic.Identity)
+		link := func(path, pin string) string {
+			return fmt.Sprintf("vmess://%s@entry.test:%d?type=ws&path=%s&host=edge.test&security=tls&encryption=aes-128-gcm&pcs=%s",
+				testUUID, port, url.QueryEscape(path), pin)
+		}
+		const early = "/vm?ed=2048"
+		wrongPin := strings.Repeat("0", len(pin))
+		assertManagedXrayExitWithSNI(t, link("/vm", wrongPin), port, "edge.test", owntraffic.Identity)
+		assertManagedXrayExitWithSNI(t, link(early, pin), port, "edge.test", nil)
+		// With early data xray ends the read before its write returns the refusal, so the bare end may be all there is.
+		assertManagedXrayExitWithSNI(t, link(early, wrongPin), port, "edge.test", owntraffic.Identity, owntraffic.Destination, io.EOF, io.ErrClosedPipe)
 	})
 	t.Run("vless REALITY", func(t *testing.T) {
 		decoy := httptest.NewTLSServer(http.NotFoundHandler())
