@@ -11,14 +11,17 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outbound"
+	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/listener/inbound"
 	"github.com/metacubex/mihomo/transport/socks5"
 	mihomoTunnel "github.com/metacubex/mihomo/tunnel"
@@ -175,9 +178,15 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 	run := runningMihomo(t, mihomoTeardownConfig)
 	config := run.config
 	flows := openFlows(t, config)
+	closing := &closeWatch{Proxy: config.Proxies["rt-a"]}
+	closing.closed = func() { closing.flowWasOpen = !closedFlow(flows["rt-a"]) }
+	config.Proxies["watched"] = closing
 
 	run.resetConnections()
 
+	if closing.flowWasOpen {
+		t.Error("an outbound was closed before its flows")
+	}
 	for name, flow := range flows {
 		toServer := name != "DIRECT" && name != "REJECT"
 		if closedFlow(flow) != toServer {
@@ -189,6 +198,43 @@ func TestMihomoResetClosesServerFlowsOnly(t *testing.T) {
 		t.Errorf("a dial the reset overtook = %v, want it refused", err)
 	}
 }
+
+type closeWatch struct {
+	C.Proxy
+	closed      func()
+	flowWasOpen bool
+}
+
+func (w *closeWatch) Close() error { w.closed(); return nil }
+
+// A pool checks its members while mihomo still applies the config.
+func TestMihomoPoolsStartWithNamesHidden(t *testing.T) {
+	skipWhereMihomoRaces(t)
+	mihomoTestHome(t)
+	t.Cleanup(mihomoTeardown)
+	run := runningMihomo(t, mihomoTeardownConfig)
+	run.raw.DNS.Enable, run.raw.DNS.NameServer = true, []string{"127.0.0.1"}
+	var err error
+	if run.config, err = run.parse(); err != nil {
+		t.Fatal(err)
+	}
+	var first any
+	run.config.Providers = map[string]P.ProxyProvider{"pool": startWatch{started: func() { first = resolver.ProxyServerHostResolver }}}
+	run.apply(true)
+	if first == nil || reflect.TypeOf(first) != reflect.TypeOf(mihomoconfig.HideNames(resolver.DefaultResolver)) {
+		t.Errorf("the first check asks %T", first)
+	}
+}
+
+type startWatch struct {
+	P.ProxyProvider
+	started func()
+}
+
+func (startWatch) Name() string               { return "pool" }
+func (startWatch) VehicleType() P.VehicleType { return P.Compatible }
+func (startWatch) Type() P.ProviderType       { return P.Proxy }
+func (w startWatch) Initial() error           { w.started(); return nil }
 
 // A stop is answered while another session's config is made: the reset it waits
 // for gives up.

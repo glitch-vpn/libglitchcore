@@ -54,7 +54,7 @@ func boundDocumentOptions(p map[string]any, parent string) error {
 			}
 		}
 	}
-	if parent == "mkcp-opts" || parent == "kcp" {
+	if parent == "kcp" {
 		switch strings.ToLower(textOption(p["header"])) {
 		case "", "none", "noop", "srtp", "utp", "wechat-video", "wechat", "dtls", "wireguard":
 		default:

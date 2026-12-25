@@ -24,7 +24,7 @@ import (
 
 var documentNetworks = map[string][]string{
 	"vless":  {"tcp", "raw", "ws", "http", "h2", "grpc", "xhttp"},
-	"vmess":  {"tcp", "raw", "ws", "http", "h2", "grpc", "mkcp", "kcp", "mekya"},
+	"vmess":  {"tcp", "raw", "ws", "http", "h2", "grpc", "mekya"},
 	"trojan": {"tcp", "raw", "ws", "grpc"},
 	"ss":     {"tcp", "raw"}, "ssr": {"tcp", "raw"}, "socks5": {"tcp", "raw"}, "http": {"tcp", "raw"}, "anytls": {"tcp", "raw"},
 	"hysteria2": {"udp"}, "tuic": {"udp"}, "mieru": nil,
@@ -67,6 +67,10 @@ func documentPath(link, name, fingerprint string) (path []map[string]any, err er
 		}
 		p := value.(map[string]any)
 		p["name"], p["udp"] = name, true
+		if network := p["network"]; network == "mkcp" || network == "kcp" {
+			// Its connections go on sending to a silent server after they are closed.
+			return nil, unsupportedOption("mKCP")
+		}
 		if network := p["network"]; network != nil && network != "" && !slices.Contains(networks, textOption(network)) {
 			return nil, unsupportedOption("network")
 		}

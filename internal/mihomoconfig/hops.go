@@ -176,7 +176,6 @@ func (h *resolvingHop) Close() error {
 
 func hopLookups(proxy map[string]any) (server, upload, download bool) {
 	usesUDP := slices.Contains(udpProxyTypes, proxy["type"]) ||
-		proxy["network"] == "mkcp" || proxy["network"] == "kcp" ||
 		proxy["type"] == "socks5" || proxy["type"] == "ss" && proxy["udp-over-tcp"] != true
 	server = usesUDP && namesAHost(proxy)
 	if proxy["type"] == "tuic" && proxy["ip"] != nil && proxy["ip"] != "" {
@@ -252,10 +251,6 @@ func resolveLaterHop(ctx context.Context, proxy map[string]any, via C.Dialer, re
 	case "socks5":
 		if proxy["tls"] == true && proxy["skip-cert-verify"] != true && proxy["name-cert-verify"] == nil {
 			proxy["name-cert-verify"] = host
-		}
-	case "vmess":
-		if proxy["servername"] == nil || proxy["servername"] == "" {
-			proxy["servername"] = host
 		}
 	case "hysteria2", "tuic":
 		if proxy["sni"] == nil || proxy["sni"] == "" {
