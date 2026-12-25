@@ -979,6 +979,15 @@ func appendPath(raw *config.RawConfig, used map[string]bool, path []map[string]a
 	return nil
 }
 
+// pingPath is the proxies a link is dialed through, this machine's own dial first.
+func pingPath(link, fingerprint string) ([]map[string]any, error) {
+	if documentlink.Scheme(strings.TrimSpace(link)) == documentlink.Mihomo {
+		return documentPath(strings.TrimSpace(link), "probe", fingerprint)
+	}
+	proxy, err := standaloneProxyMap(link, fingerprint)
+	return []map[string]any{proxy}, err
+}
+
 // proxyFromLink is one link as mihomo's proxy map, with resolvers of its own
 // where its outbound looks names up itself.
 func proxyFromLink(link, name string, resolvers []string, fingerprint string) (map[string]any, error) {

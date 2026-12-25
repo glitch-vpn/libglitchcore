@@ -11,12 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
+	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 	"golang.org/x/sys/windows"
 )
 
@@ -518,3 +521,90 @@ type fetchPassPipe struct {
 }
 
 func (p *fetchPassPipe) Read(b []byte) (int, error) { return p.reader.Read(b) }
+
+const (
+	pingPipeLimit = 2 * time.Second
+	// pingAnswerLimit is over the longest a single link can take.
+	pingAnswerLimit = 90 * time.Second
+)
+
+var clientPingSlots = make(chan struct{}, servicePingRuns)
+
+// serviceMeasurePings has the service measure the links: the only process the
+// kill switch lets out, so the times are the same with it and without. False is
+// for a machine whose service is not there to ask or does not know the command.
+func serviceMeasurePings(caller context.Context, req pinger.Request, onResult func(pinger.Result)) ([]pinger.Result, bool) {
+	if !useServiceIPC || len(req.Links) == 0 {
+		return nil, false
+	}
+	if _, err := lookUpServiceProcessID(); err != nil {
+		return nil, false
+	}
+	select {
+	case clientPingSlots <- struct{}{}:
+		defer func() { <-clientPingSlots }()
+	case <-caller.Done():
+		return []pinger.Result{}, true
+	}
+	results := make([]pinger.Result, 0, len(req.Links))
+	seen := make([]bool, len(req.Links))
+	// The service does not know a proxy session's keys, which are this process's.
+	asked, inUse := slices.Clone(req.Links), make([]bool, len(req.Links))
+	for i, link := range asked {
+		if inUse[i] = sessionUsesKeysOf(link); inUse[i] {
+			asked[i] = ""
+		}
+	}
+	for from := 0; from < len(asked) && caller.Err() == nil; {
+		links := asked[from:]
+		links = links[:servicePingPart(links)]
+		known := askServicePings(caller, servicePingRequest(req, links), func(result pinger.Result) {
+			if result.Index < 0 || result.Index >= len(links) || seen[from+result.Index] {
+				return
+			}
+			result.Index += from
+			if inUse[result.Index] {
+				result = pinger.Result{Index: result.Index, Error: pinger.ErrNotMeasured.Error()}
+			}
+			seen[result.Index] = true
+			results = append(results, result)
+			if onResult != nil {
+				onResult(result)
+			}
+		})
+		if !known {
+			return nil, false
+		}
+		from += len(links)
+	}
+	return withNotMeasured(caller, results, len(req.Links), onResult), true
+}
+
+// askServicePings hands over the results of one run as they come. What a run
+// that is refused or cut short leaves out was not measured.
+func askServicePings(ctx context.Context, req pinger.Request, onResult func(pinger.Result)) (known bool) {
+	conn, _, err := dialServiceCommand(commandPipeValueName, pingPipeLimit)
+	if err != nil {
+		return true
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	_ = conn.SetDeadline(time.Now().Add(pingAnswerLimit))
+	if json.NewEncoder(conn).Encode(map[string]any{"action": measurePingsAction, "payload": req}) != nil {
+		return true
+	}
+	lines := json.NewDecoder(conn)
+	var answer serviceResponse
+	if err := lines.Decode(&answer); err != nil || !answer.OK {
+		return !strings.HasPrefix(answer.Error, "unknown action")
+	}
+	for range req.Links {
+		var result pinger.Result
+		_ = conn.SetDeadline(time.Now().Add(pingAnswerLimit))
+		if lines.Decode(&result) != nil {
+			return true
+		}
+		onResult(result)
+	}
+	return true
+}

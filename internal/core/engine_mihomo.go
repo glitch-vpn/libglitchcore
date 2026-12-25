@@ -50,6 +50,7 @@ func init() {
 	// config's log-level, which is always silent.
 	mihomoLog.SetLevel(mihomoLog.SILENT)
 	registerEngine(mihomoEngine{})
+	registerTunnelKeys(mihomoconfig.TunnelKeys)
 	registerEngineVersion("mihomo", func() string { return builtMihomoVersion })
 }
 

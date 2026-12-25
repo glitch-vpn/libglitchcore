@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
+	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
 
 func ensureServiceIPC() {}
@@ -43,6 +44,10 @@ func serviceSetHotspotSharing(request string) (int32, error) { return 0, nil }
 func serviceSetTrafficBlock(request string) (int32, error) { return 0, nil }
 
 func serviceReplayTrafficBlock() error { return nil }
+
+func serviceMeasurePings(context.Context, pinger.Request, func(pinger.Result)) ([]pinger.Result, bool) {
+	return nil, false
+}
 
 func serviceFetchPass(host string, port uint16) (func(context.Context) (net.Conn, error), error) {
 	return nil, owntraffic.Unsupported

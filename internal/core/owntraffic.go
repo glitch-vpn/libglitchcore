@@ -262,8 +262,13 @@ func MeasurePings(req pinger.Request) []pinger.Result {
 }
 
 func measurePings(ctx context.Context, req pinger.Request, onResult func(pinger.Result)) []pinger.Result {
-	req.ThroughTunnel = tunnelStands
-	if !req.HasOwnTraffic() || !ownTrafficEnabled() {
+	if !req.HasOwnTraffic() {
+		if results, answered := serviceMeasurePings(ctx, req, onResult); answered {
+			return results
+		}
+		return measurePingsHere(ctx, req, onResult)
+	}
+	if !ownTrafficEnabled() {
 		return measurePingLinks(ctx, req, nil, onResult)
 	}
 	policy, err := owntraffic.DecodePolicy(req.OwnTraffic)

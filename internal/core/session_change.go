@@ -255,7 +255,7 @@ func (x *CoreController) beginChange(change *sessionChange, next *engineSession,
 	start := engineStart{mark: s.mark, geoAssetsDir: change.geoAssetsDir}
 	x.starts.begin(start)
 	noteReplaceStart(start.mark)
-	endFetchPass()
+	endWorkPastTunnel()
 	go func() {
 		defer x.starts.end(start)
 		x.runChange(change, next, engine)

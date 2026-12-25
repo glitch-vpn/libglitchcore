@@ -27,9 +27,10 @@ func usePingOpener(t *testing.T, open func(context.Context, string, string) (*pi
 }
 
 func TestMeasurePingsJSONTakesTheSessionsSettingsAndTheTunnel(t *testing.T) {
-	original, stands := measurePingLinks, tunnelStands
-	t.Cleanup(func() { measurePingLinks, tunnelStands = original, stands })
+	original, stands, way := measurePingLinks, tunnelStands, pingWay
+	t.Cleanup(func() { measurePingLinks, tunnelStands, pingWay = original, stands, way })
 	tunnelStands = func() bool { return true }
+	pingWay = func() *pinger.Way { return nil }
 	var got pinger.Request
 	measurePingLinks = func(_ context.Context, req pinger.Request, _ func(context.Context, string, string) (*pinger.Dialer, error), _ func(pinger.Result)) []pinger.Result {
 		got = req

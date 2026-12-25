@@ -224,8 +224,36 @@ is reported dead only when two such connections stopped at the same place, a
 third was answered after that, and the two stayed silent. Everything else keeps
 the ping's answer. Only `steadyPages` are asked this way, since another page can
 close or go silent by its own rule. WireGuard links, pings with `ownTraffic` and
-any ping while the desktop tunnel stands are measured for the delay alone.
-`cmd/cutcount` counts where a cut falls, to set `carriedBytes`.
+a ping whose own sockets would enter a standing tunnel (Linux) are measured for
+the delay alone. `cmd/cutcount` counts where a cut falls, to set `carriedBytes`.
+
+On Windows a ping measures this computer's own way to each server, connected or
+not and with the traffic block on or off:
+
+- The client asks the service (`measure_pings`, `service_pings*.go`), whose
+  sockets the block lets out: one line for each result as it comes,
+  over the command's own pipe, whose close ends the run. It gives the caller
+  times and verdicts, never a connection, so it is refused only to those the
+  pipe refuses and while the active user cannot be read. At most 1,000 links a
+  run and two runs at a time; the client splits a longer list. The client's own
+  process measures only with no service to ask, or one that does not know the
+  command.
+- `pinger.Way` leads the sockets, in either process. Each is bound to the
+  adapter `interfaceOutside` names, and a server's name is asked of the device's
+  resolvers alone (`askDeviceForServer`), never of the running session's. Xray
+  takes it as a `SocketRoute`. Mihomo takes it as its proxy's dialer, and names
+  dialed over UDP are resolved first (`resolveUDPServers`), since mihomo looks
+  those up by itself. A private server is measured like any other.
+- The error `not_measured` says nothing about the server, and a caller keeps
+  what it knew: no network or no resolver answered, the filters let the process
+  nowhere, mihomo would ask public resolvers for an ECH list, or the link has the
+  key of the session's WireGuard tunnel, or one is starting. A second greeting
+  with a key turns its server's answers away from the session.
+- `endWorkPastTunnel` ends the runs with the fetch pass, so a connect does not
+  wait behind them. The links they did not get to are `not_measured`.
+- Xray's WireGuard has the ping address looked up on this side. The instance is
+  given the same resolvers for it (`wayDNS`): the system's would answer with a
+  made-up address of the session's.
 
 ### The tunnel
 
@@ -438,7 +466,7 @@ empty result must be an error so the public clients can still answer. Return on
 cancellation even if the device read is blocked. Mihomo waits for every client
 to return.
 
-`MeasurePings` and `OpenLinkRelay` carry no DNS selection. A mihomo dial
+`MeasurePings` (off Windows) and `OpenLinkRelay` carry no DNS selection. A mihomo dial
 uses the running config's server resolver in the same process. Before a
 config is applied and after teardown it can reach `resolver.SystemResolver`,
 as can an ECH lookup or a resolver hostname inside WireGuard. Install it
@@ -618,10 +646,10 @@ The feature is `fetchPass`; off Windows and in service builds it answers
   start or change is in flight, no session's link is up or unknown, and the
   active user can be read (`mayFetchPastBlockLocked`). Privileged callers are
   held to the same.
-- `endFetchPass` ends it, a lookup or a dial under way included, at a start, a
+- `endWorkPastTunnel` ends it, a lookup or a dial under way included, at a start, a
   change of session, any request of `SetTrafficBlock`, a repair, another served
   user, an active user who cannot be read, a suspend and the service's stop. It
-  takes no lock, as the loop that answers the service manager calls it, so a pass
+  waits for no filter transaction, as the loop that answers the service manager calls it, so a pass
   is registered before its admission is checked. Two minutes end it too.
 - Unless the server closed first, an end resets the connection to it: after a
   plain close Windows goes on sending what is queued.

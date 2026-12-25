@@ -318,7 +318,14 @@ type pipeResponse struct {
 	// keepsSession: the command does not change ownership of the session.
 	keepsSession bool
 	// pass takes the connection over from the command loop, and answers itself.
-	pass *fetchPass
+	pass connectionTaker
+}
+
+// connectionTaker is a command that goes on over its own pipe once admitted.
+type connectionTaker interface {
+	serve(service context.Context, client net.Conn, answer func(pipeResponse))
+	// release is for one that is not served.
+	release()
 }
 
 type glitchService struct {
@@ -528,7 +535,7 @@ func (s *glitchService) answerServiceManager(ctx context.Context, cancel context
 			case svc.Stop, svc.Shutdown:
 				changes <- svc.Status{State: svc.StopPending}
 				// First, as beginShutdown waits for the commands in flight.
-				endFetchPass()
+				endWorkPastTunnel()
 				// Before cancel, so a pipe closing on the way down does not arm a grace
 				// that races the shutdown's own stop.
 				s.beginShutdown()
@@ -555,7 +562,7 @@ func (s *glitchService) onServedUserChange() {
 	s.access.disarmAppPipeGrace()
 	s.stopSessionOfAnotherUser()
 	endReplaceHold("another user is served")
-	endFetchPass()
+	endWorkPastTunnel()
 	s.access.armAppPipeGraceIfStarterUnsubscribed()
 	s.commandConnections.closeNotAdmitted(s.access.admitsLocked)
 	s.eventConnections.closeNotAdmitted(s.access.admitsLocked)
@@ -563,7 +570,7 @@ func (s *glitchService) onServedUserChange() {
 
 func (s *glitchService) onActiveUserUnreadable() {
 	s.hideTraffic()
-	endFetchPass()
+	endWorkPastTunnel()
 }
 
 // beginShutdown disarms the app-pipe grace before the pipes close. The
@@ -1147,6 +1154,8 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		return pipeResponse{OK: true}
 	case "fetch_pass":
 		return admitFetchPass(ctl, cmd.Payload)
+	case measurePingsAction:
+		return admitPings(cmd.Payload)
 	case "sync_traffic_block":
 		// Repair asks for it, and is the way out of every block.
 		endReplaceHold("the traffic block was repaired")

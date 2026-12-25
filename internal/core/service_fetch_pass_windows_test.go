@@ -290,7 +290,7 @@ func TestASuspendDuringTheAdmissionEndsTheFetchPass(t *testing.T) {
 		t.Fatalf("answered %+v", resp)
 	}
 	defer resp.pass.release()
-	if resp.pass.ctx.Err() == nil {
+	if resp.pass.(*fetchPass).ctx.Err() == nil {
 		t.Fatal("the pass outlived the suspend")
 	}
 }
@@ -398,7 +398,7 @@ func TestFetchPassEndsWhileItDials(t *testing.T) {
 		client := rig.connect(t, pipeCaller{user: rig.user})
 		go fmt.Fprintln(client.conn, askForPanel)
 		<-dialing
-		endFetchPass()
+		endWorkPastTunnel()
 		_ = client.conn.SetDeadline(time.Now().Add(time.Second))
 		if resp := client.reply(t); resp.OK || resp.Error != string(owntraffic.Stale) {
 			t.Fatalf("answered %+v", resp)

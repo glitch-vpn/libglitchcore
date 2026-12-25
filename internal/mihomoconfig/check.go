@@ -87,15 +87,6 @@ func OpenProxyBy(link, fingerprint string, dialer C.Dialer, lookup func(host str
 	return &proxyChain{exit, closeAll}, nil
 }
 
-// pingPath is the proxies a link is dialed through, this machine's own dial first.
-func pingPath(link, fingerprint string) ([]map[string]any, error) {
-	if documentlink.Scheme(strings.TrimSpace(link)) == documentlink.Mihomo {
-		return documentPath(strings.TrimSpace(link), "probe", fingerprint)
-	}
-	proxy, err := standaloneProxyMap(link, fingerprint)
-	return []map[string]any{proxy}, err
-}
-
 func parseProxy(pmap map[string]any) (C.Proxy, error) {
 	proxy, err := parseAdapter(pmap, nil)
 	if err != nil {

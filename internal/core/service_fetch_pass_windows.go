@@ -106,6 +106,6 @@ const powerEventSuspend = 4 // PBT_APMSUSPEND
 
 func onPowerEvent(eventType uint32) {
 	if eventType == powerEventSuspend {
-		endFetchPass()
+		endWorkPastTunnel()
 	}
 }

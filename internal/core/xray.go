@@ -54,6 +54,7 @@ func init() {
 		xraydialer.EnableManagedSockets()
 	}
 	registerEngine(xrayEngine{})
+	registerTunnelKeys(xrayconfig.TunnelKeys)
 	registerEngineVersion("xray_core", func() string { return builtXrayCoreVersion })
 }
 

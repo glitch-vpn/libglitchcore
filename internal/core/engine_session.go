@@ -179,7 +179,7 @@ func (x *CoreController) beginStart(start engineStart, tunFd int) (mark int64, t
 	x.emitStatus(EngineConnecting, fmt.Sprintf("[%s] Connecting", engineDisplayName(start.engine)))
 	x.turn.Unlock()
 	noteReplaceStart(mark)
-	endFetchPass()
+	endWorkPastTunnel()
 	return mark, tun, func() {
 		tun.release()
 		x.turn.Lock()
@@ -270,7 +270,7 @@ func (x *CoreController) replyAlreadyRunning(s *engineSession, session int64) in
 	}
 	x.platformSession = session
 	endReplaceHold("the session is up already")
-	endFetchPass()
+	endWorkPastTunnel()
 	if !x.connected(s) {
 		return glitchCoreResultSuccess
 	}

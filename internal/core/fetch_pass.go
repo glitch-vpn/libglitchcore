@@ -45,9 +45,10 @@ type fetchPass struct {
 // checked until its sockets are closed.
 var currentFetchPass atomic.Pointer[fetchPass]
 
-// endFetchPass takes no lock: a suspend and the service's stop may not wait for
-// a filter transaction.
-func endFetchPass() {
+// endWorkPastTunnel ends the fetch pass and the pings. It waits for no filter
+// transaction, which a suspend and the service's stop may not do.
+func endWorkPastTunnel() {
+	endPingsPastTunnel()
 	if pass := currentFetchPass.Load(); pass != nil {
 		pass.end()
 	}
