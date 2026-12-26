@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
 	"github.com/glitch-vpn/libglitchcore/internal/hysterialink"
 	"github.com/glitch-vpn/libglitchcore/internal/linkverdict"
@@ -444,10 +445,10 @@ func tunnelLookups(wg *xrayConf.WireGuardConfig) string {
 	routed4, routed6 := families(wg.Peers[0].AllowedIPs)
 	v4, v6 := own4 && routed4, own6 && routed6
 	if v4 {
-		wg.DNS = append(wg.DNS, "1.1.1.1")
+		wg.DNS = append(wg.DNS, dnsconfig.DefaultResolver)
 	}
 	if v6 {
-		wg.DNS = append(wg.DNS, "2606:4700:4700::1111")
+		wg.DNS = append(wg.DNS, dnsconfig.DefaultResolverIPv6)
 	}
 	switch {
 	case v4 && v6:

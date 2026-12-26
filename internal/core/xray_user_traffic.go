@@ -41,6 +41,7 @@ import (
 type xrayUserTraffic struct {
 	exit       map[string]bool
 	inst       atomic.Pointer[xrayCore.Instance]
+	lookup     xrayconfig.NameLookup // set before the instance starts
 	rx, tx     atomic.Uint64
 	dispatchMu sync.Mutex
 	dispatches sync.WaitGroup
@@ -219,6 +220,13 @@ func (h xrayExitHandler) Dispatch(ctx context.Context, link *transport.Link) {
 	defer finish()
 	if h.traffic != nil {
 		xraydialer.NotifyOutboundDial(ctx, h.traffic.inst.Load(), h.Handler.Tag())
+		var err error
+		if ctx, err = xraydialer.LookUpForTunnel(ctx, h.traffic.inst.Load(), h.Handler, h.traffic.lookup); err != nil {
+			session.SubmitOutboundErrorToOriginator(ctx, err)
+			common.Interrupt(link.Writer)
+			common.Interrupt(link.Reader)
+			return
+		}
 	}
 	h.Handler.Dispatch(ctx, link)
 }

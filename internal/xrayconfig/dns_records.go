@@ -282,8 +282,9 @@ const onlyIPv4, onlyIPv6 = "ForceIPv4", "ForceIPv6"
 
 // LookUpThrough finds a name's address as an outbound with that strategy has it
 // looked up, asking the resolvers through the outbound itself: the session's own
-// lookups go by its balancer, or past the tunnel. A resolver on the local
-// networks is asked as the session asks it, since the server may not reach it.
+// lookups go by its balancer, or past the tunnel for a direct name. A resolver on
+// the local networks is asked as the session asks it, since the server may not
+// reach it.
 func LookUpThrough(ctx context.Context, inst *xrayCore.Instance, outboundTag, strategy string, lookup NameLookup, host string) (net.IP, error) {
 	kinds := []uint16{mdns.TypeA, mdns.TypeAAAA}
 	switch strategy {
@@ -292,14 +293,18 @@ func LookUpThrough(ctx context.Context, inst *xrayCore.Instance, outboundTag, st
 	case onlyIPv6:
 		kinds = kinds[1:]
 	}
+	hosts := hostsWithin(lookup.hosts, strategy)
 	for _, kind := range kinds {
 		query := new(mdns.Msg).SetQuestion(mdns.Fqdn(host), kind)
 		for _, server := range lookup.servers {
+			if server == dnsconfig.DefaultResolver && strategy == onlyIPv6 {
+				server = dnsconfig.DefaultResolverIPv6
+			}
 			tag := outboundTag
 			if _, address, err := parseRecordResolver(server); err == nil && lookup.localDirect && onLocalNetwork(net.ParseIP(address.Hostname())) {
 				tag = directTag
 			}
-			reply := exchangeRecords(ctx, inst, query, []string{server}, tag, lookup.hosts)
+			reply := exchangeRecords(ctx, inst, query, []string{server}, tag, hosts)
 			if reply == nil {
 				continue
 			}

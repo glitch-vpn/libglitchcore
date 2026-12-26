@@ -146,6 +146,33 @@ func TestApplyDNS_LogsTheDefaultResolverWhereItIsAsked(t *testing.T) {
 	}
 }
 
+// The names of a WireGuard tunnel are asked apart from the session's own.
+func TestTunnelNames_LogsTheDefaultResolverWhereItIsAsked(t *testing.T) {
+	for _, c := range []struct {
+		servers []string
+		want    bool
+	}{
+		{nil, false},
+		{[]string{"9.9.9.9"}, false},
+		{[]string{dnsconfig.DefaultResolver, "localhost"}, false},
+		{[]string{"localhost"}, true},
+		{[]string{"quic://dns.adguard.com"}, true},
+		{[]string{"https+local://dns.google/dns-query"}, true},
+	} {
+		var out bytes.Buffer
+		previous := log.Writer()
+		log.SetOutput(&out)
+		cfg := &xrayConf.Config{RouterConfig: &xrayConf.RouterConfig{}, OutboundConfigs: []xrayConf.OutboundDetourConfig{{Protocol: "wireguard", Tag: OutboundTag, TargetStrategy: onlyIPv4}}}
+		dns := dnsconfig.Config{Mode: dnsconfig.ModeFakeIP, Servers: c.servers}
+		ApplyDNS(cfg, dns, RoutingProfile{})
+		TunnelNames(cfg, dns)
+		log.SetOutput(previous)
+		if got := strings.Contains(out.String(), "asked of "+dnsconfig.DefaultResolver); got != c.want {
+			t.Errorf("%q: logged = %t, want %t: %s", c.servers, got, c.want, out.String())
+		}
+	}
+}
+
 // Such a server takes UDP on its own port, beside the stream, and often only the
 // stream's is reachable.
 func TestApplyDNS_ShadowsocksOverAStreamIsAskedOverTCP(t *testing.T) {
@@ -180,5 +207,24 @@ func TestApplyDNS_ShadowsocksOverAStreamIsAskedOverTCP(t *testing.T) {
 	ApplyDNS(cfg, dnsconfig.Config{}, RoutingProfile{})
 	if cfg.DNSConfig != nil {
 		t.Errorf("plain Shadowsocks without a resolver got %+v", cfg.DNSConfig)
+	}
+}
+
+// The IPv6 address stands beside the default resolver, not one at a port of its own.
+func TestTunnelNames_AsksTheDefaultResolverOverIPv6(t *testing.T) {
+	for _, c := range []struct{ servers, want []string }{
+		{nil, []string{dnsconfig.DefaultResolver, dnsconfig.DefaultResolverIPv6}},
+		{[]string{"8.8.8.8", dnsconfig.DefaultResolver}, []string{"8.8.8.8", dnsconfig.DefaultResolver, dnsconfig.DefaultResolverIPv6}},
+		{[]string{dnsconfig.DefaultResolver + ":5353"}, []string{dnsconfig.DefaultResolver}},
+		{[]string{"8.8.8.8"}, []string{"8.8.8.8"}},
+	} {
+		cfg := &xrayConf.Config{RouterConfig: &xrayConf.RouterConfig{}, OutboundConfigs: []xrayConf.OutboundDetourConfig{{Protocol: "wireguard", Tag: OutboundTag, TargetStrategy: onlyIPv6}}}
+		var got []string
+		for _, ns := range TunnelNames(cfg, dnsconfig.Config{Servers: c.servers}).Servers {
+			got = append(got, strings.Trim(ns.Address.String(), "[]"))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q: %q, want %q", c.servers, got, c.want)
+		}
 	}
 }

@@ -460,6 +460,15 @@ the one caller of mihomo's `ApplyConfig` besides the teardown), and mihomo's
 host mapper is wrapped to look in xray's pools too. The four pools share no
 address (`xrayconfig/dns.go`, `mihomoconfig.go`).
 
+xray's DNS module cannot tell who asks: freedom, to dial direct, or a WireGuard
+outbound, which takes no names. An instance with such an outbound has a second
+module (`xrayconfig.TunnelNames`), which never asks the direct resolvers.
+`LookUpForTunnel` and `Dial` replace the name before the outbound sees it, so
+xray's own `targetStrategy` lookup never runs in a session. The lookup comes
+after the route is chosen. The balancer's health check keeps its name for the
+tunnel's device, which asks `1.1.1.1` and keeps the answer: a lookup of ours in
+every check, at a resolver over HTTPS on a slow link, read good servers dead.
+
 ### Mihomo server names
 
 Keep an empty general DNS list empty in session options so a change or

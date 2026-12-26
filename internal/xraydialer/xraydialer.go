@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
+	dnsApp "github.com/xtls/xray-core/app/dns"
 	xrayCore "github.com/xtls/xray-core/core"
 )
 
@@ -20,6 +21,12 @@ var probeSockets sync.Map
 // NewSession builds a session's instance once the previous one has closed.
 func NewSession(ctx context.Context, cfg *xrayCore.Config) (*xrayCore.Instance, error) {
 	return instance.NewSession(ctx, cfg)
+}
+
+// AddTunnelNames gives a session's instance, before it starts, its DNS client
+// for the names that go into a WireGuard tunnel.
+func AddTunnelNames(inst *xrayCore.Instance, cfg *dnsApp.Config) error {
+	return instance.AddTunnelNames(inst, cfg)
 }
 
 // EndSession releases the slot after the session's instance closes.
