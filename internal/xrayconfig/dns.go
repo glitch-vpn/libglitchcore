@@ -103,7 +103,7 @@ func applyPlainDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfi
 		return
 	}
 	interceptAppQueries(cfg, dns, prof)
-	routeModuleQueries(cfg)
+	routeModuleQueries(cfg, cfg.DNSConfig.Servers)
 }
 
 func directNameServers(dns dnsconfig.Config) []*xrayConf.NameServerConfig {
@@ -127,16 +127,16 @@ func taggedCopies(list []*xrayConf.NameServerConfig, tag string) []*xrayConf.Nam
 // resolver on the local networks, which only the direct outbound reaches.
 // Without a direct outbound nothing is direct, and every query goes through
 // the proxy.
-func routeModuleQueries(cfg *xrayConf.Config) {
+func routeModuleQueries(cfg *xrayConf.Config, servers []*xrayConf.NameServerConfig) {
 	var rules []json.RawMessage
 	if hasOutbound(cfg, directTag) {
-		if slices.ContainsFunc(cfg.DNSConfig.Servers, func(ns *xrayConf.NameServerConfig) bool { return ns.Tag == dnsDirectTag }) {
+		if slices.ContainsFunc(servers, func(ns *xrayConf.NameServerConfig) bool { return ns.Tag == dnsDirectTag }) {
 			rules = append(rules, fieldRule{InboundTag: []string{dnsDirectTag}, OutboundTag: directTag}.raw())
 		}
 		rules = append(rules, fieldRule{InboundTag: []string{dnsInternalTag}, IP: routing.LocalNetworkCIDRs, OutboundTag: directTag}.raw())
 	}
 	if sendsDatagramsAside(cfg) {
-		askOverTCP(cfg.DNSConfig.Servers)
+		askOverTCP(servers)
 	}
 	through := fieldRule{InboundTag: []string{dnsInternalTag}}
 	switch {
@@ -150,6 +150,41 @@ func routeModuleQueries(cfg *xrayConf.Config) {
 	}
 	cfg.RouterConfig.RuleList = append(rules, cfg.RouterConfig.RuleList...)
 }
+
+// TunnelNames is the DNS module for the names a WireGuard outbound has this side
+// look up, nil without such an outbound: the general resolvers, asked through
+// the proxy. The session's own module cannot tell those lookups from the ones
+// freedom makes to dial direct. It is called after ApplyDNS.
+func TunnelNames(cfg *xrayConf.Config, dns dnsconfig.Config) *xrayConf.DNSConfig {
+	if !slices.ContainsFunc(cfg.OutboundConfigs, func(ob xrayConf.OutboundDetourConfig) bool { return ob.TargetStrategy != "" }) {
+		return nil
+	}
+	general, servers := generalNameServers(dns.NormalizedServers(dnsconfig.DefaultResolver), true)
+	warnDefaultResolver(general, servers)
+	// A pool's query may leave by a tunnel with IPv6 alone or by a server without it.
+	bothFamilies := slices.ContainsFunc(servers, func(ns *xrayConf.NameServerConfig) bool {
+		return ns.Port == 0 && ns.Address.String() == dnsconfig.DefaultResolver
+	}) && slices.ContainsFunc(cfg.OutboundConfigs, func(ob xrayConf.OutboundDetourConfig) bool { return ob.TargetStrategy == onlyIPv6 })
+	if bothFamilies {
+		servers = append(servers, plainNameServers([]string{dnsconfig.DefaultResolverIPv6})...)
+	}
+	if cfg.DNSConfig == nil || len(cfg.DNSConfig.Servers) == 0 {
+		routeModuleQueries(cfg, servers) // ApplyDNS had no queries to route
+	} else if sendsDatagramsAside(cfg) {
+		askOverTCP(servers)
+	}
+	return &xrayConf.DNSConfig{
+		Servers:             servers,
+		Hosts:               hostsWrapper(dns.NormalizedHosts()),
+		QueryStrategy:       queryStrategy(dns),
+		EnableParallelQuery: bothFamilies,
+		Tag:                 dnsInternalTag,
+	}
+}
+
+// IsResolverTag reports whether the inbound tag is that of a DNS module's own
+// queries.
+func IsResolverTag(tag string) bool { return tag == dnsInternalTag || tag == dnsDirectTag }
 
 // sendsDatagramsAside: Shadowsocks sends UDP to the server's own port, beside
 // the transport or the TLS of its link. Often only their web port is open to the
@@ -268,7 +303,7 @@ func applyFakeDNS(cfg *xrayConf.Config, dns dnsconfig.Config, prof RoutingProfil
 		Tag:           dnsInternalTag,
 	}
 	interceptAppQueries(cfg, dns, prof)
-	routeModuleQueries(cfg)
+	routeModuleQueries(cfg, cfg.DNSConfig.Servers)
 }
 
 // scopedCopies restricts copies of the servers to domains; SkipFallback keeps
@@ -349,6 +384,7 @@ type NameLookup struct {
 	servers     []string
 	hosts       map[string][]string // may alone know a resolver's name
 	localDirect bool                // a resolver on the local networks is asked past the tunnel
+	strategies  map[string]string   // of the outbounds that have names looked up here, by tag
 }
 
 // SessionLookup is that of the session cfg makes with dns.
@@ -362,7 +398,37 @@ func SessionLookup(cfg *xrayConf.Config, dns dnsconfig.Config) NameLookup {
 	if len(proxied) == 0 {
 		proxied = []string{dnsconfig.DefaultResolver}
 	}
-	return NameLookup{proxied, dns.NormalizedHosts(), hasOutbound(cfg, directTag)}
+	strategies := map[string]string{}
+	for _, ob := range cfg.OutboundConfigs {
+		if ob.TargetStrategy != "" {
+			strategies[ob.Tag] = ob.TargetStrategy
+		}
+	}
+	return NameLookup{proxied, dns.NormalizedHosts(), hasOutbound(cfg, directTag), strategies}
+}
+
+// ResolverAddress is what the hosts give for a resolver's name: an address in a
+// family the outbound carries or another name, nil for none.
+func (l NameLookup) ResolverAddress(outboundTag, host string) xrayNet.Address {
+	if known := hostsWithin(l.hosts, l.strategies[outboundTag])[host]; len(known) > 0 {
+		return xrayNet.ParseAddress(known[0])
+	}
+	return nil
+}
+
+// hostsWithin are the hosts without the addresses an outbound with that strategy
+// has no way to.
+func hostsWithin(hosts map[string][]string, strategy string) map[string][]string {
+	within := map[string][]string{}
+	for host, known := range hosts {
+		for _, address := range known {
+			ip := net.ParseIP(address)
+			if ip == nil || !(strategy == onlyIPv4 && ip.To4() == nil || strategy == onlyIPv6 && ip.To4() != nil) {
+				within[host] = append(within[host], address)
+			}
+		}
+	}
+	return within
 }
 
 // asksPastRouting: xray dials a "+local" resolver itself, and "localhost" is

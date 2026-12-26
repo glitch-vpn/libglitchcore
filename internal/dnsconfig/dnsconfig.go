@@ -17,6 +17,8 @@ const (
 
 	// DefaultResolver answers when the caller named none, on both engines.
 	DefaultResolver = "1.1.1.1"
+	// DefaultResolverIPv6 is the same resolver for a tunnel with IPv6 alone.
+	DefaultResolverIPv6 = "2606:4700:4700::1111"
 
 	// FirefoxCanary signals Firefox to leave DNS to the system resolver.
 	FirefoxCanary = "use-application-dns.net"

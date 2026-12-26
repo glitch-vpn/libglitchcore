@@ -20,10 +20,12 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
+	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/instance"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/internal/activation"
 	"github.com/glitch-vpn/libglitchcore/internal/xraydialer/internal/managedstate"
 	"github.com/xtls/xray-core/app/proxyman"
 	xrayCtx "github.com/xtls/xray-core/common/ctx"
+	"github.com/xtls/xray-core/common/dice"
 	xrayNet "github.com/xtls/xray-core/common/net"
 	xraySession "github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -651,9 +653,9 @@ func DialChecked(ctx context.Context, endpoint owntraffic.Endpoint, network, add
 	return nil, owntraffic.Unavailable
 }
 
-// Dial opens a flow through the outbound, the first one for no tag. A name that
-// the outbound has this side look up is asked of inst's own DNS client: xray
-// would ask the session's.
+// Dial opens a flow through the outbound, or the one the router picks for no tag.
+// A name that the outbound has this side look up is asked of inst's own DNS
+// client: xray would ask the session's.
 func Dial(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, addr string) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -677,7 +679,13 @@ func Dial(ctx context.Context, inst *xrayCore.Instance, outboundTag, network, ad
 	if outboundTag != "" {
 		handler = manager.GetHandler(outboundTag)
 	}
-	if dest, err = lookUpTarget(ctx, inst, handler, dest); err != nil {
+	if outboundTag == "" && instance.HasTunnelNames(inst) {
+		// The router may pick another server than the first: LookUpForTunnel looks
+		// the name up for the one it picks. The router itself would ask the
+		// session's resolvers.
+		ctx = context.WithValue(ctx, nameLeftKey{}, true)
+		ctx = xraySession.ContextWithContent(ctx, &xraySession.Content{SkipDNSResolve: true})
+	} else if dest, err = lookUpTarget(ctx, inst, handler, dest); err != nil {
 		return nil, err
 	}
 	if outboundTag != "" {
@@ -700,7 +708,7 @@ func lookUpTarget(ctx context.Context, inst *xrayCore.Instance, handler outbound
 	if !ok || !sender.TargetStrategy.HasStrategy() {
 		return dest, nil
 	}
-	strategy, client := sender.TargetStrategy, inst.GetFeature(dns.ClientType()).(dns.Client)
+	strategy, client := sender.TargetStrategy, instance.TunnelNames(inst)
 	type answer struct {
 		ips []net.IP
 		err error
@@ -723,9 +731,41 @@ func lookUpTarget(ctx context.Context, inst *xrayCore.Instance, handler outbound
 		if found.err != nil {
 			return dest, found.err
 		}
-		dest.Address = xrayNet.IPAddress(found.ips[0])
+		dest.Address = xrayNet.IPAddress(found.ips[dice.Roll(len(found.ips))])
 		return dest, nil
 	}
+}
+
+// nameLeftKey marks a dial of the core's own whose name waits for the route.
+type nameLeftKey struct{}
+
+// LookUpForTunnel finds the address of the flow's name before a WireGuard
+// outbound of inst takes the flow: xray would ask the module that also answers
+// for the direct outbounds, past the tunnel. The module's own queries keep a
+// resolver's name unless the hosts know it, and the tunnel's device looks it up,
+// as it does the balancer's health check: the device keeps the answer, and a
+// lookup of ours in every check would count into the server's delay.
+func LookUpForTunnel(ctx context.Context, inst *xrayCore.Instance, handler outbound.Handler, lookup xrayconfig.NameLookup) (context.Context, error) {
+	outbounds := xraySession.OutboundsFromContext(ctx)
+	if inst == nil || len(outbounds) == 0 || !isWireGuard(handler) {
+		return ctx, nil
+	}
+	flow := outbounds[len(outbounds)-1]
+	if !flow.Target.Address.Family().IsDomain() {
+		return ctx, nil
+	}
+	if inbound := xraySession.InboundFromContext(ctx); inbound != nil && xrayconfig.IsResolverTag(inbound.Tag) {
+		if address := lookup.ResolverAddress(handler.Tag(), flow.Target.Address.Domain()); address != nil {
+			flow.Target.Address = address
+		}
+		return xraySession.ContextWithContent(ctx, &xraySession.Content{SkipDNSResolve: true}), nil
+	}
+	if xraySession.SkipDNSResolveFromContext(ctx) && ctx.Value(nameLeftKey{}) == nil {
+		return ctx, nil
+	}
+	found, err := lookUpTarget(ctx, inst, handler, flow.Target)
+	flow.Target = found
+	return ctx, err
 }
 
 func DialTCP(ctx context.Context, inst *xrayCore.Instance, outboundTag, addr string) (net.Conn, error) {

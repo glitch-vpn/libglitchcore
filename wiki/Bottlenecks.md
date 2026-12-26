@@ -106,11 +106,20 @@ set by the app process would not.
   and a name a block names is refused before any lookup. A server's own hostname
   is resolved by the system resolver, from the device, on both engines: it
   has to be reached before anything can travel through it.
-* **A WireGuard or AmneziaWG outbound resolves inside its tunnel** with the
-  session's resolvers as its own. That outbound takes no bootstrap resolvers,
-  so a resolver given by name (`https://dns.google/dns-query`) has its name
-  looked up by the system resolver, from the device; a `hosts` entry for the
-  resolver's name avoids that lookup.
+* **A WireGuard or AmneziaWG outbound resolves inside the tunnel.** On mihomo
+  the outbound has the session's resolvers as its own. It takes no bootstrap
+  resolvers, so a resolver given by name (`https://dns.google/dns-query`) has
+  its name looked up by the system resolver, from the device; a `hosts` entry
+  for the resolver's name avoids that lookup. On xray (a WireGuard server of an
+  Xray document) the names of the flows it carries are asked of the general
+  `servers`, or of `1.1.1.1`, by a module of their own, through the proxy: with
+  a pool, any of its servers may carry the query. `directServers` never hear
+  them, and a resolver on the local networks is reached direct, as anywhere.
+  Where `1.1.1.1` is among them and a tunnel of the session has IPv6 alone,
+  `2606:4700:4700::1111` is asked too, all of them at once. A resolver's own
+  name is found in `hosts`, or else asked of `1.1.1.1` inside the tunnel, of
+  `2606:4700:4700::1111` where it has IPv6 alone, and so is the name in the
+  balancer's health check.
 * **A hosts entry opts its name out of fake-ip.** Static hosts are consulted
   before any nameserver, so the app gets the real address and domain-plane
   routing for that name depends on sniffing.

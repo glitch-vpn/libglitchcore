@@ -178,6 +178,37 @@ func BuildStaticHosts(hosts []*dnsApp.Config_HostMapping) (*dnsApp.StaticHosts, 
 	return dnsApp.NewStaticHosts(hosts)
 }
 
+// tunnelNames is an instance's DNS client for the names its WireGuard outbounds
+// have this side look up, beside the one xray's own parts ask.
+type tunnelNames struct{ dns.Client }
+
+func (tunnelNames) Type() any { return (*tunnelNames)(nil) }
+
+// AddTunnelNames gives inst, before it starts, a client for the names that go
+// into a tunnel.
+func AddTunnelNames(inst *xrayCore.Instance, cfg *dnsApp.Config) error {
+	mu.Lock()
+	defer mu.Unlock()
+	client, err := xrayCore.CreateObject(inst, cfg)
+	if err != nil {
+		return err
+	}
+	return inst.AddFeature(tunnelNames{client.(dns.Client)})
+}
+
+// HasTunnelNames reports whether AddTunnelNames gave inst a client.
+func HasTunnelNames(inst *xrayCore.Instance) bool {
+	return inst.GetFeature((*tunnelNames)(nil)) != nil
+}
+
+// TunnelNames is the client AddTunnelNames gave inst, or else its only one.
+func TunnelNames(inst *xrayCore.Instance) dns.Client {
+	if names, ok := inst.GetFeature((*tunnelNames)(nil)).(tunnelNames); ok {
+		return names.Client
+	}
+	return inst.GetFeature(dns.ClientType()).(dns.Client)
+}
+
 func dialerSourceOf(inst *xrayCore.Instance) dialerSource {
 	source := dialerSource{inst: inst}
 	source.client, _ = inst.GetFeature(dns.ClientType()).(dns.Client)

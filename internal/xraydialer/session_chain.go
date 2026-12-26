@@ -32,12 +32,16 @@ func (s *InstanceSockets) WaitForHops() {
 // dialContent has the session look a destination up for WireGuard, whose own
 // lookup would go to another resolver. Other outbounds pass the name on.
 func dialContent(handler outbound.Handler) *session.Content {
-	if h, ok := handler.(proxy.GetOutbound); ok {
-		if _, ok := h.GetOutbound().(*wireguard.Handler); ok {
-			return &session.Content{}
-		}
+	return &session.Content{SkipDNSResolve: !isWireGuard(handler)}
+}
+
+func isWireGuard(handler outbound.Handler) bool {
+	h, ok := handler.(proxy.GetOutbound)
+	if !ok {
+		return false
 	}
-	return &session.Content{SkipDNSResolve: true}
+	_, ok = h.GetOutbound().(*wireguard.Handler)
+	return ok
 }
 
 // Detached transport retries must look up chain hops in their own session.

@@ -260,6 +260,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 		}
 	}
 	xrayconfig.ApplyDNS(&cfg, o.dns, o.routing)
+	tunnelNames := xrayconfig.TunnelNames(&cfg, o.dns)
 	if err := xrayconfig.ApplyMux(&cfg, res.OutboundTags, res.VisionTags, o.muxConcurrency, o.xudpConcurrency); err != nil {
 		return nil, fmt.Errorf("[Xray] mux settings: %w", err)
 	}
@@ -298,6 +299,7 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 		return nil, fmt.Errorf("[Xray] Core init failed: %w", err)
 	}
 	run.profile, run.turns, run.lookup = res, turns, xrayconfig.SessionLookup(&cfg, o.dns)
+	run.users.lookup = run.lookup
 	defer func() {
 		if err != nil {
 			if changing {
@@ -307,6 +309,15 @@ func (s *engineSession) startXray(res *xrayconfig.BuildResult, changing bool) (_
 			}
 		}
 	}()
+	if tunnelNames != nil {
+		names, err := tunnelNames.Build()
+		if err == nil {
+			err = xraydialer.AddTunnelNames(run.inst, names)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("[Xray] DNS for the tunnel: %w", err)
+		}
+	}
 	if err := run.attachManaged(managed, xrayMuxTags(res.OutboundTags, o)); err != nil {
 		return nil, fmt.Errorf("[Xray] managed outbound: %w", err)
 	}
