@@ -235,6 +235,11 @@ func documentOutbound(item fields, tag string, resolve dialResolver) (*xrayConf.
 						take(mux, key)
 					}
 				}
+				if *stream.Network == "xhttp" {
+					// Xray servers up to 26.11 end a pool that carries TCP over
+					// XHTTP, whose own XMUX already shares the connections.
+					take(mux, "concurrency")
+				}
 			}
 		}
 		if protocol == "vmess" {
