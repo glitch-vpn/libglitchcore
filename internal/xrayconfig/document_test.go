@@ -18,6 +18,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 	xrayConf "github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/transport/internet/kcp"
 )
 
@@ -122,6 +123,32 @@ func TestDocumentLegacyMuxAndAnonymousServer(t *testing.T) {
 	settings := string(*res.Config.OutboundConfigs[0].Settings)
 	if !strings.Contains(settings, `"xudpConcurrency":5`) || strings.Contains(settings, `"concurrency":-1`) {
 		t.Fatal("legacy multiplex was not normalized")
+	}
+}
+
+func TestDocumentLegacyMuxOverXHTTPKeepsOnlyXUDP(t *testing.T) {
+	for _, outbound := range []string{
+		documentVLESS,
+		`{"protocol":"vmess","settings":{"address":"127.0.0.1","port":443,"id":"` + testVMessUUID + `"}`,
+	} {
+		for network, want := range map[string][2]int32{"tcp": {8, 5}, "xhttp": {0, 5}, "splithttp": {0, 5}} {
+			res, err := BuildConfigResolvingAtDial(storedXray(outbound + `,"streamSettings":{"network":"` + network + `"},"mux":{"enabled":true,"xudpConcurrency":5}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			built, err := res.Config.OutboundConfigs[0].Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings, err := built.ProxySettings.GetInstance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := settings.(interface{ GetMultiplex() *vless.Multiplex }).GetMultiplex()
+			if got := [2]int32{mux.GetConcurrency(), mux.GetXudpConcurrency()}; got != want {
+				t.Errorf("%T over %s: TCP and XUDP pools %v, want %v", settings, network, got, want)
+			}
+		}
 	}
 }
 
