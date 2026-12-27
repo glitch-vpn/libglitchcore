@@ -15,6 +15,8 @@ import (
 func TestWFPKeysMatchTheHeaders(t *testing.T) {
 	for name, got := range map[string][2]string{
 		"FWPM_LAYER_INBOUND_MAC_FRAME_ETHERNET": {layerInboundMACFrameEthernet.String(), "{EFFB7EDB-0055-4F9A-A231-4FF8131AD191}"},
+		"FWPM_LAYER_OUTBOUND_TRANSPORT_V4":      {layerOutboundTransportV4.String(), "{09E61AEA-D214-46E2-9B21-B26B0B2F28C8}"},
+		"FWPM_LAYER_OUTBOUND_TRANSPORT_V6":      {layerOutboundTransportV6.String(), "{E1735BDE-013F-4655-B351-A49E15762DF0}"},
 		"FWPM_CONDITION_INTERFACE_MAC_ADDRESS":  {conditionInterfaceMACAddress.String(), "{F6E63DCE-1F4B-4C6B-B6EF-1165E71F8EE7}"},
 		"FWPM_CONDITION_ETHER_TYPE":             {conditionEtherType.String(), "{FD08948D-A219-4D52-BB98-1A5540EE7B4E}"},
 		"FWPM_CONDITION_L2_FLAGS":               {conditionL2Flags.String(), "{7BC43CBF-37BA-45F1-B74A-82FF518EEB10}"},
