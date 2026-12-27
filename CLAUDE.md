@@ -619,6 +619,16 @@ outside the tunnel whatever the local networks' setting. RFC 4193 gives homes
 `fd00::/8`; one numbered by hand from `fc00::/17` is not reached while the
 block is on. All of these live in the ALE filters and add nothing per packet.
 
+Windows judges a TCP connection older than the block at its next packet and
+then ends it. Each such connection that the block does not permit is also held
+by its addresses and ports at the outbound transport layer, IPv4 and IPv6
+(`trafficblock_open.go`). These filters are static WFP objects in a sublayer of
+their own: written and deleted in the block's transactions, a repair's
+included, they stay while no service runs and go when BFE stops, as at a
+restart of Windows. The running service looks every two seconds and lets go of
+the connections that have ended. `connectionsOutsideTunnel` names what is
+permitted, and follows any permit added to `outsideTunnelFilters`.
+
 Forwarding and weak host sends stay off on the tunnel's adapter, for both
 families (`keepTunnelAddressInside`): set as a session starts and as the
 switch or a hold is laid, and kept by the watcher, whether or not the switch

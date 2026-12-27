@@ -42,6 +42,7 @@ const (
 	trafficBlockGUIDPersistent  = 0x10
 	trafficBlockGUIDBoot        = 0x11
 	trafficBlockGUIDFramePermit = 0x12
+	trafficBlockGUIDOpen        = 0x13
 )
 
 var (
@@ -186,6 +187,7 @@ func applyTrafficBlockLocked(local bool, rec trafficBlockRecord) error {
 	trafficBlock.spec = spec
 	trafficBlock.record = rec
 	trafficBlock.known = true
+	holdOpenConnections(spec) // one may have opened as the filters were written
 	return nil
 }
 
@@ -735,7 +737,7 @@ func readTrafficBlockProviderPresent() (bool, error) {
 	return choice.Present || keep.Present, nil
 }
 
-// deleteTrafficBlock removes both providers, the sublayer and every filter of
+// deleteTrafficBlock removes both providers, the sublayers and every filter of
 // ours. Missing objects are success: the repair verb and a switch turned off
 // both call it, and neither needs the service to be holding state.
 func deleteTrafficBlock() error {
@@ -781,9 +783,10 @@ func installTrafficBlockWFP(spec outsideTunnelSpec, rec trafficBlockRecord) erro
 	return err
 }
 
-// writeTrafficBlock replaces both providers, the sublayer and both filter sets.
-// The caller holds a WFP transaction. A service that is not automatic is
-// refused before anything is deleted: BFE would add the new filters disabled.
+// writeTrafficBlock replaces both providers, the sublayer, both filter sets and
+// the filters of the open connections. The caller holds a WFP transaction. A
+// service that is not automatic is refused before anything is deleted: BFE
+// would add the new filters disabled.
 func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, rec trafficBlockRecord, users map[string]*userSD, pin *runtime.Pinner) error {
 	if err := refuseUnlessAutomatic(); err != nil {
 		return err
@@ -820,6 +823,7 @@ func writeTrafficBlock(engine windows.Handle, spec outsideTunnelSpec, rec traffi
 	if err := addTrafficBlockFilters(engine, boot, true, users, pin); err != nil {
 		return err
 	}
+	writeOpenConnectionsWithBlock(engine, spec)
 	if rec.hasKeepState() {
 		return addTrafficBlockKeep(engine, rec)
 	}
@@ -940,14 +944,23 @@ func deleteOutsideTunnelObjects(engine windows.Handle) error {
 	if err := deleteTrafficBlockFilters(engine); err != nil {
 		return err
 	}
-	subLayer := outsideTunnelSublayer
-	result, _, _ := procFwpmSubLayerDeleteByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&subLayer)))
+	if err := deleteWFPSublayer(engine, outsideTunnelSublayer); err != nil {
+		return err
+	}
+	if err := deleteOpenConnections(engine); err != nil {
+		return err
+	}
+	return deleteTrafficBlockProviders(engine)
+}
+
+func deleteWFPSublayer(engine windows.Handle, key windows.GUID) error {
+	result, _, _ := procFwpmSubLayerDeleteByKey.Call(uintptr(engine), uintptr(unsafe.Pointer(&key)))
 	switch fwpmStatus(result) {
 	case 0, fwpESublayerNotFound, fwpENotFound:
+		return nil
 	default:
 		return fwpmError("FwpmSubLayerDeleteByKey0", result)
 	}
-	return deleteTrafficBlockProviders(engine)
 }
 
 // trafficBlockProviderKeys is every provider of ours. Repair, a turn-off and
@@ -1354,6 +1367,10 @@ func outsideTunnelLayer(name string) (windows.GUID, error) {
 		return layerALEAuthRecvAcceptV6, nil
 	case outsideTunnelFrame:
 		return layerInboundMACFrameEthernet, nil
+	case outsideTunnelSegment4:
+		return layerOutboundTransportV4, nil
+	case outsideTunnelSegment6:
+		return layerOutboundTransportV6, nil
 	default:
 		return windows.GUID{}, fmt.Errorf("unknown layer %q", name)
 	}

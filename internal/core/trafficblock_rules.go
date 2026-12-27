@@ -35,6 +35,12 @@ const (
 	outsideTunnelFrame    = "inbound ethernet"
 )
 
+// Layers every TCP segment that leaves passes, open connections' too.
+const (
+	outsideTunnelSegment4 = "segment4"
+	outsideTunnelSegment6 = "segment6"
+)
+
 // outsideTunnelSpec is everything the filter list is built from. The server's
 // address is not a permit: the service is, so a server's address is not opened
 // to every application. ServiceSID is the service's own SID (S-1-5-80-…),

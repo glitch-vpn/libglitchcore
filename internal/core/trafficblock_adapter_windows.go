@@ -274,6 +274,9 @@ func checkTrafficBlock() {
 	if !heldOn() {
 		return
 	}
+	if blockAdapter.rulesReady {
+		holdOpenConnections(trafficBlock.spec)
+	}
 	before := fmt.Sprint(blockAdapter.problem)
 	after := blockAdapter.reconcile(true, time.Now())
 	if before != fmt.Sprint(after) {
