@@ -102,6 +102,12 @@ func Open(ctx context.Context, req Request, way pinger.Way) (Info, error) {
 	return startRelay(ctx, dialer, req, nil)
 }
 
+// OpenThrough is Open by a dial that stands already, in place of the request's
+// link. It releases dialer when it fails too.
+func OpenThrough(ctx context.Context, dialer *pinger.Dialer, req Request) (Info, error) {
+	return startRelay(ctx, pinger.Guard(dialer), req, nil)
+}
+
 // Close ends the relay and the connections it carries, and returns once its
 // link is released. An unknown id is ignored.
 func Close(id string) {

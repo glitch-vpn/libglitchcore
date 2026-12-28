@@ -18,6 +18,7 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/core"
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
+	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
 
@@ -337,6 +338,79 @@ func TestSmoke_APingUnderWayGivesWayToAConnect(t *testing.T) {
 		}
 		if lost := pagesLost(t, port, nil); lost != 0 {
 			t.Errorf("%d pages of 6 were lost after a ping under way", lost)
+		}
+	})
+}
+
+func openCoreRelay(t *testing.T, engine, link string) linkrelay.Info {
+	t.Helper()
+	info, err := core.OpenLinkRelay(linkrelay.Request{Link: link, Engine: engine, IdleSec: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { core.CloseLinkRelay(info.ID) })
+	return info
+}
+
+func TestSmoke_ARelayLeavesTheSessionItsServer(t *testing.T) {
+	onEachWireGuard(t, func(t *testing.T, engine string, amnezia bool, server newWireGuardServer) {
+		used, _ := server()
+		free, _ := server()
+		ev := captureEvents(t)
+		port := startEngineInProxyMode(t, engine, used("used"), map[string]string{"probeUrl": wireGuardPage, "disableIPv6": "1"}, nil)
+		ev.waitFor(t, core.EngineConnected, 30*time.Second)
+		if lost := pagesLost(t, port, func() {
+			for _, link := range []string{used("used"), free("free")} {
+				info := openCoreRelay(t, engine, link)
+				for range 2 {
+					if body, err := fetchThroughRelay(info, wireGuardPage); err != nil || body != "page" || info.Engine != engine {
+						t.Errorf("%s brought %q, %v", info.Engine, body, err)
+					}
+				}
+			}
+		}); lost != 0 {
+			t.Errorf("%d pages of 6 were lost beside a relay", lost)
+		}
+		if info, err := core.OpenLinkRelay(linkrelay.Request{Link: used("renamed")}); err == nil {
+			core.CloseLinkRelay(info.ID)
+			t.Error("a relay took the session's keys in another link")
+		}
+		stopEngine(t, engine)
+		info := openCoreRelay(t, engine, used("used"))
+		if body, err := fetchThroughRelay(info, wireGuardPage); err != nil || body != "page" {
+			t.Errorf("after the session: %q, %v", body, err)
+		}
+	})
+}
+
+func TestSmoke_ARelayGivesWayToAConnect(t *testing.T) {
+	onEachWireGuard(t, func(t *testing.T, engine string, amnezia bool, server newWireGuardServer) {
+		written, asked := server()
+		link := written("used")
+		ev := captureEvents(t)
+		info := openCoreRelay(t, engine, link)
+		ended := make(chan error, 1)
+		go func() {
+			_, err := fetchThroughRelay(info, silentPage)
+			ended <- err
+		}()
+		select {
+		case <-asked: // the relay has the tunnel
+		case <-time.After(20 * time.Second):
+			t.Fatal("the relay never got through")
+		}
+		port := startEngineInProxyMode(t, engine, link, map[string]string{"probeUrl": wireGuardPage, "disableIPv6": "1"}, nil)
+		ev.waitFor(t, core.EngineConnected, 30*time.Second)
+		select {
+		case err := <-ended:
+			if err == nil {
+				t.Error("the download came whole")
+			}
+		case <-time.After(time.Second):
+			t.Error("the relay goes on beside the session")
+		}
+		if lost := pagesLost(t, port, nil); lost != 0 {
+			t.Errorf("%d pages of 6 were lost after a relay", lost)
 		}
 	})
 }

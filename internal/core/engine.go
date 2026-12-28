@@ -397,7 +397,11 @@ func (x *CoreController) requestSessionChange(id string, request EngineStartRequ
 			return glitchCoreResultReplace
 		}
 	}
-	result, err := serviceSessionChange(id, request)
+	var result int32
+	err := startAfterPings(func() (err error) {
+		result, err = serviceSessionChange(id, request)
+		return err
+	})
 	if err != nil {
 		logfmt.Errorf("[Engine] service change to %q failed: %v", id, err)
 		if errors.Is(err, errServiceUnavailable) {

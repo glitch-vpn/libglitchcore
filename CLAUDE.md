@@ -248,8 +248,13 @@ a resolver on the local networks is asked directly where the session asks it so.
 other link with such a pair is `not_measured`, and so is every link with keys while a session starts or changes. A
 start ends the pings that have such a tunnel, waits for them to close it, and
 greets no sooner than 50 ms after: a server ignores a second greeting that comes
-within 20. On Windows both processes count: the client's pings end before it asks
-the service for a session, and the service's before a session of the client's own.
+within 20. `OpenLinkRelay` is held to the same (`admitPing`): a relay to a server of
+the pool goes through the session's tunnel on the session's engine, one with the
+session's keys in another link, or with any keys while a session starts, is
+`pathUnavailable`, and a start or a change ends a relay with such keys.
+On Windows both processes count: the client's pings and relays end before it
+asks the service for a session or a change, and the service's before a session of
+the client's own.
 
 A ping and the liveness probe follow no redirect: the first answer is the
 measurement. A panic costs a ping its own link (`catchPanic`), except in a
@@ -741,7 +746,14 @@ which the block permits to every program. No filter is touched.
   one (`unknown action`), its pipe did not take the command (`too many connections`,
   `access denied`), or it says `noEligibleRoute`: the block is off or on
   trial, there is a session, a dead one too, a start is in flight, or the active
-  user cannot be read. Under a block Windows refuses that relay's sockets. Any
+  user cannot be read. Beside a session, with the block or without, the service takes
+  one kind of link, that of a server whose tunnel the session has, and carries it
+  through the session. A link with WireGuard keys is not opened by the client where
+  the service was there and did not answer or refused the caller. It is
+  `pathUnavailable` where the active user cannot be read or the relay was ended as it
+  opened. The client counts it from before it asks until the pipe closes or its own
+  relay ends, so an answer that a start or a change overtook opens nothing.
+  Under a block Windows refuses that relay's sockets. Any
   other refusal is the caller's: `unsupported`, `pathUnavailable` for a link that
   did not open, `too many relays open`. None has a word of the engine's.
 - The command's pipe is the relay's life. Its close or a byte from the client ends
