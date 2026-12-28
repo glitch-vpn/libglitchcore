@@ -9,6 +9,7 @@ import (
 
 	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
+	"github.com/glitch-vpn/libglitchcore/internal/pinger"
 )
 
 func ensureServiceIPC() {}
@@ -45,7 +46,7 @@ func serviceSetTrafficBlock(request string) (int32, error) { return 0, nil }
 
 func serviceReplayTrafficBlock() error { return nil }
 
-func openServiceLinkRelay(linkrelay.Request) (linkrelay.Info, bool, error) {
+func openServiceLinkRelay(linkrelay.Request, *pinger.Admission) (linkrelay.Info, bool, error) {
 	return linkrelay.Info{}, false, nil
 }
 

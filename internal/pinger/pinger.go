@@ -77,9 +77,9 @@ type Admission struct {
 type SessionSettings struct {
 	Fingerprint    string
 	MuxConcurrency int
-	// ServersOnly refuses a link that would have anybody but its servers spoken
-	// to, their names' lookup apart, with ErrECHLookup. It holds under the
-	// traffic block, which lets the process's sockets out.
+	// ServersOnly holds the engine's sockets to the link's servers, the lookup of
+	// their names apart: a link whose ECH list has to be asked for is refused with
+	// ErrECHLookup. It is for the traffic block, which lets the process's sockets out.
 	ServersOnly bool
 }
 
@@ -237,18 +237,25 @@ type Dialer struct {
 // dial, not once, since the address it got at the start can stop being that
 // server's (a tunnel's fake-ip pool restarts). ctx bounds the opening alone. An
 // engine that panics in the opening, a dial or a connection fails that alone. A
-// way leads past the traffic block, and to the link's servers only.
+// way leads past the traffic block: the engine's sockets go to the link's servers
+// alone.
 func NewDialer(ctx context.Context, pinned, link string, way Way) (_ *Dialer, err error) {
 	defer catchPanic(&err, ErrNotMeasured)
 	engine, dial, release, err := dialFor(ctx, pinned, link, SessionSettings{ServersOnly: way != nil}, way, true)
 	if err != nil {
 		return nil, err
 	}
-	return &Dialer{Engine: engine, Dial: caughtDial(dial), Release: func() {
+	return Guard(&Dialer{Engine: engine, Dial: dial, Release: release}), nil
+}
+
+// Guard has an engine that panics in a dial, a connection or the release fail
+// that alone.
+func Guard(d *Dialer) *Dialer {
+	return &Dialer{Engine: d.Engine, Dial: caughtDial(d.Dial), Release: func() {
 		var err error
 		defer catchPanic(&err, nil)
-		release()
-	}}, nil
+		d.Release()
+	}}
 }
 
 // Open opens link as a ping does, on the pinned engine or on the link's own.

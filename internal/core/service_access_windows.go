@@ -18,6 +18,7 @@ import (
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/logfmt"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
@@ -106,7 +107,13 @@ func (a *pipeAccess) dispatch(cmd pipeCommand, caller pipeCaller) pipeResponse {
 	case "engine_start", "engine_stop":
 		a.sessionCommands.Lock()
 		defer a.sessionCommands.Unlock()
-	case "fetch_pass", "measure_pings", "link_relay":
+	case "link_relay":
+		if a.trafficHidden {
+			var req linkrelay.Request
+			_ = json.Unmarshal(cmd.Payload, &req)
+			return leaveLinkRelay(req.Link)
+		}
+	case "fetch_pass", "measure_pings":
 		if a.trafficHidden {
 			return pipeResponse{OK: false, Error: string(owntraffic.NoEligibleRoute)}
 		}

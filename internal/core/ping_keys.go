@@ -47,7 +47,8 @@ type serverDialer interface {
 // tunnel: the server would answer the ping from then on, and the session gets
 // nothing until it greets again, some 15 seconds later. The session's own server
 // is measured through the session. While one starts its links are not known here,
-// so no link with such keys is measured, and a ping under way gives way to it.
+// so no link with such keys is measured, and a ping under way gives way to it. A
+// link relay is held to the same.
 func admitPing(ctx context.Context, link string) (*pinger.Admission, error) {
 	link = strings.TrimSpace(link)
 	keys := tunnelKeys(link)
@@ -100,13 +101,13 @@ func sessionStarts() bool {
 	return ctl != nil && ctl.starts.any(func(engineStart) bool { return true })
 }
 
-// serviceStarts counts the starts the Windows client has asked the service for
-// and has no answer to.
+// serviceStarts counts the starts and changes the Windows client has asked the
+// service for and has no answer to.
 var serviceStarts atomic.Int32
 
-// startAfterPings has the service start a session once no ping of this process
-// has a tunnel. A run that begins meanwhile, with no service to ask yet, ends
-// with the answer.
+// startAfterPings has the service start or change a session once no ping and no
+// link relay of this process has a tunnel. A run that begins meanwhile, with no
+// service to ask yet, ends with the answer.
 func startAfterPings(start func() error) error {
 	serviceStarts.Add(1)
 	defer serviceStarts.Add(-1)
