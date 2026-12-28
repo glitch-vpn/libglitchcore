@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -123,7 +124,7 @@ func openFake(t *testing.T, req Request, dial func(ctx context.Context, addr str
 			}
 		},
 	}
-	info, err := start(dialer, req)
+	info, err := startRelay(context.Background(), dialer, req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +545,7 @@ func TestStartRefusesBeyondTheLimitAndReleasesTheLink(t *testing.T) {
 	}
 	var released atomic.Int32
 	extra := &pinger.Dialer{Engine: "fake", Release: func() { released.Add(1) }}
-	if _, err := start(extra, Request{}); !errors.Is(err, errTooManyRelays) {
+	if _, err := startRelay(context.Background(), extra, Request{}, nil); !errors.Is(err, errTooManyRelays) {
 		t.Fatalf("err = %v, want %v", err, errTooManyRelays)
 	}
 	if released.Load() != 1 {
@@ -571,9 +572,91 @@ func TestOpenRefusesWhatNoEngineCarries(t *testing.T) {
 		"blank":          {Link: "  \n"},
 		"unknown scheme": {Link: "nonsense://whatever"},
 	} {
-		if info, err := Open(req); err == nil {
+		if info, err := Open(context.Background(), req, nil); err == nil {
 			Close(info.ID)
 			t.Errorf("%s: a relay was opened", name)
 		}
+	}
+}
+
+// Any program can connect to the port.
+func TestClientsWithoutTheLoginAreBoundedAndKeepNobodyOut(t *testing.T) {
+	link := openFake(t, Request{}, dialTo(echoServer(t)))
+	served := link.connectTo(t, "a.test", 443)
+	oldest := link.rawClient(t)
+	_, _ = oldest.Write([]byte{5, 1, 2})
+	readN(t, oldest, 2) // it waits by now
+	for range maxWaitingClients {
+		link.rawClient(t)
+	}
+	if n, err := oldest.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the oldest of too many clients stays: read %d, %v", n, err)
+	}
+	r := link.registered(t)
+	for range 4 * maxWaitingClients {
+		link.rawClient(t)
+	}
+	late := link.connectTo(t, "b.test", 443)
+	for _, conn := range []net.Conn{served, late} {
+		_, _ = conn.Write([]byte("x"))
+		readN(t, conn, 1)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.waiting) > maxWaitingClients || r.activeCount != 2 {
+		t.Errorf("%d wait, %d are served", len(r.waiting), r.activeCount)
+	}
+}
+
+func TestAClientWithoutTheLoginDoesNotKeepARelayOpen(t *testing.T) {
+	link := openFake(t, Request{}, dialTo(echoServer(t)))
+	stranger := link.rawClient(t)
+	_, _ = stranger.Write([]byte{5, 1, 2})
+	readN(t, stranger, 2)
+	expireTestRelay(t, link.registered(t))
+	waitForRelayEvent(t, link.releasedDone, "a relay with a stranger alone to release its link")
+}
+
+func TestWaitReturnsOnceTheLinkIsReleased(t *testing.T) {
+	Wait("no such relay")
+	releasing, release := make(chan struct{}), make(chan struct{})
+	ctx, end := context.WithCancel(context.Background())
+	info, err := startRelay(ctx, &pinger.Dialer{Engine: "fake", Release: func() { close(releasing); <-release }}, Request{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan struct{})
+	go func() { Wait(info.ID); close(waited) }()
+	select {
+	case <-waited:
+		t.Fatal("did not wait for an open relay")
+	case <-time.After(50 * time.Millisecond):
+	}
+	end()
+	<-releasing
+	select {
+	case <-waited:
+		t.Fatal("returned before the link was released")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-waited
+}
+
+func TestALinkOutlivesTheFirstOfItsConnections(t *testing.T) {
+	link := openFake(t, Request{}, dialTo(echoServer(t)))
+	first, second := link.connectTo(t, "a.test", 443), link.connectTo(t, "b.test", 443)
+	for _, conn := range []net.Conn{first, second} {
+		if _, err := conn.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		readN(t, conn, 1)
+	}
+	first.Close()
+	if _, err := second.Write([]byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readN(t, second, 1); string(got) != "y" || link.released.Load() != 0 {
+		t.Errorf("read %q, released %d times", got, link.released.Load())
 	}
 }

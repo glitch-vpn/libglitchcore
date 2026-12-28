@@ -109,7 +109,7 @@ func TestSmoke_MihomoHysteria2RepeatedMask(t *testing.T) {
 
 func checkMihomoEcho(t *testing.T, link, addr string, want bool) {
 	t.Helper()
-	d, err := pinger.NewDialer("mihomo", link)
+	d, err := pinger.NewDialer(context.Background(), "mihomo", link, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

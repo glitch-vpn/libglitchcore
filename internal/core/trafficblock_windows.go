@@ -358,6 +358,7 @@ func syncTrafficBlock() error {
 	trafficBlockMu.Lock()
 	defer trafficBlockMu.Unlock()
 	endFetchPass()
+	endPings()
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		err := errors.New("the traffic block needs an elevated service")
 		publishTrafficBlockLocked(heldOn(), heldLocal(), err, false)

@@ -78,7 +78,8 @@ func (r *trafficBlockRequest) UnmarshalJSON(data []byte) error {
 // awaitingKeep is the seconds left, on the service's clock, while a turn-on
 // waits to be kept, and trial is the id a keep must name. notKept is a
 // turn-on the service put back: on the event for that, and, after a restart,
-// the first time a subscribed client is sent it.
+// the first time a subscribed client is sent it. linkRelay is a service that opens
+// relays past the block (link_relay).
 type trafficBlockEvent struct {
 	On            bool   `json:"on"`
 	LocalNetworks bool   `json:"localNetworks"`
@@ -86,6 +87,7 @@ type trafficBlockEvent struct {
 	AwaitingKeep  int    `json:"awaitingKeep,omitempty"`
 	NotKept       bool   `json:"notKept,omitempty"`
 	Trial         uint64 `json:"trial,omitempty"`
+	LinkRelay     bool   `json:"linkRelay,omitempty"`
 }
 
 // Results of SetTrafficBlock. 0 is success and 1 is a change the service
@@ -233,6 +235,7 @@ func publishTrafficBlockNoticeLocked(event trafficBlockEvent, problem error, for
 	if problem != nil {
 		event.Error = logfmt.Scrub(problem.Error())
 	}
+	event.LinkRelay = buildModeService
 	shown := event
 	stored := event
 	if once {

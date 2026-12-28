@@ -7,6 +7,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/glitch-vpn/libglitchcore/internal/linkrelay"
 	"github.com/glitch-vpn/libglitchcore/internal/owntraffic"
 )
 
@@ -43,6 +44,12 @@ func serviceSetHotspotSharing(request string) (int32, error) { return 0, nil }
 func serviceSetTrafficBlock(request string) (int32, error) { return 0, nil }
 
 func serviceReplayTrafficBlock() error { return nil }
+
+func openServiceLinkRelay(linkrelay.Request) (linkrelay.Info, bool, error) {
+	return linkrelay.Info{}, false, nil
+}
+
+func closeServiceLinkRelay(id string) bool { return false }
 
 func serviceFetchPass(fetchPassTarget) (func(context.Context) (net.Conn, error), error) {
 	return nil, owntraffic.Unsupported

@@ -41,7 +41,7 @@ func TestAWireGuardServerIsPingedByName(t *testing.T) {
 						return (&net.Dialer{}).DialContext
 					})
 				} else {
-					dialer, err = NewDialer("xray", link)
+					dialer, err = NewDialer(context.Background(), "xray", link, nil)
 				}
 				if err != nil {
 					t.Fatal(err)

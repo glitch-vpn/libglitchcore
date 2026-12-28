@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/glitch-vpn/libglitchcore/internal/documentlink"
@@ -71,6 +72,27 @@ func TunnelKeys(link string) (pairs [][2]string) {
 		}
 	}
 	return pairs
+}
+
+// SendsInTheClear says that the protocol which names the target, the last hop's in
+// a document, hides it by nothing of its own.
+func SendsInTheClear(link string) bool {
+	res, err := BuildConfigResolvingAtDial(link)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(res.Config.OutboundConfigs, func(ob xrayConf.OutboundDetourConfig) bool {
+		if ob.Tag != OutboundTag || eachStreamSecured(ob.StreamSetting) {
+			return false
+		}
+		switch ob.Protocol {
+		case "socks", "http", "trojan":
+			return true
+		case "vless":
+			return !encryptsVLESS(&ob)
+		}
+		return false
+	})
 }
 
 func wireGuardKey(written string) (key string, ok bool) {

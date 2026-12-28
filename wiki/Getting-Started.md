@@ -213,7 +213,7 @@ Everything the caller needs to render arrives on the status port as
 | 400 / 401 | structured logs (off by default); 401 carries the error and fatal lines; credentials are redacted and xray masks addresses |
 | 402 | per-connection inspector (opt-in) |
 | 600 | Windows hotspot sharing: `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}`; `shared` is what the core itself shared with the hotspot's adapter, and a share ICS refused is `none` with an `error` |
-| 601 | Windows traffic block: `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}`; after every change, a repeat of the same state included, and at service start, and again when a status port is registered. `awaitingKeep` is the seconds left while a turn-on waits to be kept, and `trial` is the id a keep sends back. `notKept` is a turn-on put back, sent once, and cleared once a subscribed client has been sent it |
+| 601 | Windows traffic block: `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"][,"linkRelay"]}`; after every change, a repeat of the same state included, and at service start, and again when a status port is registered. `awaitingKeep` is the seconds left while a turn-on waits to be kept, and `trial` is the id a keep sends back. `notKept` is a turn-on put back, sent once, and cleared once a subscribed client has been sent it. `linkRelay` is `true` where the service opens link relays past the block |
 
 The Windows hotspot is driven by two calls. `PrepareHotspot()` repairs ICS's
 stale state before a hotspot starts and answers 0, 1 (the service cannot be

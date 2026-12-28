@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,8 @@ const (
 	maxDialTimeout     = 2 * time.Minute
 	handshakeTimeout   = 10 * time.Second
 	maxManagedClients  = 16
+	// maxWaitingClients have not logged in: any program on the machine can connect.
+	maxWaitingClients = 16
 )
 
 var (
@@ -49,7 +52,8 @@ type Request struct {
 	// a closed connection after the SOCKS reply, not as a failed dial.
 	TimeoutMs int `json:"timeoutMs,omitempty"`
 	// IdleSec closes the relay this long after its last connection ended, or
-	// after it opened with none; 0 takes the default.
+	// after it opened with none; 0 takes the default. A client that has not
+	// logged in is no connection.
 	IdleSec int `json:"idleSec,omitempty"`
 }
 
@@ -76,8 +80,9 @@ var (
 	errTooManyRelays = errors.New("too many relays open")
 )
 
-// Open dials nothing until a client connects.
-func Open(req Request) (Info, error) {
+// Open dials nothing until a client connects. The relay ends with ctx, and way is
+// how its sockets reach the server, nil for the machine's own routes.
+func Open(ctx context.Context, req Request, way pinger.Way) (Info, error) {
 	link := strings.TrimSpace(req.Link)
 	if link == "" {
 		return Info{}, errNoLink
@@ -90,11 +95,11 @@ func Open(req Request) (Info, error) {
 		return Info{}, errTooManyRelays
 	}
 
-	dialer, err := pinger.NewDialer(req.Engine, link)
+	dialer, err := pinger.NewDialer(ctx, req.Engine, link, way)
 	if err != nil {
 		return Info{}, err
 	}
-	return start(dialer, req)
+	return startRelay(ctx, dialer, req, nil)
 }
 
 // Close ends the relay and the connections it carries, and returns once its
@@ -108,8 +113,15 @@ func Close(id string) {
 	}
 }
 
-func start(dialer *pinger.Dialer, req Request) (Info, error) {
-	return startRelay(context.Background(), dialer, req, nil)
+// Wait returns once the relay has ended and its link is released, at once for an
+// unknown id.
+func Wait(id string) {
+	registryMu.Lock()
+	r := relays[id]
+	registryMu.Unlock()
+	if r != nil {
+		<-r.stopped
+	}
 }
 
 // OpenOwnTraffic takes ownership of the path, including when the listener fails.
@@ -216,6 +228,7 @@ type relay struct {
 
 	mu          sync.Mutex
 	openConns   map[net.Conn]struct{} // client and outbound connections alike
+	waiting     []net.Conn            // clients that have not logged in, oldest first
 	clientCount int
 	activeCount int
 	closed      bool
@@ -283,23 +296,42 @@ func (r *relay) begin(client net.Conn) bool {
 	}
 	r.openConns[client] = struct{}{}
 	r.clientCount++
-	if r.observe == nil {
-		r.activateLocked()
+	r.waiting = append(r.waiting, client)
+	if len(r.waiting) > maxWaitingClients {
+		// The oldest goes, not the newest: strangers must not keep the caller out.
+		_ = r.waiting[0].Close()
+		r.waiting = slices.Delete(r.waiting, 0, 1)
 	}
 	r.handlers.Add(1)
 	return true
 }
 
-func (r *relay) activateLocked() {
+// activate is false for a client that the relay has closed meanwhile.
+func (r *relay) activate(client net.Conn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.ctx.Err() != nil || !r.stopWaitingLocked(client) {
+		return false
+	}
 	r.activeCount++
 	r.idleAt = time.Time{}
 	if r.idleTimer != nil {
 		r.idleTimer.Stop()
 	}
+	return true
+}
+
+func (r *relay) stopWaitingLocked(client net.Conn) (waited bool) {
+	i := slices.Index(r.waiting, client)
+	if i >= 0 {
+		r.waiting = slices.Delete(r.waiting, i, i+1)
+	}
+	return i >= 0
 }
 
 func (r *relay) end(client net.Conn, active bool) {
 	r.mu.Lock()
+	r.stopWaitingLocked(client)
 	delete(r.openConns, client)
 	r.clientCount--
 	if active {
@@ -329,7 +361,7 @@ func (r *relay) untrack(conn net.Conn) {
 }
 
 func (r *relay) handle(client net.Conn) {
-	active := r.observe == nil
+	active := false
 	defer func() { r.end(client, active) }()
 
 	_ = client.SetDeadline(time.Now().Add(handshakeTimeout))
@@ -337,15 +369,8 @@ func (r *relay) handle(client net.Conn) {
 	if err != nil {
 		return
 	}
-	if !active {
-		r.mu.Lock()
-		if r.closed || r.ctx.Err() != nil {
-			r.mu.Unlock()
-			return
-		}
-		r.activateLocked()
-		r.mu.Unlock()
-		active = true
+	if active = r.activate(client); !active {
+		return
 	}
 	_ = client.SetDeadline(time.Time{})
 

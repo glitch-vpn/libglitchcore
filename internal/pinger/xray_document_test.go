@@ -3,6 +3,7 @@
 package pinger
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -62,7 +63,7 @@ func TestXrayDocumentPeers(t *testing.T) {
 				if _, err := xrayconfig.CheckLink(link, ""); err != nil {
 					t.Fatal(err)
 				}
-				d, err := NewDialer("xray", link)
+				d, err := NewDialer(context.Background(), "xray", link, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -116,7 +117,7 @@ func TestXrayDocumentReleaseDoesNotWaitForASilentRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := NewDialer("xray", link)
+	d, err := NewDialer(context.Background(), "xray", link, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

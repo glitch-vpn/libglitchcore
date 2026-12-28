@@ -103,7 +103,7 @@ func TestSmoke_LinksAsWritten(t *testing.T) {
 					// asks to skip the check.
 					link += "&pcs=" + pin
 				}
-				d, err := pinger.NewDialer(engine, link)
+				d, err := pinger.NewDialer(context.Background(), engine, link, nil)
 				if carried != nil && !*carried {
 					if err == nil {
 						d.Release()

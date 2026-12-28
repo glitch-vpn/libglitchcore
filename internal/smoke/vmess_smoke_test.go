@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -77,7 +78,7 @@ func TestSmoke_VMessCiphersAndAlterID(t *testing.T) {
 				`{"v":"2","add":"127.0.0.1","port":%d,"id":%q,"aid":%d,"scy":%q,"net":"tcp"}`, port, testUUID, asked.alterID, asked.cipher))
 			for form, link := range map[string]string{"link": shared, "document": stored} {
 				t.Run(fmt.Sprintf("%s/%s/%d/%s", engine, asked.cipher, asked.alterID, form), func(t *testing.T) {
-					d, err := pinger.NewDialer(engine, link)
+					d, err := pinger.NewDialer(context.Background(), engine, link, nil)
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -59,13 +59,33 @@ func requireVLESSStreamSecurity(address string, stream *xrayConf.StreamConfig, e
 	if err != nil || download == nil || download.Address == nil {
 		return err
 	}
-	if security := strings.ToLower(download.Security); security != "" && security != "none" {
+	if secured(download) {
 		return nil
 	}
 	if address, err = resolve(strings.Trim(download.Address.String(), "[]")); err != nil {
 		return err
 	}
 	return RequireVLESSSecurity(address, false)
+}
+
+func secured(stream *xrayConf.StreamConfig) bool {
+	return stream != nil && stream.Security != "" && !strings.EqualFold(stream.Security, "none")
+}
+
+// eachStreamSecured judges the answers of an XHTTP download by its own stream.
+func eachStreamSecured(stream *xrayConf.StreamConfig) bool {
+	if !secured(stream) {
+		return false
+	}
+	reading := *stream // xhttpDownloadStreamOf writes into its stream what extra says
+	download, err := xhttpDownloadStreamOf(&reading)
+	return err == nil && (download == nil || secured(download))
+}
+
+func encryptsVLESS(ob *xrayConf.OutboundDetourConfig) bool {
+	var settings struct{ Encryption string }
+	err := json.Unmarshal(*ob.Settings, &settings)
+	return err == nil && settings.Encryption != vlessencryption.None
 }
 
 // ProvesItself says that the outbound's server has to show a certificate or hold
@@ -76,16 +96,13 @@ func ProvesItself(ob *xrayConf.OutboundDetourConfig) bool {
 	if stream != nil && stream.SocketSettings != nil && stream.SocketSettings.DialerProxy != "" {
 		return false
 	}
-	secured := stream != nil && stream.Security != ""
 	switch ob.Protocol {
 	case "vmess", "shadowsocks":
 		return true
 	case "trojan", hysteriaTransport:
-		return secured
+		return secured(stream)
 	case "vless":
-		var settings struct{ Encryption string }
-		err := json.Unmarshal(*ob.Settings, &settings)
-		return secured || err == nil && settings.Encryption != vlessencryption.None
+		return secured(stream) || encryptsVLESS(ob)
 	}
 	return false
 }

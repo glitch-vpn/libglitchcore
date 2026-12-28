@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -122,7 +123,7 @@ func TestSmoke_XrayHysteria2Session(t *testing.T) {
 
 func TestSmoke_XrayHysteria2SilentServer(t *testing.T) {
 	silent := udpSink(t)
-	d, err := pinger.NewDialer("xray", fmt.Sprintf("hy2://pw@127.0.0.1:%d?sni=entry.test", silent))
+	d, err := pinger.NewDialer(context.Background(), "xray", fmt.Sprintf("hy2://pw@127.0.0.1:%d?sni=entry.test", silent), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

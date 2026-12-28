@@ -42,7 +42,8 @@ func init() {
 			res, err := xrayconfig.BuildConfigResolvingAtDial(link)
 			return err == nil && slices.ContainsFunc(res.Config.OutboundConfigs, isWireGuard)
 		},
-		open: openXrayDialer,
+		inTheClear: xrayconfig.SendsInTheClear,
+		open:       openXrayDialer,
 	})
 	shareOverRun = xraydialer.ShareECHKeys
 }

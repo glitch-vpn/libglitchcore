@@ -62,7 +62,7 @@ func TestSmoke_Mihomo_Hysteria2(t *testing.T) {
 			}
 			base := "hy2://" + testProtocolPassword + "@127.0.0.1:" + strconv.Itoa(addr) + query
 			for _, suffix := range []string{setting, ""} {
-				d, err := pinger.NewDialer("mihomo", base+suffix)
+				d, err := pinger.NewDialer(context.Background(), "mihomo", base+suffix, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -93,7 +93,7 @@ func TestSmoke_Mihomo_Hysteria2(t *testing.T) {
 func TestSmoke_Mihomo_Hysteria2SilentServer(t *testing.T) {
 	port := udpSink(t)
 	for _, query := range []string{"", "mport=" + strconv.Itoa(port-1) + "-" + strconv.Itoa(port), "obfs=gecko&obfs-password=fixture"} {
-		d, err := pinger.NewDialer("mihomo", fmt.Sprintf("hy2://fixture@127.0.0.1:%d?insecure=1&%s", port, query))
+		d, err := pinger.NewDialer(context.Background(), "mihomo", fmt.Sprintf("hy2://fixture@127.0.0.1:%d?insecure=1&%s", port, query), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

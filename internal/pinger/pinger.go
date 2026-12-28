@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -114,6 +115,8 @@ type linkEngine struct {
 	// oneTunnel says that the server keeps one tunnel per pair of keys, so each
 	// opening of the link would silence the one before it.
 	oneTunnel func(link string) bool
+	// inTheClear is SendsInTheClear for a link this engine carries.
+	inTheClear func(link string) bool
 }
 
 // Specific engines first; mihomo fallback covers the rest (or all, without xray).
@@ -197,6 +200,22 @@ func dialFor(ctx context.Context, pinned, link string, settings SessionSettings,
 	return chosen.engine, dial, release, err
 }
 
+// SendsInTheClear says that whoever is on the way to the link's server reads which
+// host a connection through it is for, or may: a link that an engine panics on is
+// not known to hide it.
+func SendsInTheClear(link string) (inTheClear bool) {
+	defer catchPanic(&inTheClear, true)
+	engines := linkEngines
+	if fallback != nil {
+		engines = append(slices.Clone(engines), *fallback)
+	}
+	trimmed := strings.TrimSpace(link)
+	lower := strings.ToLower(trimmed)
+	return slices.ContainsFunc(engines, func(e linkEngine) bool {
+		return e.inTheClear != nil && e.match(trimmed, lower) && e.inTheClear(link)
+	})
+}
+
 // Dialer dials through one link until Release, with no listener, session or TUN.
 type Dialer struct {
 	// Engine is "xray" or "mihomo".
@@ -207,13 +226,19 @@ type Dialer struct {
 
 // NewDialer is for a dial that stays open: it resolves the server's name at each
 // dial, not once, since the address it got at the start can stop being that
-// server's (a tunnel's fake-ip pool restarts).
-func NewDialer(pinned, link string) (*Dialer, error) {
-	engine, dial, release, err := dialFor(context.Background(), pinned, link, SessionSettings{}, nil, true)
+// server's (a tunnel's fake-ip pool restarts). ctx bounds the opening alone. An
+// engine that panics in the opening, a dial or a connection fails that alone.
+func NewDialer(ctx context.Context, pinned, link string, way Way) (_ *Dialer, err error) {
+	defer catchPanic(&err, ErrNotMeasured)
+	engine, dial, release, err := dialFor(ctx, pinned, link, SessionSettings{}, way, true)
 	if err != nil {
 		return nil, err
 	}
-	return &Dialer{Engine: engine, Dial: dial, Release: release}, nil
+	return &Dialer{Engine: engine, Dial: caughtDial(dial), Release: func() {
+		var err error
+		defer catchPanic(&err, nil)
+		release()
+	}}, nil
 }
 
 // Open opens link as a ping does, on the pinned engine or on the link's own.
@@ -380,12 +405,22 @@ func (r Request) canCheckCarry(engine, link, probeURL string) bool {
 // the engine began itself is out of reach and ends the process.
 func catchPanic[T any](outcome *T, notMeasured T) {
 	if fault := recover(); fault != nil {
-		logfmt.Errorf("[ping] a link was not measured, its engine panicked with a %T", fault)
+		logfmt.Errorf("[link] an engine panicked with a %T", fault)
 		*outcome = notMeasured
 	}
 }
 
-// caughtConn is used by goroutines of net/http.
+func caughtDial(dial dialFunc) dialFunc {
+	return func(ctx context.Context, network, address string) (conn net.Conn, err error) {
+		defer catchPanic(&err, ErrNotMeasured)
+		if conn, err = dial(ctx, network, address); conn != nil {
+			conn = caughtConn{conn}
+		}
+		return conn, err
+	}
+}
+
+// caughtConn is used by goroutines that are not the ping's own.
 type caughtConn struct{ net.Conn }
 
 func (c caughtConn) Read(b []byte) (n int, err error) {
@@ -403,15 +438,20 @@ func (c caughtConn) Close() (err error) {
 	return c.Conn.Close()
 }
 
+// CloseWrite leaves a connection that has no write half to end as it is.
+func (c caughtConn) CloseWrite() (err error) {
+	defer catchPanic(&err, ErrNotMeasured)
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return nil
+}
+
 func probe(ctx context.Context, probeURL string, dial dialFunc) (time.Duration, error) {
-	transport := &http.Transport{DialContext: func(_ context.Context, network, addr string) (conn net.Conn, err error) {
-		defer catchPanic(&err, ErrNotMeasured)
+	dial = caughtDial(dial)
+	transport := &http.Transport{DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
 		// Transport detaches dials from the request's cancellation for connection reuse.
-		conn, err = dial(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return caughtConn{conn}, nil
+		return dial(ctx, network, addr)
 	}}
 	defer transport.CloseIdleConnections()
 
