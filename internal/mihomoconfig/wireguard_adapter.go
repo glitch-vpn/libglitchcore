@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"reflect"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 // fails after five seconds, always on one processor core.
 type wireGuardAdapter struct {
 	C.ProxyAdapter
+	nobody  net.Addr      // gets the packet the device spoils, nil where it spoils none
 	raising chan struct{} // held by the one flow that raises the device
 	up      atomic.Bool
 }
@@ -70,6 +72,9 @@ func (w *wireGuardAdapter) raise(ctx context.Context) error {
 	if err = errors.Join(err, ctx.Err()); err != nil || w.up.Load() {
 		return err
 	}
+	if w.nobody != nil {
+		w.spendFirstPacket(ctx)
+	}
 	w.up.Store(true)
 	return nil
 }
@@ -84,6 +89,17 @@ func (w *wireGuardAdapter) bringUp() error {
 		return fmt.Errorf("bring the WireGuard device up: %w", err)
 	}
 	return nil
+}
+
+// spendFirstPacket sends an empty datagram inside the tunnel. Without it the
+// flow loses its own first packet, as it would if this one could not be sent.
+func (w *wireGuardAdapter) spendFirstPacket(ctx context.Context) {
+	socket, err := w.socket(ctx)
+	if err != nil {
+		return
+	}
+	defer socket.Close()
+	_, _ = socket.WriteTo(nil, w.nobody)
 }
 
 // socket opens a UDP socket in the tunnel, which sends nothing.
@@ -112,7 +128,7 @@ func wireGuardDevice(proxy C.ProxyAdapter) (device raisedDevice, err error) {
 }
 
 // raiseBeforeUse has proxy bring its tunnel up first, where it is WireGuard.
-func raiseBeforeUse(proxy C.Proxy) error {
+func raiseBeforeUse(proxy C.Proxy, settings map[string]any) error {
 	if proxy.Type() != C.WireGuard {
 		return nil
 	}
@@ -120,6 +136,21 @@ func raiseBeforeUse(proxy C.Proxy) error {
 	if !ok {
 		return fmt.Errorf("mihomo's WireGuard proxy is a %T", proxy)
 	}
-	p.ProxyAdapter = &wireGuardAdapter{ProxyAdapter: p.ProxyAdapter, raising: make(chan struct{}, 1)}
+	p.ProxyAdapter = &wireGuardAdapter{ProxyAdapter: p.ProxyAdapter, nobody: nobodyInside(settings), raising: make(chan struct{}, 1)}
 	return nil
+}
+
+// nobodyInside is an address no host has, to be sent the first packet of a
+// tunnel whose device spoils it: that of AmneziaWG 3 leaves room for the S4
+// padding before it waits for a packet, and so the first time mostly before it
+// has read S4. The server drops a packet without its padding.
+func nobodyInside(settings map[string]any) net.Addr {
+	options, _ := settings["amnezia-wg-option"].(map[string]any)
+	if s4, _ := options["s4"].(int); options["version"] != 3 || s4 == 0 {
+		return nil
+	}
+	if ip, _ := settings["ip"].(string); ip == "" {
+		return &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 9}
+	}
+	return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 9}
 }

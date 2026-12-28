@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -32,6 +33,7 @@ import (
 
 const awg2ServerKeys, awg2LinkKeys = "s1=15\ns2=18\ns3=20\ns4=23\nh1=100-200\nh2=300-400\nh3=500-600\nh4=700-800\n",
 	"&s1=15&s2=18&s3=20&s4=23&h1=100-200&h2=300-400&h3=500-600&h4=700-800"
+const awg3ServerKeys, awg3LinkKeys = awg2ServerKeys + "random_trailers=true\n", awg2LinkKeys + "&randomtrailers=on"
 
 // arrivalLimit leaves room for a handshake that the device sends again after
 // five seconds. A packet the tunnel lost never comes.
@@ -71,6 +73,78 @@ func TestTheFirstPacketIntoAWireGuardTunnelArrives(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The device of AmneziaWG 3 spoils its first packet where it began to wait for
+// one before it was given S4: mostly on more than two processor cores, seldom on
+// fewer, so there this may pass without the mend but never fails with it.
+func TestTheFirstPacketIntoAnAmneziaWG3TunnelArrives(t *testing.T) {
+	skipWhereAmneziaWGRaces(t)
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+	for range 5 {
+		server := newTunnelServer(t, awg3ServerKeys)
+		proxy, err := OpenProxy(server.link+"&ip=10.8.0.2"+awg3LinkKeys, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer proxy.Close()
+		sendInside(t, proxy, "192.0.2.53:53")
+		if _, arrived := server.packetsUpTo("192.0.2.53:53", arrivalLimit); !arrived {
+			t.Fatal("the first packet did not arrive")
+		}
+	}
+}
+
+// Beside what the flows send, a tunnel carries one empty datagram to nobody,
+// however many flows open it, and only where the device can spoil a packet. On
+// one processor core it seldom does, so that datagram arrives from one of the
+// tunnels opened in turn.
+func TestOneEmptyDatagramGoesBeforeAnAmneziaWG3TunnelWithS4(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for name, c := range map[string]struct{ serverKeys, link, flow, last, nobody string }{
+		"amneziawg 3 with S4":            {awg3ServerKeys, "&ip=10.8.0.2" + awg3LinkKeys, "192.0.2.53:53", "192.0.2.54:53", "192.0.2.1:9, empty"},
+		"amneziawg 3 with S4, IPv6 only": {awg3ServerKeys, "&ip=fd00::2" + awg3LinkKeys, "[2001:db8::53]:53", "[2001:db8::54]:53", "[2001:db8::1]:9, empty"},
+		"amneziawg 3 without S4":         {"random_trailers=true\n", "&ip=10.8.0.2&randomtrailers=on", "192.0.2.53:53", "192.0.2.54:53", ""},
+		"amneziawg 2 with S4":            {awg2ServerKeys, "&ip=10.8.0.2" + awg2LinkKeys, "192.0.2.53:53", "192.0.2.54:53", ""},
+		"wireguard":                      {"", "&ip=10.8.0.2", "192.0.2.53:53", "192.0.2.54:53", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name != "wireguard" {
+				skipWhereAmneziaWGRaces(t)
+			}
+			const flows = 6
+			want := map[string]int{c.flow: flows, c.last: 1}
+			if c.nobody != "" {
+				want[c.nobody] = 1
+			}
+			for range 20 {
+				server := newTunnelServer(t, c.serverKeys)
+				proxy, err := OpenProxy(server.link+c.link, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer proxy.Close()
+				var opened sync.WaitGroup
+				for range flows {
+					opened.Go(func() { sendInside(t, proxy, c.flow) })
+				}
+				opened.Wait()
+				sendInside(t, proxy, c.last)
+				got, _ := server.packetsUpTo(c.last, arrivalLimit)
+				spoiled := c.nobody != "" && got[c.nobody] == 0
+				if spoiled {
+					got[c.nobody] = 1
+				}
+				if !maps.Equal(got, want) {
+					t.Fatalf("the tunnel carried %v, want %v", got, want)
+				}
+				if !spoiled {
+					return
+				}
+			}
+			t.Error("no empty datagram came out of 20 tunnels")
+		})
 	}
 }
 
@@ -143,7 +217,7 @@ func TestAWireGuardOutboundWithoutItsDeviceIsAnError(t *testing.T) {
 			t.Errorf("%s: %v, %v", name, device, err)
 		}
 	}
-	if err := raiseBeforeUse(struct{ C.Proxy }{made}); err == nil {
+	if err := raiseBeforeUse(struct{ C.Proxy }{made}, nil); err == nil {
 		t.Error("took a proxy of another type")
 	}
 }
@@ -274,7 +348,11 @@ func (s *tunnelServer) Write(packets [][]byte, offset int) (int, error) {
 			address, transport = packet[24:40], packet[40:]
 		}
 		to, _ := netip.AddrFromSlice(address)
-		s.packets <- netip.AddrPortFrom(to, binary.BigEndian.Uint16(transport[2:])).String()
+		target := netip.AddrPortFrom(to, binary.BigEndian.Uint16(transport[2:])).String()
+		if binary.BigEndian.Uint16(transport[4:]) == 8 { // the UDP header alone
+			target += ", empty"
+		}
+		s.packets <- target
 	}
 	return len(packets), nil
 }
