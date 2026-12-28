@@ -536,6 +536,18 @@ unexported field by reflection. A mihomo that keeps it elsewhere fails every
 WireGuard dial with an error that says so, never a panic, and the tests of
 `mihomoconfig` with it. Run them on each update of mihomo.
 
+The device of AmneziaWG 3 leaves room for the S4 padding before it waits for a
+packet, the first time mostly before it has read S4; the server drops that one
+packet. So one empty UDP datagram goes into the tunnel ahead of the first flow,
+the core's own check included: to `192.0.2.1`, port 9, or to `2001:db8::1` where the
+tunnel has no IPv4 address. Both belong to nobody. It is sent only to an AmneziaWG 3
+server with S4 above zero, once for each device: a start, a reset and a change of
+the session make new ones, and so do a ping and a relay. Whether the device
+spoiled it cannot be told, so the server may read it and send it on. With several
+peers it greets the one whose allowed addresses hold that address, if any, which
+the first flow may not have needed: where a flow by name goes is known only after
+a lookup inside the tunnel, too late for the packet that has to go first.
+
 ### Server sockets (Windows)
 
 The tunnel's routes name no server, so a server's socket left unbound enters
