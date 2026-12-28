@@ -106,7 +106,7 @@ func (a *pipeAccess) dispatch(cmd pipeCommand, caller pipeCaller) pipeResponse {
 	case "engine_start", "engine_stop":
 		a.sessionCommands.Lock()
 		defer a.sessionCommands.Unlock()
-	case "fetch_pass", "measure_pings":
+	case "fetch_pass", "measure_pings", "link_relay":
 		if a.trafficHidden {
 			return pipeResponse{OK: false, Error: string(owntraffic.NoEligibleRoute)}
 		}

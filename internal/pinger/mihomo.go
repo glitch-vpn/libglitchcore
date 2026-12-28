@@ -106,7 +106,8 @@ func init() {
 				proxylink.Protocol(trimmed) == proxylink.Socks ||
 				awgconfig.IsLink(trimmed)
 		},
-		oneTunnel: func(link string) bool { return len(mihomoconfig.TunnelKeys(link)) > 0 },
-		open:      openMihomoDialer,
+		oneTunnel:  func(link string) bool { return len(mihomoconfig.TunnelKeys(link)) > 0 },
+		inTheClear: mihomoconfig.SendsInTheClear,
+		open:       openMihomoDialer,
 	})
 }

@@ -255,3 +255,53 @@ func TestWhatIsNotMeasuredIsNotDead(t *testing.T) {
 		}
 	}
 }
+
+// A dialer that stays open asks its way at each dial and nobody else.
+func TestADialersSocketsGoItsWay(t *testing.T) {
+	port, arrived := silentServer(t)
+	for name, link := range wayLinks("server.invalid", port) {
+		t.Run(name, func(t *testing.T) {
+			arrived.Store(0)
+			var asked atomic.Int32
+			way := func(_ context.Context, host string) (netip.Addr, string, error) {
+				if host != "server.invalid" && host != "127.0.0.1" {
+					t.Errorf("the way to %q was asked for", host)
+				}
+				asked.Add(1)
+				return netip.MustParseAddr("127.0.0.1"), "", nil
+			}
+			dialer, err := NewDialer(t.Context(), pinnedEngine(name), link, way)
+			if name == "xray wireguard" {
+				if !errors.Is(err, ErrNotMeasured) || asked.Load() != 0 {
+					t.Fatalf("opened: %v, asked %d times", err, asked.Load())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dialer.Release()
+			dial := func() {
+				ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+				defer stop()
+				go func() {
+					for ctx.Err() == nil && arrived.Load() == 0 {
+						time.Sleep(10 * time.Millisecond)
+					}
+					stop()
+				}()
+				conn, err := dialer.Dial(ctx, "tcp", "site.test:80")
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = conn.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
+				<-ctx.Done()
+			}
+			dial()
+			if arrived.Load() == 0 || asked.Load() == 0 {
+				t.Errorf("%d reached the server, the way was asked %d times", arrived.Load(), asked.Load())
+			}
+		})
+	}
+}

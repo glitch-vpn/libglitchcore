@@ -321,6 +321,8 @@ type pipeResponse struct {
 	pass *fetchPass
 	// pings do too.
 	pings *servicePings
+	// linkRelay does too.
+	linkRelay *serviceLinkRelay
 }
 
 type glitchService struct {
@@ -558,6 +560,7 @@ func (s *glitchService) onServedUserChange() {
 	s.stopSessionOfAnotherUser()
 	endReplaceHold("another user is served")
 	endFetchPass()
+	endPings() // an administrator's pipe outlives the change
 	s.access.armAppPipeGraceIfStarterUnsubscribed()
 	s.commandConnections.closeNotAdmitted(s.access.admitsLocked)
 	s.eventConnections.closeNotAdmitted(s.access.admitsLocked)
@@ -982,6 +985,14 @@ func handleCommandConnection(ctx context.Context, conn net.Conn, access *pipeAcc
 			resp.pings.serve(connCtx, conn, emit)
 			return
 		}
+		if resp.linkRelay != nil {
+			if reader.Buffered() > 0 {
+				resp.linkRelay.release()
+				return
+			}
+			resp.linkRelay.serve(connCtx, conn, emit)
+			return
+		}
 		if !emit(resp) || errors.Is(err, io.EOF) {
 			return
 		}
@@ -1159,6 +1170,8 @@ func dispatchCommand(cmd pipeCommand) pipeResponse {
 		return admitFetchPass(ctl, cmd.Payload)
 	case "measure_pings":
 		return admitPings(cmd.Payload)
+	case "link_relay":
+		return admitLinkRelay(ctl, cmd.Payload)
 	case "sync_traffic_block":
 		// Repair asks for it, and is the way out of every block.
 		endReplaceHold("the traffic block was repaired")

@@ -135,7 +135,7 @@ mode the same pairs traverse the event pipe unmodified. The registry:
 | 510 | SessionSwapEvent | `{"id","instance","revision","phase","engine","from"[,"reason","text","swapOf","leftOut"]}` — see *Changing the session* |
 | 511 | SessionSnapshotEvent | `{"instance","revision","engine","leftOut"[,"open","last","swapOf"]}` — the session and its latest change, after every 501: a start's, a replay's and an "already running"; also the end of a replay when no session runs |
 | 600 | HotspotSharingEvent | `{"shared":"tunnel"\|"wifi"\|"none","blocked","error"}` — Windows only, see *Hotspot sharing*; a share ICS refused is `shared:"none"` with an `error` |
-| 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it |
+| 601 | TrafficBlockEvent | `{"on","localNetworks"[,"error"][,"awaitingKeep"][,"notKept"][,"trial"][,"linkRelay"]}` — Windows only; the PC-wide block, after every change (a repeat of the same payload included) and at service start, replayed by `replaySession`. `error` is a change or a start that could not apply it. `awaitingKeep` is the seconds left on the service's clock while a turn-on waits to be kept, and `trial` is the id a keep must send back. `notKept` is a turn-on the service put back, once: when the wait ends, and, after a restart or a reboot, the first time a subscribed client is sent it. `linkRelay` is `true` from a service that has the command `link_relay` (*A relay past the block*) |
 
 Adding a code means: const in `controller.go`, the same value in the plugin's
 `GlitchVpnCoreFfiEventCode`, payload struct with json tags, and a smoke
@@ -498,7 +498,7 @@ gives real answers a 60-second TTL. An empty result must be an error so
 the public clients can still answer. Return on cancellation even if the
 device read is blocked. Mihomo waits for every client to return.
 
-`MeasurePings`, but past a tunnel on Windows, and `OpenLinkRelay` carry no DNS selection. A mihomo dial
+`MeasurePings`, but past a tunnel on Windows, and `OpenLinkRelay`, but past the block, carry no DNS selection. A mihomo dial
 uses the running config's server resolver in the same process. Before a
 config is applied and after teardown it can reach `resolver.SystemResolver`,
 as can an ECH lookup or a resolver hostname inside WireGuard. Install it
@@ -727,6 +727,45 @@ The feature is `fetchPass`; off Windows and in service builds it answers
   login. A refusal comes as a SOCKS5 reply code of `ownTrafficReply`: 0x80 no
   network, 0x81 no service or no answer from it, 0x83 refused, 0x85 only
   addresses that are not public, 0x87 ended, 0x88 the host was not reached.
+
+### A relay past the block (Windows)
+
+While the block is on and kept and there is no session, `OpenLinkRelay` opens its
+relay in the service (`link_relay`, the request and the answer are the export's
+own), whose sockets the block lets out. The client reaches it on the loopback,
+which the block permits to every program. No filter is touched.
+
+- The client asks the service first, unless a session of its own runs. It opens
+  the relay itself where there is no service or no answer, the service is an older
+  one (`unknown action`), its pipe did not take the command (`too many connections`,
+  `access denied`), or it says `noEligibleRoute`: the block is off or on
+  trial, there is a session, a dead one too, a start is in flight, or the active
+  user cannot be read. Under a block Windows refuses that relay's sockets. Any
+  other refusal is the caller's: `unsupported`, `pathUnavailable` for a link that
+  did not open, `too many relays open`. None has a word of the engine's.
+- The command's pipe is the relay's life. Its close or a byte from the client ends
+  the relay, and the service closes it once the link is released, also when the
+  relay ends by itself: after 60 seconds with no logged-in connection at most. Whatever
+  renews `untilNextStart` ends it too, and it counts among `tunnelPings`, so a
+  start greets its server after it.
+- Four at a time: a relay holds one of the caller's eight command pipes.
+- The link is opened in `serve`, under no lock, since mihomo looks a name up as it
+  opens. Sockets and lookups go by `wayOutside`, as a ping's do: an Xray document
+  with WireGuard and a mihomo link whose ECH list has to be looked up are refused,
+  and an Xray link that names a DNS server for its ECH list has it asked.
+- A link whose protocol shows the target on the way (`pinger.SendsInTheClear`:
+  SOCKS5, HTTP without TLS, VLESS without TLS or encryption, Shadowsocks without a
+  cipher, any that relies on TLS while its XHTTP download has none), or on which an
+  engine panics as it is read, is `unsupported`: nobody was asked whether the network may read whom a
+  download is from.
+- The pipe says whose a program is, not which: any of the served user's can ask
+  for a relay through a link of its own. The relay's login keeps it from another's.
+  Any program can connect to a relay's port: sixteen that have not logged in stay
+  at a time, the oldest going first, and none puts the idle end off.
+- An engine's panic in the opening, a dial or a connection fails that alone
+  (`pinger.NewDialer`). One in a goroutine the engine began ends the process.
+- The core's log lines name neither the link nor a host. With logging at info or
+  above Xray names each download's host, as it does a session's.
 
 ### Hotspot sharing (Windows)
 

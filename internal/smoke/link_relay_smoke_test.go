@@ -189,7 +189,7 @@ func (d routedFixtureDialer) Dial(network, address string) (net.Conn, error) {
 
 func openRelay(t *testing.T, engine, link string) linkrelay.Info {
 	t.Helper()
-	info, err := linkrelay.Open(linkrelay.Request{Link: link, Engine: engine, IdleSec: 60})
+	info, err := linkrelay.Open(context.Background(), linkrelay.Request{Link: link, Engine: engine, IdleSec: 60}, nil)
 	if err != nil {
 		t.Fatalf("open relay on %q: %v", engine, err)
 	}

@@ -120,8 +120,8 @@ func CheckLinks(cRequestJSON *C.char) *C.char {
 	return C.CString(core.CheckLinks([]byte(C.GoString(cRequestJSON))))
 }
 
-// OpenLinkRelay and CloseLinkRelay run in the calling process, as MeasurePings
-// does: a relay is no session, so the Windows service has no command for it.
+// OpenLinkRelay opens the relay in the calling process, or in the Windows service
+// while its traffic block holds this process and no session is up.
 //
 //export OpenLinkRelay
 func OpenLinkRelay(cRequestJSON *C.char) *C.char {
@@ -134,13 +134,13 @@ func OpenLinkRelay(cRequestJSON *C.char) *C.char {
 	if err := json.Unmarshal(request, &req); err != nil {
 		return errorResult(err)
 	}
-	info, err := linkrelay.Open(req)
+	info, err := core.OpenLinkRelay(req)
 	if err != nil {
 		return errorResult(err)
 	}
 	data, err := json.Marshal(info)
 	if err != nil {
-		linkrelay.Close(info.ID)
+		core.CloseLinkRelay(info.ID)
 		return errorResult(err)
 	}
 	return C.CString(string(data))
@@ -148,7 +148,7 @@ func OpenLinkRelay(cRequestJSON *C.char) *C.char {
 
 //export CloseLinkRelay
 func CloseLinkRelay(cID *C.char) {
-	linkrelay.Close(C.GoString(cID))
+	core.CloseLinkRelay(C.GoString(cID))
 }
 
 // OpenFetchPass answers {"port","user","pass"}: a SOCKS5 listener for one TCP

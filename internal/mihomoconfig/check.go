@@ -114,6 +114,39 @@ func TunnelKeys(link string) (pairs [][2]string) {
 	return pairs
 }
 
+// SendsInTheClear says that the protocol which names the target, the last hop's in
+// a document, hides it by nothing of its own.
+func SendsInTheClear(link string) bool {
+	path, err := standalonePath(link, "")
+	if err != nil {
+		return false
+	}
+	exit := path[len(path)-1]
+	unset := func(option string) bool {
+		value, _ := exit[option].(string)
+		return value == "" || strings.EqualFold(value, "none")
+	}
+	switch exit["type"] {
+	case "socks5":
+		return exit["tls"] != true
+	case "vless":
+		return unset("encryption") && (exit["tls"] != true || downloadsInTheClear(exit))
+	case "ss", "ssr":
+		return unset("cipher") || strings.EqualFold(fmt.Sprint(exit["cipher"]), "dummy")
+	}
+	return false
+}
+
+// downloadsInTheClear is for the answers, which XHTTP can bring by a stream of
+// their own.
+func downloadsInTheClear(proxy map[string]any) bool {
+	if proxy["network"] != "xhttp" {
+		return false
+	}
+	download := object(object(proxy["xhttp-opts"])["download-settings"])
+	return download != nil && download["tls"] != true
+}
+
 func parseProxy(pmap map[string]any) (C.Proxy, error) {
 	proxy, err := parseAdapter(pmap, nil)
 	if err != nil {

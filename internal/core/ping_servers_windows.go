@@ -52,8 +52,7 @@ func pingByService(caller context.Context, req pinger.Request, onResult func(pin
 // a service that is not there, or does not know the command.
 func askServicePings(caller, start context.Context, req pinger.Request, onResult func(pinger.Result)) bool {
 	defer tunnelPings.enter()()
-	ctl := globalController.Load()
-	if !useServiceIPC || sessionStarts() || ctl != nil && ctl.anyLocalEngineRunning() {
+	if !useServiceIPC || sessionOfThisProcess() {
 		return false
 	}
 	if _, err := lookUpServiceProcessID(); err != nil {
@@ -88,6 +87,12 @@ func askServicePings(caller, start context.Context, req pinger.Request, onResult
 		onResult(result)
 	}
 	return true
+}
+
+// sessionOfThisProcess is a proxy session's: the service knows nothing of it.
+func sessionOfThisProcess() bool {
+	ctl := globalController.Load()
+	return sessionStarts() || ctl != nil && ctl.anyLocalEngineRunning()
 }
 
 // blockHoldsThisProcess says that Windows refuses this process a way out, as it
