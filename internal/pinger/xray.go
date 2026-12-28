@@ -87,7 +87,7 @@ func openXrayDialer(ctx context.Context, link string, settings SessionSettings, 
 	if err := xrayconfig.ApplyMux(res.Config, res.OutboundTags, res.VisionTags, settings.MuxConcurrency, 0); err != nil {
 		return nil, nil, fmt.Errorf("mux settings: %w", err)
 	}
-	return openXrayConfig(ctx, res, settings.Fingerprint, way)
+	return openXrayConfig(ctx, res, settings, way)
 }
 
 func isWireGuard(outbound xrayConf.OutboundDetourConfig) bool {
@@ -140,7 +140,7 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 			}
 		}
 	}
-	dial, release, err := openXrayConfig(context.Background(), res, "", nil)
+	dial, release, err := openXrayConfig(context.Background(), res, SessionSettings{}, nil)
 	if err != nil {
 		releaseSocket()
 		return nil, owntraffic.Unsupported
@@ -151,13 +151,20 @@ func OpenXrayManagedDialer(link string, bind func(xrayconfig.ServerDialTarget) o
 	}}, nil
 }
 
-func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult, fingerprint string, way Way) (dialFunc, func(), error) {
-	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, fingerprint)
+func openXrayConfig(ctx context.Context, res *xrayconfig.BuildResult, settings SessionSettings, way Way) (dialFunc, func(), error) {
+	built, err := xrayconfig.BuildCoreConfig(res.Config, res.OutboundTags, settings.Fingerprint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build core config: %w", err)
 	}
 	instance.StripLogApp(built)
-	inst, err := xraydialer.NewProbe(built, way.xrayRoute())
+	open := xraydialer.NewProbe
+	if settings.ServersOnly {
+		open = xraydialer.NewServersOnlyProbe
+	}
+	inst, err := open(built, way.xrayRoute())
+	if errors.Is(err, xraydialer.ErrECHLookup) {
+		return nil, nil, ErrECHLookup
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("new instance: %w", err)
 	}

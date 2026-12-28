@@ -233,7 +233,8 @@ not and with the traffic block on or off:
 - The error `not_measured` says nothing about the server, and a caller keeps what
   it knew: there is no network, the server's name was not found (Windows knows
   more ways to find one), the engine panicked, the block holds a process with no
-  service, mihomo would ask public resolvers for an ECH list, xray's WireGuard
+  service, mihomo would ask public resolvers for an ECH list, under the block xray
+  would ask the DNS server a link names for one, xray's WireGuard
   would look the ping address up in the tunnel, a start or a change of the block
   ended the run, or the link has the keys of the session's WireGuard tunnel (next).
 
@@ -751,8 +752,12 @@ which the block permits to every program. No filter is touched.
 - Four at a time: a relay holds one of the caller's eight command pipes.
 - The link is opened in `serve`, under no lock, since mihomo looks a name up as it
   opens. Sockets and lookups go by `wayOutside`, as a ping's do: an Xray document
-  with WireGuard and a mihomo link whose ECH list has to be looked up are refused,
-  and an Xray link that names a DNS server for its ECH list has it asked.
+  with WireGuard is refused.
+- Under the block an engine's sockets lead to the link's servers alone. A link whose
+  ECH list has to be looked up is refused (`ErrECHLookup`: `unsupported` for a relay,
+  `not_measured` for a ping): on mihomo, which would ask public resolvers, by the
+  proxy's options, and on Xray by the config it runs, where it would be handed the
+  DNS server's name (`markECHLookup`), however the link spells it.
 - A link whose protocol shows the target on the way (`pinger.SendsInTheClear`:
   SOCKS5, HTTP without TLS, VLESS without TLS or encryption, Shadowsocks without a
   cipher, any that relies on TLS while its XHTTP download has none), or on which an

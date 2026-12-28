@@ -31,8 +31,9 @@ func askForRelay(link string) string {
 
 // quietServer takes connections and answers nothing.
 type quietServer struct {
-	link  string
-	taken chan net.Conn
+	link    string
+	address string
+	taken   chan net.Conn
 }
 
 func newQuietServer(t *testing.T) quietServer {
@@ -41,7 +42,8 @@ func newQuietServer(t *testing.T) quietServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := quietServer{link: "trojan://hunter2@" + listener.Addr().String() + "?sni=server.test", taken: make(chan net.Conn, 16)}
+	address := listener.Addr().String()
+	server := quietServer{address: address, link: "trojan://hunter2@" + address + "?sni=server.test", taken: make(chan net.Conn, 16)}
 	go func() {
 		for {
 			conn, err := listener.Accept()

@@ -4,6 +4,7 @@ package xraydialer
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/url"
@@ -40,6 +41,10 @@ const (
 	maxECHListLife = 10 * time.Minute
 )
 
+// ErrECHLookup refuses an instance held to its servers one of which has a DNS
+// server asked for its ECH config list.
+var ErrECHLookup = errors.New("a DNS server would be asked for an ECH config list")
+
 func init() {
 	transportDialers["splithttp"] = askBeforeXHTTP(transportDialers["splithttp"])
 }
@@ -61,6 +66,9 @@ func (s *InstanceSockets) markECHLookup(stream *internet.StreamConfig, dial inst
 		name, server := xrayconfig.SplitECHLookup(config.EchConfigList)
 		if server == "" {
 			continue
+		}
+		if dial.serversOnly {
+			return ErrECHLookup
 		}
 		dial.echServer, dial.widestAnswer, dial.mkcp = server, 0, false
 		config.EchConfigList = name + inProcessResolver

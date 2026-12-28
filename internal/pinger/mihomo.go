@@ -53,7 +53,7 @@ func openMihomoProxy(ctx context.Context, link, fingerprint string, way Way) (C.
 		return address, err
 	})
 	if errors.Is(err, mihomoconfig.ErrECHLookup) {
-		return nil, ErrNotMeasured // public resolvers would be asked for its ECH list
+		return nil, ErrECHLookup // public resolvers would be asked for its ECH list
 	}
 	return proxy, err
 }

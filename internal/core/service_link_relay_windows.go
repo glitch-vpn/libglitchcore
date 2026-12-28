@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"time"
@@ -93,6 +94,9 @@ func (r *serviceLinkRelay) serve(service context.Context, client net.Conn, answe
 	switch {
 	case ctx.Err() != nil:
 		reply(pipeResponse{OK: false, Error: string(owntraffic.NoEligibleRoute)})
+	case errors.Is(err, pinger.ErrECHLookup):
+		// A DNS server of the link's choice would hear from this machine.
+		reply(pipeResponse{OK: false, Error: string(owntraffic.Unsupported)})
 	case err != nil:
 		reply(pipeResponse{OK: false, Error: string(owntraffic.Unavailable)})
 	default:
