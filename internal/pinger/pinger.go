@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -76,6 +77,10 @@ type Admission struct {
 type SessionSettings struct {
 	Fingerprint    string
 	MuxConcurrency int
+	// ServersOnly refuses a link that would have anybody but its servers spoken
+	// to, their names' lookup apart, with ErrECHLookup. It holds under the
+	// traffic block, which lets the process's sockets out.
+	ServersOnly bool
 }
 
 // Way is how a socket to a server leaves a machine whose own routes lead into a
@@ -85,6 +90,10 @@ type Way func(ctx context.Context, host string) (address netip.Addr, interfaceNa
 // ErrNotMeasured is the result of a link that was not measured, which says
 // nothing about its server.
 var ErrNotMeasured = errors.New("not_measured")
+
+// ErrECHLookup is ErrNotMeasured for a link whose ECH config list somebody other
+// than its server would be asked for.
+var ErrECHLookup = fmt.Errorf("%w: its ECH config list has to be looked up", ErrNotMeasured)
 
 // HasOwnTraffic treats JSON null and whitespace as absent.
 func (r Request) HasOwnTraffic() bool {
@@ -227,10 +236,11 @@ type Dialer struct {
 // NewDialer is for a dial that stays open: it resolves the server's name at each
 // dial, not once, since the address it got at the start can stop being that
 // server's (a tunnel's fake-ip pool restarts). ctx bounds the opening alone. An
-// engine that panics in the opening, a dial or a connection fails that alone.
+// engine that panics in the opening, a dial or a connection fails that alone. A
+// way leads past the traffic block, and to the link's servers only.
 func NewDialer(ctx context.Context, pinned, link string, way Way) (_ *Dialer, err error) {
 	defer catchPanic(&err, ErrNotMeasured)
-	engine, dial, release, err := dialFor(ctx, pinned, link, SessionSettings{}, way, true)
+	engine, dial, release, err := dialFor(ctx, pinned, link, SessionSettings{ServersOnly: way != nil}, way, true)
 	if err != nil {
 		return nil, err
 	}

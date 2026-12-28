@@ -39,7 +39,17 @@ func EndSession(inst *xrayCore.Instance) {
 // up what its outbounds would ask that dialer for. Every socket it dials is
 // closed by Close, and is dialed the way route says, nil for the machine's own.
 func NewProbe(cfg *xrayCore.Config, route SocketRoute) (*xrayCore.Instance, error) {
-	sockets, err := bindProbeSockets(cfg, route)
+	return newProbe(cfg, route, false)
+}
+
+// NewServersOnlyProbe is NewProbe for a config whose sockets lead to its servers
+// alone; ErrECHLookup refuses any other.
+func NewServersOnlyProbe(cfg *xrayCore.Config, route SocketRoute) (*xrayCore.Instance, error) {
+	return newProbe(cfg, route, true)
+}
+
+func newProbe(cfg *xrayCore.Config, route SocketRoute, serversOnly bool) (*xrayCore.Instance, error) {
+	sockets, err := bindProbeSockets(cfg, route, serversOnly)
 	if err != nil {
 		return nil, err
 	}

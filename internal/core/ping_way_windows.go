@@ -23,6 +23,7 @@ func measurePingsHere(caller, start context.Context, req pinger.Request, onResul
 	defer end()
 	defer context.AfterFunc(start, end)()
 	req.Admit = admitPing
+	req.ServersOnly = trafficBlockUsesPhysicalDNS()
 	if systemResolverIsTunneled() || sessionStarts() {
 		req.Way = wayOutside
 	}

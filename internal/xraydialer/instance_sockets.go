@@ -49,6 +49,7 @@ type instanceSocketDial struct {
 	hysteria      *hysteriaKey
 	plainVLESS    bool // with no VLESS encryption
 	inTheClear    bool // and no TLS or REALITY either: for a private server alone
+	serversOnly   bool // an ECH lookup is refused
 }
 
 // SocketRoute is asked before each socket of an instance is opened, whichever
@@ -97,9 +98,9 @@ func BindSessionSockets(cfg *xrayCore.Config, res *xrayconfig.BuildResult, serve
 }
 
 // bindProbeSockets marks every outbound's sockets as the instance's own.
-func bindProbeSockets(cfg *xrayCore.Config, route SocketRoute) (*InstanceSockets, error) {
+func bindProbeSockets(cfg *xrayCore.Config, route SocketRoute, serversOnly bool) (*InstanceSockets, error) {
 	s := newInstanceSockets()
-	if err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: route}, nil, func(string) bool { return true }); err != nil {
+	if err := s.markOutbounds(cfg, instanceSocketDial{sockets: s, route: route, serversOnly: serversOnly}, nil, func(string) bool { return true }); err != nil {
 		s.Close()
 		return nil, err
 	}

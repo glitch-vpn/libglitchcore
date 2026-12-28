@@ -46,7 +46,7 @@ func markedStream(t *testing.T, res *xrayconfig.BuildResult, route SocketRoute) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	sockets, err := bindProbeSockets(built, route)
+	sockets, err := bindProbeSockets(built, route, false)
 	if err != nil {
 		t.Fatal(err)
 	}
