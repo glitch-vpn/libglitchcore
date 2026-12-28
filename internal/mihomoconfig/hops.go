@@ -66,6 +66,9 @@ func ParseRawConfig(raw *config.RawConfig, resolver string) (*config.Config, err
 			}
 			proxy.(*adapter.Proxy).ProxyAdapter = own.Adapter()
 		}
+		if err := raiseBeforeUse(proxy); err != nil {
+			return nil, err
+		}
 		if via != nil {
 			bindHop(proxy, hop, via, resolver)
 		}

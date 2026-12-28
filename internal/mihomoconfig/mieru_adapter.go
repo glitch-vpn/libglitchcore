@@ -22,7 +22,11 @@ func parseAdapter(p map[string]any, via C.Dialer) (C.Proxy, error) {
 		if via != nil {
 			options = append(options, adapter.WithDialerForAPI(via))
 		}
-		return adapter.ParseProxy(p, options...)
+		proxy, err := adapter.ParseProxy(p, options...)
+		if err != nil {
+			return nil, err
+		}
+		return proxy, raiseBeforeUse(proxy)
 	}
 	sockets := &mieruSockets{open: map[io.Closer]struct{}{}}
 	proxy, err := adapter.ParseProxy(p, adapter.WithDialerForAPI(sockets))
