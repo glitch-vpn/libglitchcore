@@ -520,6 +520,22 @@ previous resolver even on failure. Never put session choices into CMFA's
 process-wide `UpdateSystemDNS` list. An explicit `system://` on CMFA has
 no device servers to ask.
 
+### The first packet into WireGuard on mihomo
+
+mihomo brings a WireGuard or AmneziaWG device up in the background, and the
+device drops what it is given until then. `wireGuardAdapter` holds the first
+flows of every such outbound, a session's, a ping's or a relay's, until its device
+is up. One of them raises it and the rest wait for that, each no longer than its own
+context: with a keepalive the device greets its server inside `Up`, which behind a
+silent hop ends only with the outbound's close. Two waits are mihomo's own and
+outlast that: a flow that comes while another looks up the server's name waits
+for the lookup, and a close waits for a write that the hop before it has blocked.
+
+mihomo has no method for its device, so `wireGuardDevice` reads the outbound's
+unexported field by reflection. A mihomo that keeps it elsewhere fails every
+WireGuard dial with an error that says so, never a panic, and the tests of
+`mihomoconfig` with it. Run them on each update of mihomo.
+
 ### Server sockets (Windows)
 
 The tunnel's routes name no server, so a server's socket left unbound enters
