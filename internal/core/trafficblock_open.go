@@ -14,6 +14,13 @@ type openConnection struct {
 	Process uint32
 }
 
+func compareOpenConnections(a, b openConnection) int {
+	if order := a.Local.Compare(b.Local); order != 0 {
+		return order
+	}
+	return a.Remote.Compare(b.Remote)
+}
+
 // connectionsOutsideTunnel is the open connections that the block's filters do
 // not permit. interfaces is the interfaces that have each of this machine's
 // addresses. What it leaves out follows the permits of outsideTunnelFilters.
@@ -50,23 +57,28 @@ func permittedLocalNetwork(addr netip.Addr) bool {
 func openConnectionFilters(connections []openConnection) []outsideTunnelFilter {
 	var filters []outsideTunnelFilter
 	for _, connection := range connections {
-		local, remote := connection.Local, connection.Remote
 		layer := outsideTunnelSegment4
-		if remote.Addr().Is6() {
+		if connection.Remote.Addr().Is6() {
 			layer = outsideTunnelSegment6
 		}
 		filters = append(filters, outsideTunnelFilter{
 			Name: "block open connection", Layer: layer, Weight: outsideTunnelWeightBlock,
-			Conditions: []outsideTunnelCondition{
-				{Field: "protocol", Text: "tcp"},
-				{Field: "localAddr", Text: hostPrefix(local.Addr())},
-				{Field: "localPort", Text: strconv.Itoa(int(local.Port()))},
-				{Field: "remoteAddr", Text: hostPrefix(remote.Addr())},
-				{Field: "remotePort", Text: strconv.Itoa(int(remote.Port()))},
-			},
+			Conditions: connectionConditions(connection),
 		})
 	}
 	return filters
+}
+
+// connectionConditions match one TCP connection.
+func connectionConditions(connection openConnection) []outsideTunnelCondition {
+	local, remote := connection.Local, connection.Remote
+	return []outsideTunnelCondition{
+		{Field: "protocol", Text: "tcp"},
+		{Field: "localAddr", Text: hostPrefix(local.Addr())},
+		{Field: "localPort", Text: strconv.Itoa(int(local.Port()))},
+		{Field: "remoteAddr", Text: hostPrefix(remote.Addr())},
+		{Field: "remotePort", Text: strconv.Itoa(int(remote.Port()))},
+	}
 }
 
 func hostPrefix(addr netip.Addr) string {

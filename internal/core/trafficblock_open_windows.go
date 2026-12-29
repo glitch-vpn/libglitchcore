@@ -153,13 +153,6 @@ func deleteOpenConnections(engine windows.Handle) error {
 	return deleteWFPSublayer(engine, openConnectionsSublayer)
 }
 
-func compareOpenConnections(a, b openConnection) int {
-	if order := a.Local.Compare(b.Local); order != 0 {
-		return order
-	}
-	return a.Remote.Compare(b.Remote)
-}
-
 // readOpenConnections is replaced by a test, so that it holds its own alone.
 var readOpenConnections = readTCPConnections
 
@@ -191,24 +184,25 @@ func readTCPConnections() ([]openConnection, error) {
 }
 
 func readTCPTable(family uint32) ([]byte, error) {
-	return readTCPTableOf(family, tcpTableOwnerPIDConnections)
+	return readPortTable(procGetExtendedTCPTable, family, tcpTableOwnerPIDConnections)
 }
 
-func readTCPTableOf(family, class uint32) ([]byte, error) {
+// readPortTable calls GetExtendedTcpTable or GetExtendedUdpTable.
+func readPortTable(call *windows.LazyProc, family uint32, class uintptr) ([]byte, error) {
 	size := uint32(64 << 10)
 	for range 5 { // it grows between two calls
 		table := make([]byte, size)
-		result, _, _ := procGetExtendedTCPTable.Call(uintptr(unsafe.Pointer(&table[0])), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(class), 0)
+		result, _, _ := call.Call(uintptr(unsafe.Pointer(&table[0])), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), class, 0)
 		switch windows.Errno(result) {
 		case windows.ERROR_SUCCESS:
 			return table, nil
 		case windows.ERROR_INSUFFICIENT_BUFFER:
 			size += 16 << 10
 		default:
-			return nil, fmt.Errorf("GetExtendedTcpTable: %w", windows.Errno(result))
+			return nil, fmt.Errorf("%s: %w", call.Name, windows.Errno(result))
 		}
 	}
-	return nil, fmt.Errorf("GetExtendedTcpTable: %w", windows.ERROR_INSUFFICIENT_BUFFER)
+	return nil, fmt.Errorf("%s: %w", call.Name, windows.ERROR_INSUFFICIENT_BUFFER)
 }
 
 // parseTCPTable reads MIB_TCPTABLE_OWNER_PID or MIB_TCP6TABLE_OWNER_PID. A port
