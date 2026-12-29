@@ -431,6 +431,14 @@ of whichever session runs, and takes over an open one.
   by side in every round, whoever asks for it: the main pool's fifty first, and
   the pools of rules in what is over, ten each at the least. Nothing else may
   check a member for a pool: two results of one round would undo each other.
+- Mihomo's url-test keeps a choice for ten seconds, and one made before any
+  member has answered is the first of the list. So a flow into a `heldPool` waits
+  for the first answer, or until every member has failed, three seconds at most;
+  past them it goes to the first member, and mihomo makes no choice. One that
+  waits as a reset comes goes over to the new pool, and its three seconds go on
+  there: mihomo gives the whole dial five. Nothing else that is asked of the pool
+  (`Unwrap`, `Now`) waits. No flow is ended because a check failed: a slow path
+  and a dead one look the same.
 - The service stages a change's geo files in the running session's own folder
   when they are the same. Starts serialize staging through registration. A
   sweep keeps the folders of the current session and of every start or change
