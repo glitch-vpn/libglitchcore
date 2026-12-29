@@ -426,6 +426,11 @@ of whichever session runs, and takes over an open one.
   through that interval, and the apps' UDP DNS. The run's own lookups are
   resumed before the apply: mihomo checks the pool's members during it, and one
   whose name is refused counts as dead until the next check, 300 s later.
+- Mihomo checks a provider's members ten at a time and gives a silent one five
+  seconds. `checkAtOnce` gives each pool a `poolProvider`, whose parts check side
+  by side in every round, whoever asks for it: the main pool's fifty first, and
+  the pools of rules in what is over, ten each at the least. Nothing else may
+  check a member for a pool: two results of one round would undo each other.
 - The service stages a change's geo files in the running session's own folder
   when they are the same. Starts serialize staging through registration. A
   sweep keeps the folders of the current session and of every start or change
