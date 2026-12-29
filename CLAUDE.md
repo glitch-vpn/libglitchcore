@@ -257,7 +257,8 @@ asks the service for a session or a change, and the service's before a session o
 the client's own.
 
 A ping and the liveness probe follow no redirect: the first answer is the
-measurement. A panic costs a ping its own link (`catchPanic`), except in a
+measurement. A probe whose answer's body stalls until its time is over has
+failed; a pool's check on Xray is answered by the headers. A panic costs a ping its own link (`catchPanic`), except in a
 goroutine the engine began itself or as a fatal error of the runtime: those end
 the process, on Windows the service and the session with it.
 
@@ -892,10 +893,26 @@ Reading down resets the server connections at once and then after waits of
 once the link has stayed up for 60 s; a fall back to down before then
 continues it. Each reset wakes a fresh probe, including a reset requested by
 Android's `GlitchVpnService.nativeEngineUnderlyingNetwork`. Xray closes
-the session's tracked TCP and UDP sockets. Mihomo parses its session config
+the session's tracked TCP and UDP sockets, and its balancers' servers are asked
+again (*Choice of a server on Xray*). Mihomo parses its session config
 again, closes the old outbounds and the tracked flows that end at a server
 outbound, and applies the new outbounds with `force=false`. The tunnel stands
 through it.
+
+### Choice of a server on Xray
+
+`xrayPoolChecks` (`xray_pool_checks.go`) stands in the place of xray's
+observatory, which cannot be woken, for the balancers of the main exit and of
+the named groups. It checks all the servers at once, five seconds at most, a
+minute after the last round and again at once after a reset, which ends the
+round under way: what the reset breaks is held against no server. After a start
+or a reset a flow into a pool waits for the first answer, a second at most. A
+pool goes by the last round that found a server, which is this one from its
+first answer on: a server that has not answered in it is told as dead, since
+random and roundrobin take one that is left out for a good one. xray does not
+say which pool it asks for, so the wait ends for all once each has an answer, and
+a named group with no live server holds every flow into a pool for that second.
+The checks enter as `ExitEchoTag`, so none counts as the user's.
 
 ### The Android service
 

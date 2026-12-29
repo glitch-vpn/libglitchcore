@@ -645,8 +645,22 @@ func (s *engineSession) livenessSnapshot() (up bool, probeMs int64, known bool) 
 	return st == liveness.StateUp, s.linkProbeMs.Load(), true
 }
 
-// Any HTTP response = end-to-end connectivity; keep-alive off so each probe re-dials.
+// probeOnce: any HTTP response = end-to-end connectivity, but for one whose body
+// stalls until ctx is done, as every page then does.
 func probeOnce(ctx context.Context, probeURL string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (time.Duration, error) {
+	return probeReading(ctx, probeURL, dial, func(body io.Reader) error {
+		_, _ = io.Copy(io.Discard, io.LimitReader(body, 4096))
+		return ctx.Err()
+	})
+}
+
+// probeHeaders is probeOnce answered by the headers alone.
+func probeHeaders(ctx context.Context, probeURL string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (time.Duration, error) {
+	return probeReading(ctx, probeURL, dial, func(io.Reader) error { return nil })
+}
+
+// Keep-alive off so each probe re-dials.
+func probeReading(ctx context.Context, probeURL string, dial func(ctx context.Context, network, addr string) (net.Conn, error), read func(body io.Reader) error) (time.Duration, error) {
 	tr := &http.Transport{DialContext: dial, DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
 	// A redirect is an answer. The host it names is not the caller's choice.
@@ -664,9 +678,8 @@ func probeOnce(ctx context.Context, probeURL string, dial func(ctx context.Conte
 		return 0, err
 	}
 	elapsed := time.Since(start)
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-	return elapsed, nil
+	defer resp.Body.Close()
+	return elapsed, read(resp.Body)
 }
 
 // probeLookupFirstWait is how long the probe's first name lookup waits before

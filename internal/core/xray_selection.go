@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	// One observatory probe is a TLS handshake plus a 204 fetch (a few KiB) and
-	// it touches every subject tag, so a winner must clear this floor and lead
+	// One check of a server is a TLS handshake plus a 204 fetch (a few KiB) and
+	// a round touches every tag, so a winner must clear this floor and lead
 	// the runner-up to count as the outbound in use.
 	minTagTrafficDelta = 32 * 1024
 	tagTrafficLead     = 2
@@ -38,7 +38,7 @@ func (s *engineSession) initXrayServerState(res *xrayconfig.BuildResult, stats x
 		strat = xrayconfig.StrategyLeastPing
 	}
 	sel.Strategy = strat
-	// No pick is named until traffic identifies one: the observatory answers
+	// No pick is named until traffic identifies one: the checks answer
 	// within seconds and the balancer leaves its fallback tag then, so naming
 	// the first server would name one the session may not be using.
 	s.setServerSelection(&sel)
@@ -54,14 +54,12 @@ func (s *engineSession) initXrayServerState(res *xrayconfig.BuildResult, stats x
 }
 
 // tagTrafficPicker: the outbound whose byte counters grew most since the last
-// poll, -1 while no tag stands out. Observatory probes spread evenly over the
-// tags, while the liveness probe and the external-IP fetch ride the outbound
+// poll, -1 while no tag stands out. The checks spread evenly over the tags,
+// while the liveness probe and the external-IP fetch ride the outbound
 // actually in use, so it leads even on an otherwise idle tunnel.
 //
-// xray's own observatory report is not consulted: GetObservation reads the
-// observer's status slice without its lock (xray-core v26.10.21,
-// app/observatory/observer.go:41), and polling that from here made the race
-// deterministic.
+// The checks' own answers are not consulted: they name the server the next
+// connection would take, not the one that carries.
 func tagTrafficPicker(mgr xrayStats.Manager, tags []string) func() int {
 	return tagTrafficPickerFrom(xrayStatsSource{mgr}, tags)
 }

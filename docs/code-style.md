@@ -286,12 +286,8 @@ functions carry nothing.
   engines does the same.
 - Live tests read `GLITCH_LIVE_LINKS_FILE` and skip when unset. Links are
   never committed, never logged.
-- `-race` is clean for `./internal/...`. It is **not** clean for the smoke
-  suite with a leastping balancer: xray-core's `GetObservation` reads the
-  observer's status slice without its lock (v26.10.21
-  `app/observatory/observer.go:41`) and its own router hits that on every
-  dispatch. Do not chase those reports, and do not consume `GetObservation`
-  from our side — the xray pick is read from traffic counters instead.
+- `-race` is clean for `./internal/...`. In the smoke suite xray's own mKCP masks
+  report races (`transport/internet/finalmask/mkcp`): do not chase those.
 
 ## 8. Windows service IPC
 
