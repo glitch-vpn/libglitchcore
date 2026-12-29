@@ -330,6 +330,10 @@ func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
 	}
 	r.parsed++
 	r.followOutbounds(cfg)
+	if err := r.checkAtOnce(cfg); err != nil {
+		closeMihomoOutbounds(cfg.Proxies, cfg.Providers)
+		return nil, err
+	}
 	noteRoutes(cfg)
 	if r.inbound.Tun != nil && r.bridge == nil {
 		if err := r.bindDNS(cfg); err != nil {
