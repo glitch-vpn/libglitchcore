@@ -39,6 +39,9 @@ func serverRoute(ctx context.Context, server xrayNet.Destination) (xrayNet.Desti
 	} else if server.Address.IP().IsLoopback() {
 		return server, "", nil
 	}
+	if server.Address.Family().IsIPv6() {
+		serversOverIPv6.Store(true)
+	}
 	return directRoute(ctx, server)
 }
 

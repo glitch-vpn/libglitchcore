@@ -73,6 +73,9 @@ func (w mihomoWayOut) FindInterfaceName(destination netip.Addr) string {
 	if destination.IsLoopback() {
 		return ""
 	}
+	if destination.Is6() {
+		serversOverIPv6.Store(true)
+	}
 	name, err := w.outside.interfaceTo(destination)
 	if err != nil {
 		return "<none>"
