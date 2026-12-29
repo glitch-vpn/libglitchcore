@@ -256,9 +256,9 @@ answer, and dials only the addresses it checked.
 
 ## Upstream quirks we live with
 
-* xray's observatory reads its status without holding its own lock, so the
-  balancer pick is read from traffic counters instead, and `-race` noise from
-  that package is upstream.
+* xray's observatory reads its status without holding its own lock and cannot
+  be asked for a round before its minute is over, so a session's balancers go
+  by the core's own checks (`internal/core/xray_pool_checks.go`).
 * mihomo's home directory is process-global; the core re-applies it per
   connection and clears the geodata caches when it changes.
 * xray no longer skips certificate verification (`allowInsecure` was removed

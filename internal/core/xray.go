@@ -111,7 +111,9 @@ type xrayRun struct {
 	// The outbounds' counters, which are atomics.
 	stats xrayStats.Manager
 	// The user's flows as the dispatcher counts them, for the liveness loop.
-	users       *xrayUserTraffic
+	users *xrayUserTraffic
+	// nil where no route leads to a choice of servers.
+	checks      *xrayPoolChecks
 	ipv6Answers directIPv6Answers
 	xrayFeed
 	closeOnce sync.Once
@@ -349,6 +351,10 @@ func (r *xrayRun) watches() sessionWatches {
 	// one that rejects the probe host must not read as link-down. Dialing
 	// in-process also works on Android, where our own sockets bypass the VPN.
 	dial := r.dial(xrayconfig.ExitEchoTag)
+	reset := r.sockets.Reset
+	if r.checks != nil {
+		reset = func() { r.checks.askAgain(r.sockets.Reset) }
+	}
 	return sessionWatches{
 		selectServer: func() { r.session.initXrayServerState(r.profile, r.stats) },
 		echo: ipResolveConfig{
@@ -367,7 +373,7 @@ func (r *xrayRun) watches() sessionWatches {
 			timings: o.liveness,
 			traffic: counted(r.users.read),
 			probe:   tunnelProber(dial, o.probeURL),
-			reset:   r.sockets.Reset,
+			reset:   reset,
 			turns:   r.turns,
 		},
 	}
@@ -398,10 +404,14 @@ func newXrayRun(ctx context.Context, s *engineSession, cfg *xrayCore.Config, soc
 		return nil, errors.New("config has no dispatcher to count the user's traffic at")
 	}
 	keepFakeAddresses(cfg)
+	var err error
+	if run.checks, err = checkPools(cfg); err != nil {
+		return nil, err
+	}
 	if s.opts.proxyPort <= 0 {
 		ctx = xrayconfig.WithAppAAAAObserver(ctx, run.ipv6Answers.record)
 	}
-	run.life, run.endLife = context.WithCancel(context.WithValue(ctx, xrayUserTrafficKey{}, run.users))
+	run.life, run.endLife = context.WithCancel(context.WithValue(context.WithValue(ctx, xrayUserTrafficKey{}, run.users), xrayPoolChecksKey{}, run.checks))
 	inst, err := xraydialer.NewSession(run.life, cfg)
 	if err != nil {
 		run.endLife()

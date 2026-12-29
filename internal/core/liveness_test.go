@@ -47,6 +47,25 @@ func TestProbeOnceKeepsToTheChosenAddress(t *testing.T) {
 	}
 }
 
+// A page that never comes whole is no link, though a pool's check needs only the
+// headers of its server.
+func TestProbeOnce_ABodyThatStalls(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer site.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := probeHeaders(ctx, site.URL, (&net.Dialer{}).DialContext); err != nil || ctx.Err() != nil {
+		t.Errorf("the check ended with %v, its time over: %v", err, ctx.Err())
+	}
+	if _, err := tunnelProber((&net.Dialer{}).DialContext, site.URL)(ctx); err == nil {
+		t.Error("the link reads up with no page on it")
+	}
+}
+
 func TestStopLiveness_CancelsTheProbeInFlight(t *testing.T) {
 	probing := make(chan struct{})
 	s := newTestSession()
