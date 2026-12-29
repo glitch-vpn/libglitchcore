@@ -121,7 +121,7 @@ func TestMihomoPool_AsksAllItsMembersAtOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			links, asked := silentServers(t, members)
 			run := poolsOf(t, links)
-			group := run.config.Proxies[mihomoconfig.GroupTag].Adapter().(*outboundgroup.URLTest)
+			group := run.config.Proxies[mihomoconfig.GroupTag].Adapter().(*heldPool).URLTest
 			begin(group, run)
 			all(t, asked)
 			if name != "at a start" {

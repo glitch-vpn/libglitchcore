@@ -31,6 +31,7 @@ const (
 type poolProvider struct {
 	*provider.CompatibleProvider // names the members and is never started
 	parts                        []*provider.CompatibleProvider
+	begin, retire                func()
 }
 
 var checksAtOnce = pinger.ChecksAtOnce
@@ -67,10 +68,17 @@ func (r *mihomoRun) checkAtOnce(cfg *mihomoCfg.Config) error {
 		if !ok || len(pool.Providers()) != 1 || pool.Providers()[0] != P.ProxyProvider(whole) {
 			return errPoolShape
 		}
-		if _, ok := pool.(*outboundgroup.URLTest); ok != (group["type"] == "url-test") {
+		urlTest, ok := pool.(*outboundgroup.URLTest)
+		if ok != (group["type"] == "url-test") {
 			return errPoolShape
 		}
-		parted := &poolProvider{CompatibleProvider: whole}
+		parted := &poolProvider{CompatibleProvider: whole, begin: func() {}, retire: func() {}}
+		reported := func(members []C.Proxy) []C.Proxy { return members }
+		if urlTest != nil && whole.Count() > 1 {
+			held := r.holdPool(urlTest)
+			proxy.ProxyAdapter = held
+			parted.begin, parted.retire, reported = held.checksBegin, held.retire, held.reported
+		}
 		share := min(main, atOnce)
 		if name != mihomoconfig.GroupTag {
 			share = min(whole.Count(), max(0, atOnce-main)*whole.Count()/(members-main))
@@ -81,7 +89,7 @@ func (r *mihomoRun) checkAtOnce(cfg *mihomoCfg.Config) error {
 			shared[part] = append(shared[part], member)
 		}
 		for _, some := range shared {
-			part, err := provider.NewCompatibleProvider(name, some, provider.NewHealthCheck(some, probe, 0, uint(interval), true, nil))
+			part, err := provider.NewCompatibleProvider(name, some, provider.NewHealthCheck(reported(some), probe, 0, uint(interval), true, nil))
 			if err != nil {
 				return err
 			}
@@ -98,6 +106,7 @@ func (r *mihomoRun) checkAtOnce(cfg *mihomoCfg.Config) error {
 }
 
 func (p *poolProvider) Initial() error {
+	p.begin()
 	var errs []error
 	for _, part := range p.parts {
 		errs = append(errs, part.Initial())
@@ -122,6 +131,7 @@ func (p *poolProvider) Touch() {
 // Close closes the whole provider too: until then mihomo's finalizer of it keeps
 // the config it is of in memory.
 func (p *poolProvider) Close() error {
+	p.retire()
 	errs := []error{p.CompatibleProvider.Close()}
 	for _, part := range p.parts {
 		errs = append(errs, part.Close())
