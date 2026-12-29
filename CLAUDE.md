@@ -808,6 +808,23 @@ change of session, which does not act again. `TestMain`
 replaces the act, since a start in a test would cut the computer's connections;
 the real call is tried by a `TestWFP` test on a connection of its own.
 
+UDP sockets and TCP connections over IPv6 are ended by filters (`endOlderFlows`,
+`older_flows.go`), in a dynamic WFP session that a crash takes with it.
+
+- Each names one address and port, and for TCP the far end too; never a program,
+  a port alone or a range. Above them the local networks, loopback, DHCP and the
+  service are permitted: a port let go can be given to the engine.
+- A socket bound by `connect` stands in Windows' UDP table with the unspecified
+  address. So a socket there is named at every address of an adapter with a
+  default route that is not a VPN's, and one on `::` at those of both families.
+- They go by themselves after 40 s (`olderFlowsBlockedFor`): nothing stays blocked
+  while the switch is off. QUIC and calls give up at about 30 s and open another
+  socket, which has the tunnel's address, and none of the filters names that.
+- What goes on past the tunnel afterwards: a program that never gives its socket
+  up, mostly another VPN's own tunnel or a UDP server on this computer, and an
+  IPv6 connection silent both ways for that long, since Windows ends one at its
+  next packet.
+
 ### One connection past the block (Windows)
 
 `OpenFetchPass({"host","port"[,"servers"]})` answers `{"port","user","pass"}`: a SOCKS5

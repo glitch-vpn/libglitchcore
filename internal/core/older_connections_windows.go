@@ -122,7 +122,7 @@ func newOlderChoice(tunnelIndex uint32) olderChoice {
 
 func (c *olderChoice) read() error {
 	for _, family := range []uint32{windows.AF_INET, windows.AF_INET6} {
-		table, err := readTCPTableOf(family, tcpTableOwnerPIDListener)
+		table, err := readPortTable(procGetExtendedTCPTable, family, tcpTableOwnerPIDListener)
 		if err != nil {
 			return err
 		}
