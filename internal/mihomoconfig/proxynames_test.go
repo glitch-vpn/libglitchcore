@@ -91,9 +91,9 @@ func TestBuildConfig_RemarkNeverAliasesABuiltInName(t *testing.T) {
 						t.Fatalf("%d link(s): proxy %q resolves to %v, want the vless server", len(links), proxyName, p)
 					}
 				}
-				match := cfg.Rules[len(cfg.Rules)-1]
+				match := cfg.Rules[len(cfg.Rules)-2]
 				if match.RuleType() != C.MATCH || match.Adapter() != Target(links) {
-					t.Fatalf("%d link(s): last rule %s -> %s, want MATCH -> %s", len(links), match.RuleType(), match.Adapter(), Target(links))
+					t.Fatalf("%d link(s): the catch-all is %s -> %s, want MATCH -> %s", len(links), match.RuleType(), match.Adapter(), Target(links))
 				}
 				target := cfg.Proxies[Target(links)]
 				if len(links) == 1 && (target == nil || target.Type() != C.Vless) {

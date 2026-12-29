@@ -456,6 +456,11 @@ func tierRules(p routing.Profile, target string, named map[string]string) []stri
 		}
 	}
 	rules = append(rules, "MATCH,"+catchAll)
+	if catchAll != "DIRECT" {
+		// mihomo passes over a rule whose server takes no UDP, and sends a flow
+		// that no rule takes direct.
+		rules = append(rules, "MATCH,REJECT")
+	}
 	return rules
 }
 

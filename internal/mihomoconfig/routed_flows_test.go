@@ -509,3 +509,18 @@ func TestBuildConfig_ExceptionsInBothPlanes(t *testing.T) {
 		{"clean name sniffed on the address exception", app, tcp, "clean.test", "203.0.113.7", "", "DIRECT"},
 	})
 }
+
+func TestBuildRules_UDPThatNoServerTakesIsRefused(t *testing.T) {
+	raw := config.DefaultRawConfig()
+	raw.Proxy = []map[string]any{{"name": "p", "type": "socks5", "server": "1.2.3.4", "port": 1080, "udp": false}}
+	raw.Rule = buildRules(routing.Profile{Mode: routing.ModeProxyAll, LocalNetworks: true}, "p", false, false, nil)
+	cfg, err := config.ParseRawConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeFlows(t, cfg, "p", []routedFlow{
+		{"udp by name", "", C.UDP, "www.example.com", "", "", "REJECT"},
+		{"udp by address", "", C.UDP, "", "203.0.113.7", "", "REJECT"},
+		{"tcp", "", C.TCP, "www.example.com", "", "", "target"},
+	})
+}
