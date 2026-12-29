@@ -516,6 +516,21 @@ server defaults separate from app, direct and bootstrap DNS. Resolvers that
 somebody chose are asked alone here, and never the device's, where xray asks the
 device first.
 
+A site's name goes to the server with a TCP flow, but mihomo sends a datagram to
+an address. The outbound that carries the flow finds it (`findAddress`) by the
+general DNS servers, asked through itself, before mihomo's own outbound is
+called: that one asks the process-wide resolver, which asks in the open while a
+config is replaced and is gone at a stop. The resolver goes with its outbound,
+so a flow caught by a reset or a stop asks nobody. A DNS server that mihomo would
+ask past the outbound, as `system://`, is left out, and the default stands in
+only where none is left. One on a local network is asked too, since it may stand
+behind the server; where it does not answer, nobody else is asked and the
+datagram goes nowhere. A name blocked as a domain or by a list is refused there
+too, since mihomo routes a socket's first datagram alone. `ip-version` of a mihomo document is read a
+second time for this, as mihomo's outbound does not show it: compare with
+`Base.ResolveUDP` at each update of mihomo. A WireGuard outbound has its own
+resolvers inside its tunnel.
+
 `easytier://device` in a debug log means the device resolver. Mihomo logs
 the client when the race starts, before the delay. The core registers it
 through `dns.RegisterEasyTierDnsClient`: once for lookups outside a

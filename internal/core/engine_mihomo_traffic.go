@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/metacubex/mihomo/adapter"
@@ -20,6 +21,7 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 	mihomoCfg "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/dns"
 )
 
 // mihomoTraffic is what the session's servers carried. mihomo's own totals are
@@ -71,13 +73,17 @@ func mihomoLeafClass(tp C.AdapterType) mihomoLeaf {
 // from that same proxy, reach the followed one too. A group is left as it is:
 // its flows are its members'.
 func (r *mihomoRun) followOutbounds(cfg *mihomoCfg.Config) {
+	ipVersions := make(map[any]any)
+	for _, server := range r.raw.Proxy {
+		ipVersions[server["name"]] = server["ip-version"]
+	}
 	for name, proxy := range cfg.Proxies {
 		outbound, ok := proxy.(*adapter.Proxy)
 		if !ok {
 			continue
 		}
 		leaf := mihomoLeafClass(outbound.Type())
-		followed := &followedOutbound{ProxyAdapter: outbound.ProxyAdapter, run: r, leaf: leaf, config: r.parsed}
+		followed := &followedOutbound{ProxyAdapter: outbound.ProxyAdapter, run: r, leaf: leaf}
 		switch {
 		case leaf == mihomoLeafGroup:
 			continue
@@ -85,6 +91,10 @@ func (r *mihomoRun) followOutbounds(cfg *mihomoCfg.Config) {
 			followed.count = &r.carried.exit
 		case leaf == mihomoLeafServer:
 			followed.count = &r.carried.others
+		}
+		if leaf == mihomoLeafServer {
+			followed.config = cfg
+			_ = followed.ipVersion.UnmarshalText(fmt.Append(nil, ipVersions[name])) // a word it does not know is dual
 		}
 		outbound.ProxyAdapter = followed
 	}
@@ -95,16 +105,31 @@ type followedOutbound struct {
 	C.ProxyAdapter
 	run    *mihomoRun
 	leaf   mihomoLeaf
-	config int          // the session's config the outbound is of
 	count  *mihomoCount // nil for an outbound that reaches no server
 	closed atomic.Bool
+
+	// Of a server alone. A direct outbound carries its flows through a reset and
+	// would keep the rules of an earlier config in memory.
+	config    *mihomoCfg.Config
+	ipVersion C.DNSPrefer
+
+	namesMu sync.Mutex
+	names   *dns.Resolver // asks through the outbound; made for the first name
 }
 
 // Close also ends the dials: a client of mihomo's dialled once it is closed
-// opens another connection to the server, which nothing closes.
+// opens another connection to the server, which nothing closes. It lets go of
+// the resolver: an encrypted DNS client has a finalizer and reaches o, so one
+// that o reaches too would keep the session in memory.
 func (o *followedOutbound) Close() error {
 	o.closed.Store(true)
-	return o.ProxyAdapter.Close()
+	err := o.ProxyAdapter.Close()
+	o.namesMu.Lock()
+	names := o.names
+	o.names = nil
+	o.namesMu.Unlock()
+	names.ResetConnection()
+	return err
 }
 
 // ended is true of an outbound that dials no more. A direct one goes on through
@@ -196,12 +221,23 @@ func (o *followedOutbound) ListenPacketContext(ctx context.Context, metadata *C.
 	return o.listenPacket(ctx, metadata)
 }
 
-func (o *followedOutbound) listenPacket(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
+func (o *followedOutbound) listenPacket(ctx context.Context, asked *C.Metadata) (_ C.PacketConn, err error) {
+	// The address that this server's resolver finds is not for another server,
+	// through which mihomo may try the same metadata again.
+	metadata := asked.Clone()
+	defer func() {
+		if err == nil {
+			asked.DstIP = metadata.DstIP
+		}
+	}()
 	if o.ended() {
 		return nil, errSessionEnded
 	}
 	dial, done := o.run.dialContext(ctx)
 	defer done()
+	if err := o.findAddress(dial, metadata); err != nil {
+		return nil, err
+	}
 	conn, err := o.ProxyAdapter.ListenPacketContext(dial, metadata)
 	if err != nil {
 		return nil, err
@@ -219,12 +255,12 @@ func (o *followedOutbound) listenPacket(ctx context.Context, metadata *C.Metadat
 	return flow, nil
 }
 
-// toServerBefore picks the flows that outbounds of an earlier config than that
+// toServerBefore picks the flows that outbounds of a config before that one
 // carry to a server.
-func toServerBefore(config int) func(sessionFlow) bool {
+func toServerBefore(config *mihomoCfg.Config) func(sessionFlow) bool {
 	return func(flow sessionFlow) bool {
 		o := flow.(interface{ carrier() *followedOutbound }).carrier()
-		return o.leaf == mihomoLeafServer && o.config < config
+		return o.leaf == mihomoLeafServer && o.config != config
 	}
 }
 
@@ -341,16 +377,18 @@ func (c *mihomoUDPFlow) WriteTo(b []byte, addr net.Addr) (int, error) {
 }
 
 func (c *mihomoUDPFlow) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
-	if !c.fromTunnel {
-		return c.PacketConn.ResolveUDP(ctx, metadata)
-	}
 	run := c.outbound.run
-	if !run.udp.start() {
-		return errSessionEnded
+	if c.fromTunnel {
+		if !run.udp.start() {
+			return errSessionEnded
+		}
+		defer run.udp.active.Done()
 	}
-	defer run.udp.active.Done()
 	dial, done := run.dialContext(ctx)
 	defer done()
+	if err := c.outbound.findAddress(dial, metadata); err != nil {
+		return err
+	}
 	return c.PacketConn.ResolveUDP(dial, metadata)
 }
 
