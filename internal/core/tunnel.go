@@ -76,7 +76,7 @@ func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 			return err
 		}
 		logTunStep("adapter gate waited", started)
-		outside, err := followOutsideNetwork()
+		outside, err := followOutsideNetwork(func() { go x.resetOverMovedNetwork(t) })
 		if err != nil {
 			release()
 			return fmt.Errorf("follow the default interface: %w", err)
@@ -86,6 +86,17 @@ func (x *CoreController) claimTunnel(spec tunnelSpec, platform *tunCopy) error {
 	x.tunnel = t
 	setSingTunAdmission(x.admitTCPFlow)
 	return nil
+}
+
+// resetOverMovedNetwork has the session on t dial its servers anew. It waits out
+// a start, a change or a stop under way, so a move reaches the session that comes
+// of it, and none once t is closed.
+func (x *CoreController) resetOverMovedNetwork(t *tunnel) {
+	x.coreMutex.Lock()
+	defer x.coreMutex.Unlock()
+	if x.tunnel == t {
+		x.requestServerConnectionReset()
+	}
 }
 
 // closeTunnel ends the tunnel, opened or only claimed. It gives up waiting on a

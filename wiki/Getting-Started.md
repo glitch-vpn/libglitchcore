@@ -84,7 +84,9 @@ to down before then continues it.
 On Android, the network-change callback names the transport beneath the
 tunnel (Wi-Fi, mobile data, Ethernet, none) and can request the same
 connection reset and immediate probe through
-`GlitchVpnService.nativeEngineUnderlyingNetwork`. Each reset logs its reason.
+`GlitchVpnService.nativeEngineUnderlyingNetwork`. A tunnel that the core routes
+itself, as on Windows, does so when the network it left by is gone. Each reset
+logs its reason.
 The engine keeps its TUN and session while its transports reconnect.
 
 ## The start request

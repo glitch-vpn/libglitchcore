@@ -6,10 +6,15 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	"github.com/glitch-vpn/libglitchcore/internal/dnsconfig"
 	"github.com/glitch-vpn/libglitchcore/internal/routing"
 )
+
+// serversOverIPv6 says that a server was dialed at an IPv6 address since the last
+// tunnel closed, on mihomo a direct flow's destination too.
+var serversOverIPv6 atomic.Bool
 
 // process:->proxy rules need a mode-independent always-tunnel dialer; lives
 // here (not with xray) because the mihomo bridge checks it too.

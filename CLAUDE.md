@@ -299,7 +299,17 @@ connections when the default one moves, and keeps the tunnel's own resolver out
 of its system lookups. A start applies the config first and opens
 the tunnel last, so the first flow meets a running engine; a stop closes the
 tunnel first. `outsideNetwork` exists only where the core routes the tunnel
-itself: netlink, which its monitor needs, is closed to apps on Android.
+itself: netlink, which its monitor needs, is closed to apps on Android. It also
+resets the server connections of the tunnel's session, of either engine, when
+the network that carried them is gone: the default interface, by the IPv4 routes,
+is another one, is back after there was none, or has lost the IPv4 address its
+sockets leave from (`sourceOn`) or, once a server was dialed at an IPv6 address,
+the network of the IPv6 one. On mihomo a direct flow to an IPv6 address counts as
+such a server. The first report, a loss of the interface, a new MTU, an address
+that comes and one that goes unused reset nothing. The monitor waits for a second
+without a change before it reports, so a burst is one. A move during a start or a
+change resets the session that comes of it, and one reported after the tunnel's
+close resets none.
 
 On Windows each tunnel watches its own routes from its opening to its close
 (`tunnel_watch.go`): every 2 s it reads the route table for the prefixes the
@@ -892,7 +902,8 @@ Reading down resets the server connections at once and then after waits of
 10 s, 30 s and 60 s, followed by the idle interval. The schedule is cleared
 once the link has stayed up for 60 s; a fall back to down before then
 continues it. Each reset wakes a fresh probe, including a reset requested by
-Android's `GlitchVpnService.nativeEngineUnderlyingNetwork`. Xray closes
+Android's `GlitchVpnService.nativeEngineUnderlyingNetwork` or by the tunnel's
+own watch of the network (*The tunnel*). Xray closes
 the session's tracked TCP and UDP sockets, and its balancers' servers are asked
 again (*Choice of a server on Xray*). Mihomo parses its session config
 again, closes the old outbounds and the tracked flows that end at a server
