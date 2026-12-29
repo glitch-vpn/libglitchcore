@@ -191,10 +191,14 @@ func readTCPConnections() ([]openConnection, error) {
 }
 
 func readTCPTable(family uint32) ([]byte, error) {
+	return readTCPTableOf(family, tcpTableOwnerPIDConnections)
+}
+
+func readTCPTableOf(family, class uint32) ([]byte, error) {
 	size := uint32(64 << 10)
 	for range 5 { // it grows between two calls
 		table := make([]byte, size)
-		result, _, _ := procGetExtendedTCPTable.Call(uintptr(unsafe.Pointer(&table[0])), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), tcpTableOwnerPIDConnections, 0)
+		result, _, _ := procGetExtendedTCPTable.Call(uintptr(unsafe.Pointer(&table[0])), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(class), 0)
 		switch windows.Errno(result) {
 		case windows.ERROR_SUCCESS:
 			return table, nil

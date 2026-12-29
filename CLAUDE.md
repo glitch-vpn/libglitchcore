@@ -784,6 +784,30 @@ nothing is held, the old session runs on untouched, and the caller goes on.
 - The client refuses it (4) without the service and over a proxy session of its
   own process, and ends the service's when a proxy session takes over.
 
+### Connections older than the tunnel (Windows)
+
+Windows leaves an open connection on the adapter it was opened on, so one from
+before the start goes on past the VPN. As each start that brings the tunnel up
+finishes, with its routes set and before Connected, `endOlderConnections` ends
+them once: TCP over IPv4 by `SetTcpEntry`, which drops an idle one too, resets
+the far end and leaves nothing behind. A proxy session and a change of session
+under a standing tunnel do not; while the switch is on it ends them itself. A
+step that fails is a line in the log, and the session comes up all the same.
+
+`olderChoice` says which: a flow whose far end Windows would now route into the
+tunnel. It spares the core's own process and the app's (each process that holds
+an event subscription, so that a subscription's download goes on), a flow that
+has the tunnel's address, the local network and another VPN's routes, and a
+local port this computer listens on, which is a connection that came in. What
+cannot be read ends nothing. Rules that send direct are not told apart: such a
+connection is lost once, and the next one enters the tunnel.
+
+What holds a flow back past the act is lifted as the session ends and before the
+switch goes on (`endOnTunnel`, `liftOlderFlowsLocked`). It stands through a
+change of session, which does not act again. `TestMain`
+replaces the act, since a start in a test would cut the computer's connections;
+the real call is tried by a `TestWFP` test on a connection of its own.
+
 ### One connection past the block (Windows)
 
 `OpenFetchPass({"host","port"[,"servers"]})` answers `{"port","user","pass"}`: a SOCKS5

@@ -1551,3 +1551,17 @@ func TestSessionChange_EndsWithALostTunnel(t *testing.T) {
 		})
 	}
 }
+
+func TestAChangeOfServerActsOnOlderFlowsNoMore(t *testing.T) {
+	acts, lifts := countOlderActs(t, nil)
+	r := newChangeRig(t, "xray", "xray")
+	r.change(t, "xray", "B")
+	r.requireCarries(t, "B")
+	if *acts != 1 || *lifts != 0 {
+		t.Errorf("%d acts and %d lifts after the change, want 1 and 0", *acts, *lifts)
+	}
+	r.x.closeCurrent()
+	if *lifts != 1 {
+		t.Errorf("%d lifts after the end, want 1", *lifts)
+	}
+}

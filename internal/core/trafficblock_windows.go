@@ -178,6 +178,7 @@ func applyTrafficBlockLocked(local bool, rec trafficBlockRecord) error {
 		return err
 	}
 	_ = keepTunnelAddressInside()
+	liftOlderFlowsLocked()
 	spec := trafficBlockSpec(sid, local)
 	if err := installTrafficBlock(spec, rec); err != nil {
 		return err

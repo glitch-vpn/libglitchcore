@@ -112,7 +112,8 @@ func (s *engineSession) overtaken() bool {
 }
 
 // setOver also ends the inspector's recording of the session: what is still on
-// its way to the listener would be read against the next one.
+// its way to the listener would be read against the next one. A session that
+// another takes over from on the same tunnel is over and does not end.
 func (s *engineSession) setOver() {
 	if !s.over.Swap(true) {
 		connInspectEnabled.sessionEnded()

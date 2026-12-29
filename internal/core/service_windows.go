@@ -867,6 +867,12 @@ func handleEventConnection(ctx context.Context, conn net.Conn, hub *serviceEvent
 	}
 	if counted {
 		defer access.finishAppEventPipe(caller)
+		if process, err := pipeClientProcess(conn); err != nil {
+			logfmt.Errorf("[service] cannot tell the app's process: %v", err)
+		} else {
+			appProcesses.add(process)
+			defer appProcesses.remove(process)
+		}
 	}
 	// A client that only attaches still hears the block WFP has now.
 	if trafficBlockObserved != nil {
