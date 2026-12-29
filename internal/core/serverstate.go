@@ -110,7 +110,7 @@ func (x *CoreController) endCurrentSession() int64 {
 	gen := x.sessionGen.Add(1)
 	InvalidateOwnTraffic()
 	if s := x.current.Load(); s != nil {
-		s.end()
+		s.endOnTunnel()
 	}
 	return gen
 }

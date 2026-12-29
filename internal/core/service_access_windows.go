@@ -358,6 +358,16 @@ func setProtectedDACL(handle windows.Handle, objectType windows.SE_OBJECT_TYPE, 
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
+func pipeClientProcess(conn net.Conn) (uint32, error) {
+	pipe, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
+		return 0, errors.New("not a named pipe")
+	}
+	var process uint32
+	err := windows.GetNamedPipeClientProcessId(windows.Handle(pipe.Fd()), &process)
+	return process, err
+}
+
 var procImpersonateNamedPipeClient = windows.NewLazySystemDLL("advapi32.dll").NewProc("ImpersonateNamedPipeClient")
 
 // pipeClientIdentity reads the token the client opened the pipe with. Windows

@@ -436,7 +436,7 @@ func (x *CoreController) closeCurrentLocked() {
 	if s == nil {
 		return
 	}
-	s.end()
+	s.endOnTunnel()
 	x.closeTunnelLayer()
 	if s.parkedTraffic.Load() == nil {
 		s.run.close()
@@ -493,6 +493,9 @@ func (x *CoreController) finishStart(s *engineSession, err error) {
 		return
 	}
 	finishReplaceStart(s.mark, "the start finished")
+	if x.current.Load() == s {
+		s.endOlderConnections()
+	}
 	x.turn.Lock()
 	defer x.turn.Unlock()
 	if x.sessionGen.Load() != s.mark {
