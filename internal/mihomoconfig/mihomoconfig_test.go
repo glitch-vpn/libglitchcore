@@ -3,6 +3,7 @@ package mihomoconfig
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -584,7 +585,7 @@ func TestBuildRules(t *testing.T) {
 	}
 
 	// Empty profile -> everything to the proxy.
-	if empty := buildRules(routing.Profile{}, "proxy-0", false, false, nil); len(empty) != 1 || empty[0] != "MATCH,proxy-0" {
+	if empty := buildRules(routing.Profile{}, "proxy-0", false, false, nil); !slices.Equal(empty, []string{"MATCH,proxy-0", "MATCH,REJECT"}) {
 		t.Fatalf("empty profile rules = %v", empty)
 	}
 
@@ -659,6 +660,7 @@ func TestBuildRules_TwoTierOrdering(t *testing.T) {
 		"DOMAIN-SUFFIX,vk.ru,vpn",
 		"DOMAIN-SUFFIX,ru,DIRECT",
 		"MATCH,vpn",
+		"MATCH,REJECT",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("rules = %v, want %v", got, want)

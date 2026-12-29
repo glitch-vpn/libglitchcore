@@ -531,6 +531,10 @@ second time for this, as mihomo's outbound does not show it: compare with
 `Base.ResolveUDP` at each update of mihomo. A WireGuard outbound has its own
 resolvers inside its tunnel.
 
+Mihomo passes over a rule whose server takes no UDP and sends a flow that no
+rule takes direct, so where the rest goes through the server the last rule after
+the catch-all refuses.
+
 `easytier://device` in a debug log means the device resolver. Mihomo logs
 the client when the race starts, before the delay. The core registers it
 through `dns.RegisterEasyTierDnsClient`: once for lookups outside a
