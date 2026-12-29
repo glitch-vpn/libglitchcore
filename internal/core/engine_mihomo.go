@@ -169,10 +169,9 @@ type mihomoRun struct {
 	// a config asks for one; guarded by mihomoParseMu.
 	deviceResolver string
 
-	// home is the geo folder the session's configs are read with, and parsed how
-	// many were; guarded by mihomoParseMu.
-	home   string
-	parsed int
+	// home is the geo folder the session's configs are read with; guarded by
+	// mihomoParseMu.
+	home string
 	// config is the last of them, with the resolvers mihomo made of it; guarded
 	// by mihomoConfigMu.
 	config    *mihomoCfg.Config
@@ -180,7 +179,7 @@ type mihomoRun struct {
 }
 
 func newMihomoRun(s *engineSession) *mihomoRun {
-	run := &mihomoRun{session: s, exit: mihomoconfig.ProxyNames(s.links)}
+	run := &mihomoRun{session: s, raw: new(mihomoCfg.RawConfig), exit: mihomoconfig.ProxyNames(s.links)}
 	run.life, run.endLife = context.WithCancel(context.Background())
 	run.tunFlows = newMihomoFlows(run)
 	return run
@@ -328,7 +327,6 @@ func (r *mihomoRun) parse() (*mihomoCfg.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.parsed++
 	r.followOutbounds(cfg)
 	if err := r.checkAtOnce(cfg); err != nil {
 		closeMihomoOutbounds(cfg.Proxies, cfg.Providers)
@@ -385,6 +383,9 @@ func (r *mihomoRun) close() {
 		r.endLife()
 		mihomoConfigMu.Lock()
 		config, resolvers := r.config, r.resolvers
+		// An encrypted DNS client has a finalizer and reaches the run, so one that
+		// the run reaches too would keep both in memory.
+		r.resolvers = nil
 		mihomoConfigMu.Unlock()
 		outboundsClosed := closeBeside(config)
 		r.dns.pause()

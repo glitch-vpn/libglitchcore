@@ -68,7 +68,7 @@ func (r *mihomoRun) resetConnections() {
 	outboundsClosed := closeBeside(r.config)
 	r.dns.pause()
 	mihomoTunnel.OnSuspend()
-	r.flows.end(toServerBefore(r.parsed))
+	r.flows.end(toServerBefore(cfg))
 	<-outboundsClosed
 	resetResolvers(r.resolvers)
 	r.config = cfg

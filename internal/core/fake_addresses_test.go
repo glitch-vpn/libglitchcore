@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-	"encoding/binary"
 	"io"
 	"net"
 	"net/netip"
@@ -27,18 +26,29 @@ import (
 	"github.com/glitch-vpn/libglitchcore/internal/xrayconfig"
 )
 
+const sitesAddress = "203.0.113.99"
+
+const sitesIPv6Address = "2001:db8::99"
+
 // namingSocks is a SOCKS5 server that reports the host each flow was for: a
 // CONNECT's as "tcp:<host>", a datagram's as "udp:<host>". mihomo sends a
 // datagram to the address its resolver finds for the name, so there the query
-// the server carries tells the name.
+// the server carries tells the name. A question to a DNS server is
+// answered with sitesAddress and sitesIPv6Address, a name under v4.example or
+// v6.example with the one of them; no server is there at an address of a home.
 func namingSocks(t *testing.T) (port int, asked chan string) {
 	t.Helper()
+	return namingSocksAt(t, "127.0.0.1:0")
+}
+
+func namingSocksAt(t *testing.T, address string) (port int, asked chan string) {
+	t.Helper()
 	asked = make(chan string, 64)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+	relay, err := net.ListenPacket("udp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +56,7 @@ func namingSocks(t *testing.T) (port int, asked chan string) {
 	go func() {
 		datagram := make([]byte, 2048)
 		for {
-			n, _, err := relay.ReadFrom(datagram)
+			n, client, err := relay.ReadFrom(datagram)
 			if err != nil {
 				return
 			}
@@ -58,6 +68,20 @@ func namingSocks(t *testing.T) (port int, asked chan string) {
 			query := new(D.Msg)
 			if query.Unpack(payload) == nil && len(query.Question) == 1 {
 				host = strings.TrimSuffix(query.Question[0].Name, ".")
+				if to := destination.UDPAddr(); to != nil && !to.IP.IsPrivate() {
+					answer := new(D.Msg).SetReply(query)
+					kind := query.Question[0].Qtype
+					header := D.RR_Header{Name: query.Question[0].Name, Rrtype: kind, Class: D.ClassINET, Ttl: 60}
+					switch {
+					case kind == D.TypeA && !strings.HasSuffix(host, "v6.example"):
+						answer.Answer = []D.RR{&D.A{Hdr: header, A: net.ParseIP(sitesAddress)}}
+					case kind == D.TypeAAAA && !strings.HasSuffix(host, "v4.example"):
+						answer.Answer = []D.RR{&D.AAAA{Hdr: header, AAAA: net.ParseIP(sitesIPv6Address)}}
+					}
+					packed, _ := answer.Pack()
+					reply, _ := socks5.EncodeUDPPacket(destination, packed)
+					_, _ = relay.WriteTo(reply, client)
+				}
 			}
 			asked <- "udp:" + host
 		}
@@ -88,8 +112,7 @@ func namingSocks(t *testing.T) (port int, asked chan string) {
 					host, _, _ := net.SplitHostPort(destination.String())
 					asked <- "tcp:" + host
 				}
-				answer := []byte{5, 0, 0, 1, 127, 0, 0, 1}
-				_, _ = client.Write(binary.BigEndian.AppendUint16(answer, addrPortOf(relay.LocalAddr()).Port()))
+				_, _ = client.Write(append([]byte{5, 0, 0}, socks5.ParseAddr(relay.LocalAddr().String())...))
 				_, _ = io.Copy(io.Discard, client)
 			}()
 		}
@@ -285,6 +308,17 @@ func TestFakeAddressesOutliveAReloadOfMihomo(t *testing.T) {
 	requireAsked(t, asked, "tcp:xray.test")
 	reloaded.connect(netip.AddrPortFrom(ofMihomo, 443))
 	requireAsked(t, asked, "tcp:mihomo.test")
+}
+
+func requireNextAsked(t *testing.T, asked <-chan string) string {
+	t.Helper()
+	select {
+	case got := <-asked:
+		return got
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server was asked for nothing more")
+		return ""
+	}
 }
 
 func requireAsked(t *testing.T, asked <-chan string, want string) {
