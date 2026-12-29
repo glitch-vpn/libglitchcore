@@ -26,7 +26,10 @@
 IMAGE_NAME     := libglitchcore_builder
 IMAGE_TAG      := $(or $(shell sha256sum "$(CURDIR)/Dockerfile" 2>/dev/null | cut -c1-12),latest)
 IMAGE          := $(IMAGE_NAME):$(IMAGE_TAG)
+# A new version takes the SHA2-256 that https://www.wintun.net/ gives beside its
+# download. ci.yml reads both lines.
 WINTUN_VERSION := 0.14.1
+WINTUN_SHA256  := 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
 
 # The release build's tag sets and Android ABIs. `ffi` builds with them and
 # `make notices` lists the licences of what they link.
@@ -169,16 +172,14 @@ ffi:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
 	  go build -buildvcs=false -tags="$(SERVICE_TAGS) $(BASE_TAGS) $$NO_TAGS" -ldflags="$$LDFLAGS" -o "$$out/glitch_vpn_core_service.exe" ./
 	echo "[OK] Windows libraries built"
-	# --- Wintun (cached under /app/.cache) ---
-	wt="/app/.cache/wintun-$(WINTUN_VERSION)"
-	if [ ! -f "$$wt/wintun.dll" ] || [ ! -f "$$wt/wintun.h" ]; then
-	  mkdir -p "$$wt"
-	  wget -q -O /tmp/wintun.zip "https://www.wintun.net/builds/wintun-$(WINTUN_VERSION).zip"
-	  unzip -o -q -j /tmp/wintun.zip "*/bin/amd64/wintun.dll" -d "$$wt"
-	  unzip -o -q -j /tmp/wintun.zip "*/include/wintun.h" -d "$$wt"
-	  rm /tmp/wintun.zip
+	# --- Wintun (its archive cached under /app/.cache) ---
+	wt="/app/.cache/wintun-$(WINTUN_VERSION).zip"
+	if ! echo "$(WINTUN_SHA256)  $$wt" | sha256sum -c --status 2>/dev/null; then
+	  mkdir -p /app/.cache
+	  wget -q -O "$$wt" "https://www.wintun.net/builds/wintun-$(WINTUN_VERSION).zip"
+	  echo "$(WINTUN_SHA256)  $$wt" | sha256sum -c -
 	fi
-	cp "$$wt/wintun.dll" "$$wt/wintun.h" "$$FFI/windows/"
+	unzip -o -q -j "$$wt" "*/bin/amd64/wintun.dll" "*/include/wintun.h" -d "$$FFI/windows"
 	echo "[OK] All FFI libraries in $$FFI"
 
 run-tests:
