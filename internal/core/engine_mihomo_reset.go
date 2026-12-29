@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"io"
 	"slices"
 	"sync"
@@ -104,24 +105,55 @@ func (s startAfter) Close() error {
 // can wait for each flow it still has.
 func closeBeside(config *mihomoCfg.Config) (closed <-chan struct{}) {
 	done := make(chan struct{})
+	if config == nil || len(config.Proxies)+len(config.Providers) == 0 {
+		close(done)
+		return done
+	}
 	go func() {
 		defer close(done)
-		if config != nil {
-			closeMihomoOutbounds(config.Proxies, config.Providers)
-		}
+		closeMihomoOutbounds(config.Proxies, config.Providers)
 	}()
 	return done
 }
 
+// hopCloseWait is how long the outbounds that dial through a hop, all of them
+// together, have to take leave of their servers before the hop closes.
+const hopCloseWait = time.Second
+
+// closeMihomoOutbounds closes the outbounds beside each other, but a hop after
+// those that dial through it: their servers hear of the close by way of it.
 func closeMihomoOutbounds(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) {
 	for _, provider := range providers {
 		if closer, ok := provider.(io.Closer); ok {
 			_ = closer.Close()
 		}
 	}
-	for _, proxy := range proxies {
-		_ = proxy.Close()
+	closed := make(map[string]chan struct{}, len(proxies))
+	for name := range proxies {
+		closed[name] = make(chan struct{})
 	}
+	through := map[string][]chan struct{}{}
+	for name, proxy := range proxies {
+		if hop := proxy.ProxyInfo().DialerProxy; hop != "" {
+			through[hop] = append(through[hop], closed[name])
+		}
+	}
+	late, cancel := context.WithTimeout(context.Background(), hopCloseWait)
+	defer cancel()
+	var closing sync.WaitGroup
+	for name, proxy := range proxies {
+		closing.Go(func() {
+			defer close(closed[name])
+			for _, exit := range through[name] {
+				select {
+				case <-exit:
+				case <-late.Done():
+				}
+			}
+			_ = proxy.Close()
+		})
+	}
+	closing.Wait()
 }
 
 // resetResolvers closes the connections of each, named more than once or not.

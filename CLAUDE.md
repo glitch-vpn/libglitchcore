@@ -591,6 +591,26 @@ peers it greets the one whose allowed addresses hold that address, if any, which
 the first flow may not have needed: where a flow by name goes is known only after
 a lookup inside the tunnel, too late for the packet that has to go first.
 
+### The end of a TUIC connection on mihomo
+
+mihomo's TUIC outbound has no close, and the finalizers of its clients never run,
+since each reaches itself. `tuicAdapter` holds every connection of such an outbound,
+version 4 and 5, a session's, a ping's or a relay's, and its close ends them, the
+dials under way too, and empties the pool of clients, which would keep the outbound
+and the session's config in memory. The dial and the pool are unexported fields, set
+by reflection as `wireGuardDevice` reads its own: a mihomo that keeps them elsewhere
+refuses every TUIC server with an error, and the tests of `mihomoconfig` fail.
+
+Behind a hop the server hears of the close only if the path outlives it. So
+`closeMihomoOutbounds` closes the outbounds beside each other but a hop after those
+that dial through it, for which it waits a second in all, and the path of a TUIC
+outbound stays 100 ms after its connection: a SOCKS or QUIC hop drops the last
+datagram of a path that ends right behind it.
+
+`TestOutbounds_LeaveNoSocketOpenOnceClosed` holds the same for every kind that keeps
+a connection between flows; a new one gets a row there. A connection of XHTTP ends
+only with its flows, so whoever closes such an outbound closes them too.
+
 ### Server sockets (Windows)
 
 The tunnel's routes name no server, so a server's socket left unbound enters

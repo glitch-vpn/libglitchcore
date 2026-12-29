@@ -119,19 +119,15 @@ func wireGuardDevice(proxy C.ProxyAdapter) (device raisedDevice, err error) {
 		}
 	}()
 	own := reflect.ValueOf(proxy).Elem().FieldByName("ProxyAdapter").Interface().(*outbound.WireGuard)
-	field := reflect.ValueOf(own).Elem().FieldByName("device")
-	device = reflect.NewAt(field.Type(), field.Addr().UnsafePointer()).Elem().Interface().(raisedDevice)
+	device = unexportedField(own, "device").Interface().(raisedDevice)
 	if reflect.ValueOf(device).IsNil() {
 		return nil, errors.New("mihomo's WireGuard outbound has no device yet")
 	}
 	return device, nil
 }
 
-// raiseBeforeUse has proxy bring its tunnel up first, where it is WireGuard.
+// raiseBeforeUse has a WireGuard proxy bring its tunnel up first.
 func raiseBeforeUse(proxy C.Proxy, settings map[string]any) error {
-	if proxy.Type() != C.WireGuard {
-		return nil
-	}
 	p, ok := proxy.(*adapter.Proxy)
 	if !ok {
 		return fmt.Errorf("mihomo's WireGuard proxy is a %T", proxy)

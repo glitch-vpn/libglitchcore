@@ -26,7 +26,7 @@ func parseAdapter(p map[string]any, via C.Dialer) (C.Proxy, error) {
 		if err != nil {
 			return nil, err
 		}
-		return proxy, raiseBeforeUse(proxy, p)
+		return proxy, completeAdapter(proxy, p)
 	}
 	sockets := &mieruSockets{open: map[io.Closer]struct{}{}}
 	proxy, err := adapter.ParseProxy(p, adapter.WithDialerForAPI(sockets))
@@ -42,6 +42,17 @@ func parseAdapter(p map[string]any, via C.Dialer) (C.Proxy, error) {
 	m.life, m.end = context.WithCancel(context.Background())
 	proxy.(*adapter.Proxy).ProxyAdapter = m
 	return proxy, nil
+}
+
+// completeAdapter wraps the outbound that needs more than mihomo gives it.
+func completeAdapter(proxy C.Proxy, settings map[string]any) error {
+	switch proxy.Type() {
+	case C.WireGuard:
+		return raiseBeforeUse(proxy, settings)
+	case C.Tuic:
+		return endWithOutbound(proxy)
+	}
+	return nil
 }
 
 // mieruAdapter keeps the waits of mieru's client from its callers. The client
