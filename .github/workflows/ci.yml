@@ -23,8 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.3'
       - run: |
@@ -42,8 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.3'
       - run: make notices-check
@@ -67,8 +67,8 @@ jobs:
           - layer: tun2socks
             tags: 'with_tun2socks'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.3'
       - name: Test
@@ -81,8 +81,10 @@ jobs:
       - name: The Kill switch's rules on real packets
         if: matrix.tags == ''
         run: |
-          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
-          if ((Get-FileHash wintun.zip).Hash -ne '07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51') { throw 'wintun.zip is not the one known' }
+          $wintun = @{}
+          Select-String -Path Makefile -Pattern '^WINTUN_(VERSION|SHA256) *:= (\S+)$' | ForEach-Object { $wintun[$_.Matches[0].Groups[1].Value] = $_.Matches[0].Groups[2].Value }
+          Invoke-WebRequest "https://www.wintun.net/builds/wintun-$($wintun.VERSION).zip" -OutFile wintun.zip
+          if ((Get-FileHash wintun.zip).Hash -ne $wintun.SHA256) { throw 'wintun.zip is not the one known' }
           Expand-Archive wintun.zip wfp
           go test -c -tags="wfpblock with_gvisor" -o wfp/core.test.exe ./internal/core/
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -136,14 +138,14 @@ jobs:
             forbidden: 'github.com/xtls/xray-core|github.com/amnezia-vpn|github.com/xjasonlyu/tun2socks'
             wintunForbidden: 'golang.zx2c4.com/wintun'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.3'
 
       # Dart SDK headers are needed to vet the root FFI shell (dart_api_dl.h).
-      - uses: dart-lang/setup-dart@v1
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: '3.4.3'
 
@@ -230,9 +232,9 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -269,8 +271,8 @@ jobs:
           - layer: tun2socks
             tags: 'with_tun2socks'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.3'
       - name: Test (race detector)
@@ -288,9 +290,9 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -321,6 +323,7 @@ jobs:
     needs: [gofmt, notices, service-windows, check, wintun-symbols, race, make-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Every job this event runs succeeded
         env:

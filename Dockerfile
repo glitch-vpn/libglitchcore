@@ -1,4 +1,5 @@
-FROM eclipse-temurin:19-jdk-focal
+# A new base takes the digest `docker buildx imagetools inspect <image>:<tag>` prints.
+FROM eclipse-temurin:19-jdk-focal@sha256:6804cd56a346f7e899e872a06823634e55c32ac3eb2e157b06cffe743b0e1e72
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update
@@ -12,16 +13,22 @@ RUN apt-get install -y --no-install-recommends rsync
 RUN apt-get install -y --no-install-recommends mingw-w64
 RUN rm -rf /var/lib/apt/lists/*
 
+# A new version takes the SHA256 of its linux-amd64 archive from https://go.dev/dl/.
 ENV GO_VERSION=1.27.3
+ENV GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
 RUN wget https://golang.org/dl/go${GO_VERSION}.linux-amd64.tar.gz && \
+    echo "${GO_SHA256}  go${GO_VERSION}.linux-amd64.tar.gz" | sha256sum -c - && \
     tar -C /usr/local -xzf go${GO_VERSION}.linux-amd64.tar.gz && \
     rm go${GO_VERSION}.linux-amd64.tar.gz
 ENV PATH="/usr/local/go/bin:${PATH}"
 
 # Dart SDK: only dart_api_dl.h is needed (the FFI callback glue in the root
-# shell includes it).
+# shell includes it). A new version takes the sum in the file beside the archive,
+# at its address with .sha256sum after it.
 ENV DART_SDK_VERSION=3.4.3
+ENV DART_SDK_SHA256=6366ae94486d27a0d450c0d9bb35b181978f700c7a547e98ab50dbc8fb6ecca3
 RUN wget -q https://storage.googleapis.com/dart-archive/channels/stable/release/${DART_SDK_VERSION}/sdk/dartsdk-linux-x64-release.zip -O /tmp/dartsdk.zip \
+    && echo "${DART_SDK_SHA256}  /tmp/dartsdk.zip" | sha256sum -c - \
     && unzip -q /tmp/dartsdk.zip -d /opt \
     && mv /opt/dart-sdk /opt/dart-sdk-${DART_SDK_VERSION} \
     && ln -s /opt/dart-sdk-${DART_SDK_VERSION} /opt/dart-sdk \
@@ -31,26 +38,16 @@ ENV DART_SDK="/opt/dart-sdk"
 ENV PATH="${DART_SDK}/bin:${PATH}"
 ENV CGO_CFLAGS="-I${DART_SDK}/include"
 
-ENV ANDROID_HOME="/opt/android-sdk"
-ENV ANDROID_SDK_ROOT="/opt/android-sdk"
-ENV ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk-bundle"
-ENV CMDLINE_TOOLS_VERSION="11076708"
-ENV NDK_VERSION="27.2.12479018"
-ENV BUILD_TOOLS_VERSION="35.0.0"
-ENV PLATFORM_VERSION="35"
-
-RUN wget -q https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS_VERSION}_latest.zip -O /tmp/cmdline-tools.zip && \
-    mkdir -p ${ANDROID_SDK_ROOT}/cmdline-tools && \
-    unzip -q /tmp/cmdline-tools.zip -d ${ANDROID_SDK_ROOT}/cmdline-tools && \
-    mv ${ANDROID_SDK_ROOT}/cmdline-tools/cmdline-tools ${ANDROID_SDK_ROOT}/cmdline-tools/latest && \
-    rm /tmp/cmdline-tools.zip
-
-ENV PATH="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin:${ANDROID_SDK_ROOT}/platform-tools:${PATH}"
-
-RUN yes | sdkmanager --licenses > /dev/null || true
-RUN sdkmanager "platform-tools" "platforms;android-${PLATFORM_VERSION}" "build-tools;${BUILD_TOOLS_VERSION}"
-RUN sdkmanager "ndk;${NDK_VERSION}"
-RUN ln -s ${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION} ${ANDROID_NDK_HOME}
+# Android's C toolchain. A new release takes the version, the archive's name and
+# its SHA-1 from https://dl.google.com/android/repository/repository2-3.xml
+# ("ndk;27.2.12479018" is r27c), and the SHA-256 of a download that has that SHA-1.
+ENV NDK_RELEASE=r27c
+ENV NDK_SHA256=59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc
+ENV ANDROID_NDK_HOME="/opt/android-ndk-${NDK_RELEASE}"
+RUN wget -q https://dl.google.com/android/repository/android-ndk-${NDK_RELEASE}-linux.zip -O /tmp/ndk.zip \
+    && echo "${NDK_SHA256}  /tmp/ndk.zip" | sha256sum -c - \
+    && unzip -q /tmp/ndk.zip -d /opt \
+    && rm /tmp/ndk.zip
 
 WORKDIR /app
 
